@@ -61,7 +61,7 @@ const open = (path = '/fabric') => renderWithProviders(<FabricPage />, { initial
 it('Test asks first, says what it skips and what acts at once, and sends the data typed', async () => {
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: 'Test' }));
+  await user.click(await screen.findByRole('button', { name: /^Test: / }));
   const dialog = await screen.findByRole('dialog');
   expect(writes).toEqual([]);
   expect(within(dialog).getByText(/conditions and the cooldown are not checked/)).toBeInTheDocument();
@@ -77,7 +77,7 @@ it('a test that failed says why, and the run history reads again', async () => {
   runReply = { success: false, steps: [{ operation_id: 'voip.call.originate', success: false, error: 'operation refused: ADAPTER_READ_ONLY is on' }] };
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: 'Test' }));
+  await user.click(await screen.findByRole('button', { name: /^Test: / }));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run the steps now' }));
   expect(await screen.findByText('voip.call.originate: operation refused: ADAPTER_READ_ONLY is on')).toBeInTheDocument();
 });
@@ -86,7 +86,7 @@ it('a disabled connection is not called live when it is saved', async () => {
   connections = [connection({ enabled: false })];
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: /^Edit: / }));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save changes' }));
   expect(await screen.findByText('It is disabled: enable it to let events run it.')).toBeInTheDocument();
   expect(writes[0].body.enabled).toBe(false);
@@ -105,7 +105,7 @@ it('a run history that could not be read says so', async () => {
   const user = userEvent.setup();
   open();
   const row = (await screen.findByText('Call the on-call phone')).closest('tr') as HTMLElement;
-  await user.click(within(row).getByRole('button', { name: 'Runs' })); // the sortable column header has this name too
+  await user.click(within(row).getByRole('button', { name: /^Runs: / }));
   expect(await within(await screen.findByRole('dialog')).findByRole('alert')).toBeInTheDocument();
   expect(screen.queryByText('No runs yet.')).toBeNull();
 });
@@ -115,7 +115,7 @@ it.each([['[redacted]', true], [{ status: 'offline' }, false]])('a run whose det
   const user = userEvent.setup();
   open();
   const row = (await screen.findByText('Call the on-call phone')).closest('tr') as HTMLElement;
-  await user.click(within(row).getByRole('button', { name: 'Runs' }));
+  await user.click(within(row).getByRole('button', { name: /^Runs: / }));
   expect(await screen.findByText('Failed')).toBeInTheDocument();
   expect(!!screen.queryByText(/^Only an organization admin or the person who created this connection sees/)).toBe(hidden);
 });
@@ -147,7 +147,7 @@ it.each([
 ])('refuses conditions the server cannot read: %s', async (_name, text) => {
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: /^Edit: / }));
   const dialog = await screen.findByRole('dialog');
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Conditions (optional)' }), { target: { value: text } });
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
@@ -161,7 +161,7 @@ it.each([
 ])('takes what the server takes: %s', async (_name, conditions) => {
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: /^Edit: / }));
   const dialog = await screen.findByRole('dialog');
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Conditions (optional)' }), { target: { value: JSON.stringify(conditions) } });
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
@@ -172,7 +172,7 @@ it.each([
 it('takes its own example, and sends it as typed', async () => {
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: /^Edit: / }));
   const dialog = await screen.findByRole('dialog');
   const box = within(dialog).getByRole('textbox', { name: 'Conditions (optional)' }) as HTMLTextAreaElement;
   const example = box.placeholder;
@@ -185,14 +185,14 @@ it('takes its own example, and sends it as typed', async () => {
 it('offers changes only to an organization admin, as the server does', async () => {
   const before = useAuthStore.getState().user;
   const as = (is_org_admin: boolean) => useAuthStore.setState({ user: makeUser({ role: is_org_admin ? 'org_admin' : 'site_admin', is_org_admin, permissions: ['*'] }) });
-  const names = ['Create connection', 'Test', 'Edit', 'Disable', 'Delete Call the on-call phone'];
+  const names = ['Create connection', 'Test: Call the on-call phone', 'Edit: Call the on-call phone', 'Disable: Call the on-call phone', 'Delete Call the on-call phone'];
   const note = 'Your access lets you view this page, but not change anything on it.';
   try {
     as(false);
     const view = open();
     await screen.findByText('Call the on-call phone');
     for (const name of names) expect(screen.getByRole('button', { name })).toBeDisabled();
-    for (const runs of screen.getAllByRole('button', { name: 'Runs' })) expect(runs).toBeEnabled();
+    for (const runs of screen.getAllByRole('button', { name: /^Runs: / })) expect(runs).toBeEnabled();
     expect(screen.getByText(note)).toBeInTheDocument();
     view.unmount();
     as(true);
@@ -213,10 +213,20 @@ it("says whose rights a connection runs with, and that a save makes somebody els
   open();
   for (const [name, said] of [['Mine', /It runs with your rights\./], ['Theirs', /Once you save it switched on, it runs with yours\./]] as const) {
     const row = (await screen.findByText(name)).closest('tr')!;
-    await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    await user.click(within(row).getByRole('button', { name: /^Edit: / }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(said)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  }
+});
+
+it('the icon buttons of a row name their connection', async () => {
+  connections = [connection({}), connection({ id: 'c-2', name: 'Snapshot on motion', enabled: false })];
+  open();
+  await screen.findByText('Snapshot on motion');
+  for (const name of ['Call the on-call phone', 'Snapshot on motion']) {
+    for (const action of ['Test', 'Runs', 'Edit', name.startsWith('Call') ? 'Disable' : 'Enable'])
+      expect(screen.getByRole('button', { name: `${action}: ${name}` })).toHaveAttribute('title', action);
   }
 });

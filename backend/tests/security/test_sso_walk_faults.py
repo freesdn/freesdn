@@ -7,11 +7,14 @@ another department they were locked out, and whoever got the name later got the 
 E1354: a page opened under another address than the public one answered that its error text
 is hidden. E1355: with the provider down, the person was sent to a made-up address. E1358: a
 pasted text that is no certificate was taken, and the reason of the failure hidden.
+
+E1548 (2026-12-27): an account still bound to the name went over to the id of whoever had the
+name by then: a new colleague called like one who left got that account, with its role.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -65,10 +68,19 @@ async def ldap(db_session: Any) -> SSOProvider:
 
 
 async def _signs_in(
-    db: Any, provider: SSOProvider, dn: str, lasting: str | None, email: str = "lena@example.com"
+    db: Any,
+    provider: SSOProvider,
+    dn: str,
+    lasting: str | None,
+    email: str | None = "lena@example.com",
+    since: datetime | None = None,
 ) -> User:
     user = await SSOService(db)._provision_or_update_user(
-        provider, {"email": email, "username": "lena"}, {"dn": dn}, lasting_subject=lasting
+        provider,
+        {"email": email, "username": "lena"} if email else {"username": "lena"},
+        {"dn": dn},
+        lasting_subject=lasting,
+        **({"in_directory_since": since} if since else {}),
     )
     await db.commit()
     return user
@@ -109,6 +121,98 @@ async def test_the_next_person_with_the_name_does_not_get_the_account(
         other = await _signs_in(db_session, ldap, HIRED, OTHERS, email)
         assert other.id != first.id
         assert other.external_id == OTHERS
+
+
+@pytest.fixture
+async def left(db_session: Any, ldap: SSOProvider) -> User:
+    """An administrator who left: the account is bound to the name in the directory."""
+    account = await _signs_in(db_session, ldap, HIRED, None)
+    account.role = "org_admin"
+    account.last_login = datetime.now(UTC) - timedelta(days=200)
+    await db_session.commit()
+    return account
+
+
+@pytest.mark.parametrize("lasting", [LASTING, None])
+async def test_a_new_colleague_with_the_name_and_address_gets_no_account_of_before(
+    db_session: Any, ldap: SSOProvider, left: User, lasting: str | None
+) -> None:
+    seen = left.last_login
+    with pytest.raises(SSOAuthError):
+        await _signs_in(
+            db_session, ldap, HIRED, lasting, since=datetime.now(UTC) - timedelta(days=3)
+        )
+    await db_session.rollback()
+
+    await db_session.refresh(left)
+    assert (left.external_id, left.last_login) == (HIRED, seen)
+    assert await db_session.scalar(select(func.count()).select_from(User)) == 1
+
+
+async def test_a_new_colleague_with_the_name_and_another_address_gets_an_own_account(
+    db_session: Any, ldap: SSOProvider, left: User
+) -> None:
+    hired = datetime.now(UTC) - timedelta(days=3)
+    other = await _signs_in(db_session, ldap, HIRED, OTHERS, "lena.new@example.com", hired)
+
+    assert other.id != left.id
+    assert (other.role, other.external_id, left.external_id) == ("viewer", OTHERS, HIRED)
+
+
+@pytest.mark.parametrize("long_there", [True, False], ids=["made before", "not told"])
+async def test_another_address_under_the_name_waits_for_an_administrator(
+    db_session: Any, ldap: SSOProvider, left: User, long_there: bool
+) -> None:
+    """Somebody else who was renamed, or the same person with a new address: nobody can tell."""
+    since = datetime.now(UTC) - timedelta(days=900) if long_there else None
+    address = "lena.new@example.com"
+    with pytest.raises(SSOAuthError) as refused:
+        await _signs_in(db_session, ldap, HIRED, LASTING, address, since)
+    assert refused.value.why == "account_address_differs"
+    await db_session.rollback()
+    await db_session.refresh(left)
+    await db_session.refresh(ldap)
+    assert left.external_id == HIRED
+
+    left.email = address  # what an administrator does when it is the same person
+    await db_session.commit()
+    assert (await _signs_in(db_session, ldap, HIRED, LASTING, address, since)).id == left.id
+    assert left.external_id == LASTING
+
+
+async def test_the_person_of_the_account_keeps_it(
+    db_session: Any, ldap: SSOProvider, left: User
+) -> None:
+    since = datetime.now(UTC) - timedelta(days=900)
+    assert (
+        await _signs_in(db_session, ldap, HIRED, LASTING, "Lena@Example.com", since)
+    ).id == left.id
+    assert (left.external_id, left.role) == (LASTING, "org_admin")
+
+
+async def test_with_no_address_the_time_of_the_entry_has_to_speak_for_the_person(
+    db_session: Any, ldap: SSOProvider, left: User
+) -> None:
+    with pytest.raises(SSOAuthError) as refused:
+        await _signs_in(db_session, ldap, HIRED, LASTING, None)
+    assert refused.value.why == "account_address_differs"
+    await db_session.rollback()
+    await db_session.refresh(left)
+    await db_session.refresh(ldap)
+
+    since = datetime.now(UTC) - timedelta(days=900)
+    assert (await _signs_in(db_session, ldap, HIRED, LASTING, None, since)).id == left.id
+
+
+async def test_bound_to_the_id_neither_address_nor_time_matters(
+    db_session: Any, ldap: SSOProvider, left: User
+) -> None:
+    left.external_id = LASTING
+    await db_session.commit()
+    now = datetime.now(UTC)
+    assert (
+        await _signs_in(db_session, ldap, HIRED, LASTING, "lena.new@example.com", now)
+    ).id == left.id
 
 
 async def test_the_id_counts_more_than_the_name(db_session: Any, ldap: SSOProvider) -> None:

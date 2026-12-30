@@ -20,7 +20,7 @@ it('gives the reason of the server when a connection test is refused', async () 
   const user = userEvent.setup();
   renderWithProviders(<PBXPage />, { initialPath: '/voip/pbx' });
   await user.click((await screen.findAllByRole('button', { name: 'Add PBX' }))[0]);
-  await user.type(await screen.findByRole('textbox', { name: 'IP address / hostname' }), '192.0.2.60');
+  await user.type(await screen.findByRole('textbox', { name: 'IP address or name' }), '192.0.2.60');
   await user.click(screen.getByRole('button', { name: 'Test connection' }));
   expect(await screen.findByText('The address 192.0.2.60 is not allowed for a PBX')).toBeInTheDocument();
 });

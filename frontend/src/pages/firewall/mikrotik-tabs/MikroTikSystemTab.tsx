@@ -45,6 +45,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { formatDeviceSpan } from '@/lib/duration';
 import { getApiErrorMessage, mikrotikApi } from '@/lib/api';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { flagOn } from '@/lib/vendorFlag';
@@ -69,12 +70,6 @@ function fmtBytes(value: unknown): string {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num) || num <= 0) return String(value);
   return formatByteSize(num, { fixed: true, iec: true });
-}
-
-function fmtUptime(value: unknown): string {
-  // RouterOS uptime is already a friendly string like "1w2d3h4m5s".
-  if (typeof value === 'string' && value.length > 0) return value;
-  return '-';
 }
 
 function asString(value: unknown): string {
@@ -222,7 +217,7 @@ export function MikroTikSystemTab({
           variant="outline"
           size="sm"
           onClick={() => refetch()}
-          disabled={isFetching}
+          busy={isFetching}
         >
           {isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -236,8 +231,8 @@ export function MikroTikSystemTab({
       {/* Identity */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Server className="h-4 w-4" /> {t('MikroTikSystemTab.identity.title')}
               </CardTitle>
@@ -305,8 +300,8 @@ export function MikroTikSystemTab({
       {/* Time + NTP */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Timer className="h-4 w-4" /> {t('MikroTikSystemTab.time.title')}
               </CardTitle>
@@ -421,7 +416,7 @@ export function MikroTikSystemTab({
                 <Timer className="h-3.5 w-3.5" /> {t('MikroTikSystemTab.resource.uptime')}
               </div>
               <div className="text-2xl font-semibold mt-1">
-                {fmtUptime(resource.uptime)}
+                {formatDeviceSpan(resource.uptime)}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
                 {t('MikroTikSystemTab.resource.build', {

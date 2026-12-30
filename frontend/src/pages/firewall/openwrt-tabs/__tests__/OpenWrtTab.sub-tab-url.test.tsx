@@ -6,7 +6,7 @@
  * It lives in `?sub=` now.
  */
 import { beforeEach, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation } from 'react-router-dom';
 import { renderWithProviders } from '@/test-utils';
@@ -57,4 +57,17 @@ it('a sub-tab click is kept in the address', async () => {
   await user.click(await screen.findByRole('tab', { name: /^Firewall$/ }));
   await waitFor(() => expect(api.rules).toHaveBeenCalled());
   expect(screen.getByTestId('address')).toHaveTextContent('?sub=firewall');
+});
+
+it('is one tab bar: arrow keys move along it, and Refresh stands beside it', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<OpenWrtTab controllerId={ID} />, { initialPath: `/firewall/gateways/${ID}/openwrt` });
+  const bar = await screen.findByRole('tablist');
+  expect(within(bar).queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+  within(bar).getByRole('tab', { selected: true }).focus();
+  await user.keyboard('{ArrowRight}');
+  await waitFor(() => expect(within(bar).getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true'));
+  expect(screen.getByRole('tabpanel')).toHaveAccessibleName(/Interfaces/);
+  for (const tab of within(bar).getAllByRole('tab')) expect(document.getElementById(tab.getAttribute('aria-controls')!)).not.toBeNull();
 });

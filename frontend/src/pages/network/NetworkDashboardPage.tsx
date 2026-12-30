@@ -24,6 +24,7 @@ import {
   CheckCircle,
   XCircle,
   Server,
+  Shield,
   Layers,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -84,6 +85,7 @@ function DeviceBreakdown({ devices }: { devices: Record<string, number> }) {
     access_point: { icon: Wifi, color: 'bg-purple-500', label: t('NetworkDashboardPage.deviceTypes.accessPoint') },
     gateway: { icon: Router, color: 'bg-emerald-500', label: t('NetworkDashboardPage.deviceTypes.gateway') },
     router: { icon: Router, color: 'bg-amber-500', label: t('NetworkDashboardPage.deviceTypes.router') },
+    firewall: { icon: Shield, color: 'bg-orange-500', label: t('NetworkDashboardPage.deviceTypes.firewall') },
     other: { icon: Server, color: 'bg-muted-foreground', label: t('NetworkDashboardPage.deviceTypes.other') },
   };
 
@@ -181,7 +183,7 @@ function ClientBreakdown({ clients }: { clients: NetworkSummary['clients'] }) {
           </div>
 
           {clients.blocked > 0 && (
-            <div className="flex items-center justify-between rounded-lg border border-destructive/30 bg-destructive/10 p-3">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3">
               <span className="text-sm text-destructive">{t('NetworkDashboardPage.clientBreakdown.blockedClients')}</span>
               <span className="font-bold text-destructive">{clients.blocked}</span>
             </div>
@@ -249,7 +251,7 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
           </div>
         </div>
         
-        <div className="mt-4 grid grid-cols-2 gap-4 text-center">
+        <div className="mt-4 flex flex-wrap gap-2 text-center [&>*]:flex-1">
           <div className="rounded-lg bg-success/10 p-2">
             <CheckCircle className="mx-auto h-5 w-5 text-success" />
             <p className="mt-1 text-lg font-bold text-success">{onlineDevices}</p>
@@ -275,8 +277,8 @@ function TopologyPreview({ topology, failed = false, loading = false }: { topolo
   return (
     <Card className="col-span-2">
       <CardHeader>
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle className="text-sm font-medium">{t('NetworkDashboardPage.topology.title')}</CardTitle>
             <CardDescription>{t('NetworkDashboardPage.topology.description')}</CardDescription>
           </div>
@@ -296,7 +298,9 @@ function TopologyPreview({ topology, failed = false, loading = false }: { topolo
             <p className={cn('mt-4 text-sm text-muted-foreground', loading && 'hidden')}>
               {failed ? (
                 t('common:StatsGrid.unavailable')
-              ) : loading ? null : nodeCount > 0 ? (
+              ) : loading ? null : nodeCount > 0 && linkCount === 0 ? (
+                t('NetworkDashboardPage.topology.noLinks', { count: nodeCount })
+              ) : nodeCount > 0 ? (
                 <>
                   <span className="font-medium text-foreground">{t('NetworkDashboardPage.topology.devicesCount', { count: nodeCount })}</span>{' '}
                   {t('NetworkDashboardPage.topology.connectedVia')}{' '}
@@ -325,7 +329,7 @@ export default function NetworkDashboardPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // Fetch network summary
-  const { data: summaryData, isLoading: summaryLoading, isError: isSummaryError, refetch: refetchSummary } = useQuery({
+  const { data: summaryData, isLoading: summaryLoading, isError: isSummaryError, error: summaryError, refetch: refetchSummary } = useQuery({
     queryKey: ['network-summary', { siteId: selectedSiteId }],
     queryFn: () => networkApi.summary.get(selectedSiteId ?? undefined),
   });
@@ -366,7 +370,7 @@ export default function NetworkDashboardPage() {
       />
 
       {hasQueryError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('NetworkDashboardPage.errors.partialLoad')}</span>
@@ -455,7 +459,7 @@ export default function NetworkDashboardPage() {
 
       {/* Detailed Stats */}
       {summaryUnknown ? (
-        <ErrorState onRetry={() => void refetchSummary()} variant="card" />
+        <ErrorState error={summaryError} onRetry={() => void refetchSummary()} variant="card" />
       ) : noSummary ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3" aria-busy="true">
           <Skeleton className="h-72 w-full rounded-xl" />

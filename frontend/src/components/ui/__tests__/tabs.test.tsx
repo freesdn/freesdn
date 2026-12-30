@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../tabs';
 
@@ -19,6 +19,34 @@ function renderBasic() {
     </Tabs>
   );
 }
+
+// Counts that arrive late ("Backups 12") widen the tabs before the active one, and pushed it out of a narrow strip.
+describe('a strip whose tabs grow later', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the active tab in view, until the reader moves the strip', async () => {
+    let grow = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { grow = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    renderBasic();
+    const scrollTo = vi.fn();
+    screen.getByRole('tablist').scrollTo = scrollTo;
+    grow();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    fireEvent.touchMove(screen.getByRole('tablist'));
+    grow();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Three' }));
+    scrollTo.mockClear();
+    grow();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('Tabs', () => {
   it('renders all triggers + the default tab content', () => {

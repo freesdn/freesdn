@@ -16,7 +16,9 @@
       "createRule": "创建规则",
       "acknowledge": "确认",
       "resolve": "解决",
-      "close": "关闭"
+      "close": "关闭",
+      "acknowledgeNamed": "确认 {{name}}",
+      "resolveNamed": "解决 {{name}}"
     },
     "errorBanner": {
       "message": "部分数据加载失败，结果可能不完整。"
@@ -121,13 +123,13 @@
       "notConfigured": "未配置",
       "activeCount": "{{enabled}}/{{count}} 已启用",
       "noProvidersTitle": "没有通知提供商",
-      "noProvidersDescription": "配置通知提供商以通过电子邮件、Slack、SMS、Webhook 等启用告警通知。提供商在系统设置中管理。",
+      "noProvidersDescription": "配置通知提供商以通过电子邮件、Slack、SMS、Webhook 等启用告警通知。提供商在“通知提供商”页面中管理。",
       "configureProviders": "配置提供商",
       "providerCount": "{{count}} 个提供商",
       "default": "默认",
       "test": "测试",
       "availableTypesTitle": "可用的提供商类型",
-      "availableTypesDescription": "这些通知提供商类型可在系统设置中进行配置。",
+      "availableTypesDescription": "这些类型可在“通知提供商”页面中配置。",
       "failed": "无法加载通知提供商。",
       "builtIn": "无需配置"
     },
@@ -178,7 +180,7 @@
       "eventTypePlaceholder": "例如 device.status.changed、camera.alert.tamper",
       "minimumCount": "最小次数",
       "timeWindow": "时间窗口（秒）",
-      "anomalyDescription": "将每台设备与其自身的历史读数比较，当连续两次读数偏离平均值超过您设置的偏差时发出告警。",
+      "anomalyDescription": "将每台设备与其自身的历史读数比较，当连续两次读数明显超出您设置的偏差，或连续三次读数超出该偏差时发出告警。",
       "timingBehavior": "时间与行为",
       "checkInterval": "检查间隔（秒）",
       "checkIntervalHint": "评估频率",
@@ -226,7 +228,8 @@
         "event_never_recorded": "其统计的事件 FreeSDN 从不记录，因此不会产生告警。请选择其他事件并保存规则，或删除该规则"
       },
       "banner": "已暂停：{{reason}}。在规则重新运行之前，其告警保持打开状态。保存规则即可使其重新运行。"
-    }
+    },
+    "hiddenRules": "不显示适用于整个组织的规则：您的账户仅限部分站点。"
   },
   "BulkOperationsPage": {
     "title": "批量操作",
@@ -252,7 +255,8 @@
       "details": "详情",
       "cancel": "取消",
       "creating": "创建中…",
-      "createAndRun": "创建并运行"
+      "createAndRun": "创建并运行",
+      "named": "{{action}}：{{name}}"
     },
     "stats": {
       "totalJobs": {
@@ -302,7 +306,7 @@
       "tag": "标签",
       "tagPlaceholder": "floor-3",
       "deviceIds": "设备",
-      "configPayload": "配置负载（JSON）",
+      "configPayload": "配置（JSON）",
       "confirmFirmware": "我明白此操作将刷写所有目标设备的固件且无法撤销。"
     },
     "operations": {
@@ -393,7 +397,7 @@
     "loading": "加载中…",
     "error": "无法加载设备健康数据。",
     "site": "站点",
-    "notAvailable": "不适用",
+    "notAvailable": "暂无",
     "componentScores": "组件评分",
     "scores": {
       "reachability": "可达性",
@@ -410,7 +414,7 @@
   "DeviceHealthTable": {
     "title": "设备健康状况",
     "common": {
-      "notAvailable": "不适用"
+      "notAvailable": "暂无"
     },
     "allTypes": "所有类型",
     "statusOptions": {
@@ -434,7 +438,7 @@
       "health": "健康",
       "reachability": "可达性",
       "latency": "延迟",
-      "drift": "偏移",
+      "drift": "漂移",
       "errorRate": "错误率",
       "utilization": "利用率",
       "firmware": "固件"
@@ -460,7 +464,12 @@
     "title": "健康趋势",
     "empty": "无可用趋势数据",
     "healthScore": "健康评分",
-    "failed": "无法加载健康趋势。"
+    "failed": "无法加载健康趋势。",
+    "ranges": {
+      "7d": "7 天",
+      "30d": "30 天",
+      "90d": "90 天"
+    }
   },
   "InfrastructureHealthPanel": {
     "title": "基础设施健康状况",
@@ -494,7 +503,7 @@
     }
   },
   "ScoreBar": {
-    "notAvailable": "不适用"
+    "notAvailable": "暂无"
   },
   "SiteRankingTable": {
     "title": "站点排名",
@@ -511,7 +520,7 @@
   "SLAComplianceCard": {
     "title": "SLA 合规性",
     "error": "无法加载 SLA 数据。",
-    "notAvailable": "不适用",
+    "notAvailable": "暂无",
     "overallCompliance": "总体合规性",
     "noPolicies": "未定义 SLA 策略",
     "activePolicies": "活动策略",
@@ -615,7 +624,8 @@
     "measurementCoverage": "{{measured}} / {{total}} 条健康记录具有测量数据",
     "unmeasured_one": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量一次由它管理的设备，但不包括等待纳管、正在维护、已停用或未被纳管的设备。",
     "unmeasured_other": "{{count}} 台设备没有健康记录。FreeSDN 每隔几分钟测量一次由它管理的设备，但不包括等待纳管、正在维护、已停用或未被纳管的设备。",
-    "unmeasuredLink": "查看生命周期状态"
+    "unmeasuredLink": "查看生命周期状态",
+    "noSite": "无站点"
   },
   "IncidentsPage": {
     "limitedNote": "关联规则适用于整个组织，因此仅限部分站点的账户无法创建、更改或运行关联规则。您可以更改自己站点的事故。",
@@ -643,7 +653,6 @@
     },
     "tabs": {
       "incidents": "事故",
-      "rules": "关联规则 ({{count}})",
       "rulesLabel": "关联规则"
     },
     "columns": {
@@ -702,7 +711,8 @@
       "assign": "分配",
       "close": "关闭",
       "startInvestigation": "开始调查",
-      "resolve": "解决"
+      "resolve": "解决",
+      "investigateNamed": "调查 {{name}}"
     },
     "detail": {
       "statusLabel": "状态：",
@@ -757,6 +767,15 @@
         "description": "该规则将不再把新事件归并为事故。已创建的事故会被保留。",
         "confirmLabel": "删除规则"
       }
+    },
+    "rulesHidden": "关联规则适用于整个组织。仅限部分站点的账户看不到这些规则。",
+    "run": {
+      "finished": "关联已完成",
+      "dryFinished": "试运行已完成：未做任何更改",
+      "created": "已创建 {{count}} 起事故",
+      "updated": "已更新 {{count}} 起事故",
+      "wouldCreate": "将创建 {{count}} 起事故",
+      "wouldUpdate": "将更新 {{count}} 起事故"
     }
   },
   "LifecyclePage": {
@@ -814,7 +833,9 @@
       "history": "历史记录",
       "transition": "转换",
       "transitioning": "转换中…",
-      "cancel": "取消"
+      "cancel": "取消",
+      "historyNamed": "{{name}} 的历史记录",
+      "transitionNamed": "转换 {{name}}"
     },
     "bulkActions": {
       "approve": "标记为纳管中",
@@ -955,7 +976,8 @@
       "verifyConnection": "验证连接",
       "sendTest": "发送测试",
       "setDefault": "设为默认",
-      "deleteProvider": "删除提供商"
+      "deleteProvider": "删除提供商",
+      "moreActionsNamed": "{{name}} 的更多操作"
     },
     "toolbar": {
       "searchPlaceholder": "搜索提供商…",
@@ -1042,8 +1064,9 @@
       "default": "默认",
       "ratePerHour": "速率 / 小时",
       "ratePerDay": "速率 / 天",
-      "invalidJson": "JSON 无效，保存前请修正语法（将保留上一个有效值）。",
-      "saving": "正在保存…"
+      "invalidJson": "JSON 无效。请按 {\"名称\": \"值\"} 的格式填写。",
+      "saving": "正在保存…",
+      "typesFailed": "无法加载提供商类型。"
     },
     "testing": {
       "selectProviderFirst": "请先选择提供商",
@@ -1095,7 +1118,8 @@
       "updatedLabel": "更新时间",
       "neverCapitalized": "从不",
       "hideConfig": "隐藏配置",
-      "viewConfig": "查看配置（已脱敏）"
+      "viewConfig": "查看配置（已脱敏）",
+      "configNamed": "{{action}}：{{name}}"
     },
     "channels": {
       "whatsapp": "WhatsApp",
@@ -1138,7 +1162,9 @@
       "clearFilters": "清除筛选",
       "rerun": "重新运行",
       "dismissDiff": "忽略差异",
-      "reconcileSite": "协调此站点"
+      "reconcileSite": "协调此站点",
+      "inspectNamed": "检查 {{name}}",
+      "reconcileNamed": "协调 {{name}}"
     },
     "status": {
       "notCompared": "无可比较内容",
@@ -1335,7 +1361,8 @@
       "none": "此分组中还没有站点。",
       "loadFailed": "无法加载此分组的站点。",
       "add": "添加站点",
-      "remove": "将 {{name}} 移出分组"
+      "remove": "将 {{name}} 移出分组",
+      "noneOfYours": "您的站点均不在此分组中。"
     }
   },
   "SLAPage": {
@@ -1348,10 +1375,13 @@
     },
     "toast": {
       "errorTitle": "错误",
-      "operationFailed": "操作失败"
+      "operationFailed": "操作失败",
+      "evaluatedTitle": "评估已完成",
+      "evaluated": "已评估策略：{{evaluated}}。新增违规：{{created}}。已解决违规：{{resolved}}。",
+      "policiesDeleted": "已删除 {{count}} 个策略"
     },
     "stats": {
-      "notAvailable": "不适用",
+      "notAvailable": "暂无",
       "activePolicies": {
         "title": "活动策略",
         "description": "当前已实施"
@@ -1385,7 +1415,8 @@
       "acknowledge": "确认",
       "clearFilters": "清除筛选",
       "editThresholds": "编辑阈值",
-      "delete": "删除"
+      "delete": "删除",
+      "acknowledgeNamed": "确认 {{name}}"
     },
     "columns": {
       "name": "名称",
@@ -1449,7 +1480,7 @@
         "camera": "摄像头",
         "nvr": "录像机 (NVR)"
       },
-      "evalWindow": "评估窗口（分钟）",
+      "evalWindow": "时间窗口（分钟）",
       "healthScoreMin": "最低健康评分",
       "uptimePercentMin": "最低正常运行率 %",
       "targetRequired": "请选择策略适用的对象",
@@ -1459,7 +1490,7 @@
       "scopeNotMeasured": "FreeSDN 尚不衡量{{scope}}策略。您仍可以重命名此策略；其阈值保持不变。",
       "thresholdsNotMeasured": "FreeSDN 不为此范围衡量：{{metrics}}。保存阈值后会将其移除。"
     },
-    "measurementScope": "合规计算需要每个已配置目标的数据。站点和组织策略目前衡量设备健康状况；摄像头和 NVR 策略可使用采样的在线时间。缺失的观测显示为 N/A，而不是成功。历史报告不构成合同意义上的可用性保证。",
+    "measurementScope": "合规率需要策略中每个目标的数据。站点和组织策略目前衡量设备健康状况；摄像头和 NVR 策略还可以衡量采样的在线时间。缺少数据时，页面显示“暂无”，不计为达标。过去时段的报告不构成合同意义上的可用性保证。",
     "confirm": {
       "deleteOne": {
         "title": "删除 SLA 策略“{{name}}”？",
@@ -1602,9 +1633,6 @@
       "title": "网络拓扑",
       "description": "交互式网络图，展示设备关系和健康状态叠加"
     },
-    "error": {
-      "loadFailed": "无法加载拓扑数据。请重试。"
-    },
     "stats": {
       "cut": "此地图未显示全部设备。最多显示 {{max}} 台，网关、交换机和接入点优先。上方数字只统计已显示的设备；如果相邻设备不在地图上，某台设备可能看起来没有连接。",
       "devices": "设备",
@@ -1632,7 +1660,8 @@
       "saving": "保存中…",
       "viewDevice": "查看设备",
       "reboot": "重启",
-      "rebooting": "重启中…"
+      "rebooting": "重启中…",
+      "restartNeedsAdmin": "重启防火墙会使其站点断网，因此需要管理员操作。"
     },
     "loading": "正在加载拓扑…",
     "empty": {
@@ -1650,7 +1679,8 @@
     },
     "node": {
       "health": "健康状态：{{value}}%",
-      "layer": "层级：{{layer}}"
+      "layer": "层级：{{layer}}",
+      "keys": "按 Enter 打开设备。按空格键选择设备，然后用方向键移动。"
     },
     "detail": {
       "sheetTitle": "设备详情",
@@ -1687,7 +1717,9 @@
       "noSiteSelected": {
         "title": "未选择站点",
         "description": "保存布局前，请在站点选择器中选择一个站点。"
-      }
+      },
+      "layoutSaved": "布局已保存",
+      "exportFailed": "无法生成图片"
     },
     "deviceTypes": {
       "switch": "交换机",
@@ -1733,7 +1765,8 @@
       "policiesHint": "不选择则包含您有权访问的全部策略。",
       "format": "格式",
       "formatAria": "报告格式",
-      "submit": "生成"
+      "submit": "生成",
+      "endTooEarly": "结束日期必须晚于开始日期。如只需一天，请选择其后一天。"
     },
     "archive": {
       "title": "报告归档",
@@ -1825,8 +1858,13 @@
       "policyNotListed": "不在列表中（{{id}}…）"
     },
     "errors": {
-      "fallback": "请求失败。请刷新后重试。"
-    }
+      "fallback": "请求失败。请刷新后重试。",
+      "reports": "无法加载报告。",
+      "schedules": "无法加载报告计划。",
+      "providers": "无法加载邮件提供商。",
+      "deliveries": "无法加载投递状态。"
+    },
+    "actionNamed": "{{action}}：{{name}}"
   },
   "RecordsOnlyNote": {
     "templates": "仅作记录：模板只保存在 FreeSDN 中，不会更改任何设备。要更改防火墙，请使用",

@@ -45,8 +45,8 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
-from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_pfsense_keys import static_mapping_key
+from app.services.adapter_pfsense_opened import PfsenseStagedService
 
 # (feature, operation) → bound client method name.
 #
@@ -60,13 +60,28 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
-class GatewayPfsenseDhcpService(GatewayServiceBase):
+def _server_interface(target_id: Any) -> str:
+    if not target_id:
+        raise HTTPException(
+            400,
+            detail=(
+                "update on pfsense.dhcp.server requires target_id (interface name, e.g. 'lan')"
+            ),
+        )
+    # ``target_id`` is the interface name and lands in the pfSense URL query. DB-stored
+    # values must be re-validated before they reach the client to block a path-traversal
+    # smuggle from a corrupted staging row.
+    return validate_id(target_id, label="interface")
+
+
+class GatewayPfsenseDhcpService(PfsenseStagedService):
     """Live reads + staged writes for pfSense DHCP config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"pfsense.dhcp.static_mapping"})
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -131,6 +146,14 @@ class GatewayPfsenseDhcpService(GatewayServiceBase):
             return ({"interface": interface} if interface else {}), mac
         return payload, target_id
 
+    async def staged_object(
+        self, client: Any, feature: str, operation: str, target_id: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if feature == "pfsense.dhcp.server":
+            return dict(await client.get_dhcp_server(_server_interface(target_id)))
+        mac, interface = static_mapping_key(target_id, payload)
+        return dict(await client.get_dhcp_static_mapping(mac, interface=interface))
+
     # ── Apply path ───────────────────────────────────────────────────
 
     def build_applier(self, change: Any) -> Any:
@@ -174,21 +197,7 @@ class GatewayPfsenseDhcpService(GatewayServiceBase):
                     return await method(mac, interface=interface, force=True)
             if c.feature == "pfsense.dhcp.server":
                 if c.operation == "update":
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                "update on pfsense.dhcp.server requires "
-                                "target_id (interface name, e.g. 'lan')"
-                            ),
-                        )
-                    # ``target_id`` is the interface name and lands in
-                    # the pfSense URL query. DB-stored values must be
-                    # re-validated before they reach the client to
-                    # block a path-traversal smuggle from a corrupted
-                    # staging row.
-                    validate_id(target_id, label="interface")
-                    return await method(target_id, payload, force=True)
+                    return await method(_server_interface(target_id), payload, force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        return self.unless_changed(_apply)

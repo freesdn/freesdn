@@ -112,7 +112,7 @@ describe('SLA policies', () => {
     signIn({ own: 'write' });
     open('/sla/breaches');
     const row = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
-    expect(within(await row('Policy org')).getByRole('button', { name: 'Acknowledge' })).toBeDisabled();
-    expect(within(await row('Policy site')).getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(within(await row('Policy org')).getByRole('button', { name: /^Acknowledge/ })).toBeDisabled();
+    expect(within(await row('Policy site')).getByRole('button', { name: /^Acknowledge/ })).toBeEnabled();
   });
 });

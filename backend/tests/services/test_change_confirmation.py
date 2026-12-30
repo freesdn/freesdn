@@ -32,6 +32,7 @@ import app.services as services_pkg
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterConfirmationRequiredError
 from app.api.v1.endpoints import adapter_omada_vpn
+from app.core import controller_reach, device_slot
 from app.core.dependencies import get_current_user
 from app.core.middleware import setup_exception_handlers
 from app.db.session import get_session
@@ -41,6 +42,7 @@ from app.schemas.gateway_vpn import PendingChangeResponse
 from app.services import adapter_proxmox_backup as proxmox_backup
 from app.services import adapter_proxmox_payload, adapter_staging
 from app.services import hypervisor_cluster_operations as cluster_operations
+from app.services.adapter_mikrotik_reach import asked_with_its_reason
 from app.services.adapter_staging import AdapterStagingService
 from tests.services.test_hypervisor_power import power as power
 from tests.services.test_hypervisor_power import rows
@@ -54,6 +56,7 @@ PAYLOAD = {
     "snapname": "before-upgrade",
     "storage": "local",
     "action": "restart",
+    "password": "synthetic",  # a new user of a router needs one
 }
 PAIRS = sorted((name, *pair) for name, table in _apply_tables().items() for pair in table)
 SERVICE_ACTION = ("proxmox.node.service_action", "create")
@@ -72,10 +75,19 @@ class _Through(Exception):
 async def test_the_answer_is_what_the_apply_gate_does(power, monkeypatch):
     """Every registered pair, applied without the confirmation."""
     assert len(PAIRS) > 400
+
+    async def _after_the_gates(_db, change):
+        # E1571: the question about these waits for what the router's rows say.
+        if not asked_with_its_reason(change):
+            raise _Through
+
     # The first thing after the gates; nothing is claimed or sent.
-    monkeypatch.setattr(
-        cluster_operations, "guard_cluster_conflicts", AsyncMock(side_effect=_Through)
-    )
+    monkeypatch.setattr(cluster_operations, "guard_cluster_conflicts", _after_the_gates)
+    # Here they say nothing, and the question has to come all the same.
+    monkeypatch.setattr(AdapterStagingService, "_ask_before_cutting_off", AsyncMock())
+    turn = AsyncMock(return_value=AsyncMock())
+    monkeypatch.setattr(device_slot, "acquire_write_turn", turn)
+    monkeypatch.setattr(controller_reach, "hold_for_write", AsyncMock(side_effect=_Through))
     # One payload for every pair: which keys a Proxmox change takes is not asked here.
     monkeypatch.setattr(adapter_proxmox_payload, "refuse_unknown_keys", MagicMock())
     cases = [(name, feature, operation, "corosync") for name, feature, operation in PAIRS]

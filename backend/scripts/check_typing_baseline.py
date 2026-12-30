@@ -40,6 +40,8 @@ def main():
     print(f"Typing debt: {sum(current.values())}; new: {sum(added.values())}; removed: {sum(removed.values())}")
     for key, count in added.items():
         print(f"NEW x{count}: {key}")
+    for key, count in removed.items():
+        print(f"RESOLVED x{count}: {key}")
     if removed:
         print("Remove resolved signatures from typing-baseline.json to preserve the improvement.")
     return int(bool(added or removed))

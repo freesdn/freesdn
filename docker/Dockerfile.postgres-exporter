@@ -4,6 +4,7 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY postgres-exporter-build/go.mod postgres-exporter-build/go.sum ./
 RUN go mod download all && go mod verify
+ARG GOFLAGS
 RUN go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/prometheus/common/version.Version=0.20.1-freesdn" -o /out/service github.com/prometheus-community/postgres_exporter/cmd/postgres_exporter
 
 FROM prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e

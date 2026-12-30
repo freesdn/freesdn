@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PendingChangeResponse } from '@/lib/api';
+import { checkedOnTheRouter } from '@/lib/api/pendingChanges';
 import { isCatastrophic } from '../PendingChangesDrawer';
 
 const services = resolve(process.cwd(), '../backend/app/services');
@@ -41,6 +42,21 @@ it('a change the server marks as needing the confirmation is asked about, whatev
   const listed = { ...change, feature: 'proxmox.backup.restore' };
   expect(isCatastrophic(listed)).toBe(true);
   expect(isCatastrophic({ ...listed, requires_confirmation: false })).toBe(false);
+});
+
+const reach = resolve(services, 'adapter_mikrotik_reach.py');
+const reachSource = existsSync(reach) ? read(reach) : '';
+// Before E1571 is in the backend of this tree there is nothing to compare with.
+it.skipIf(!reachSource.includes('def asked_with_its_reason('))('looks at the router first for the deletes the server judges there, and still counts them as deletes', () => {
+  const table = reachSource.match(/^_DELETES[^=]*= \{\n([\s\S]*?)^\}/m)?.[1] ?? '';
+  const features = [...table.matchAll(/^\s+(_[A-Z_]+):/gm)].map((m) => reachSource.match(new RegExp(`^${m[1]} = "([a-z_.]+)"`, 'm'))?.[1] ?? m[1]);
+  expect(features.length).toBeGreaterThan(3);
+  const change = (feature: string, operation: string) => ({ feature, operation }) as PendingChangeResponse;
+  expect(features.filter((f) => !checkedOnTheRouter(change(f, 'delete')))).toEqual([]);
+  expect(features.filter((f) => !isCatastrophic(change(f, 'delete')) || checkedOnTheRouter(change(f, 'update')))).toEqual([]);
+  // Nothing the server does not judge: its question would come without a reason.
+  const known = [...new Set([...reachSource.matchAll(/"(mikrotik\.[a-z0-9_.]+)"/g)].map((m) => m[1]))];
+  expect(known.filter((f) => checkedOnTheRouter(change(f, 'delete'))).sort()).toEqual([...features].sort());
 });
 
 it('a new TrueNAS pool is asked about, a scrub of one is not', () => {

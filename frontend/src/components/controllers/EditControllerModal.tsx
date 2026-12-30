@@ -24,6 +24,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { useControllerLogin } from '@/hooks/useControllerLogin';
 import { useSyncFloor } from '@/hooks/useSyncFloor';
 import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { shortestIntervalText } from '@/lib/syncFloor';
@@ -61,6 +62,9 @@ export function controllerSecretKey(controller: Pick<Controller, 'controller_typ
   return 'password';
 }
 
+/** The account each secret belongs to. */
+const ACCOUNT_KEY = { password: 'username', client_secret: 'client_id', token_secret: 'token_id' } as const;
+
 const sameHost = (a: string, b: string) =>
   a.trim().replace(/\.$/, '').toLowerCase() === b.trim().replace(/\.$/, '').toLowerCase();
 
@@ -96,6 +100,7 @@ const buildSchema = (t: (key: string) => string) =>
     sync_enabled: z.boolean(),
     sync_interval_seconds: z.coerce.number().int().min(60, t('EditControllerModal.validation.minSeconds')).max(86400),
     is_active: z.boolean(),
+    account: z.string().trim(),
     secret: z.string(),
   });
 type EditFormValues = z.infer<ReturnType<typeof buildSchema>>;
@@ -107,9 +112,22 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
   const secretKey = controller ? controllerSecretKey(controller) : 'password';
   // Only a secret the controller has stored blocks a move; one with none stored moves freely (as the backend does).
   const hasStoredSecret = !!controller?.config?.[secretKey];
+  const accountKey = ACCOUNT_KEY[secretKey];
+  const accountReply = typeof controller?.config?.[accountKey] === 'string' ? (controller.config[accountKey] as string) : '';
+  // The server hides the ID of an API token as it hides its secret: the field is empty then, and empty keeps the stored one.
+  const accountHidden = accountReply.includes('***REDACTED');
+  const storedAccount = accountHidden ? '' : accountReply;
+  // OPNsense and TrueNAS take an API key: the same names as in the form that added the controller.
+  const vendorLogin = useControllerLogin(controller?.controller_type.toLowerCase());
+  const plain = (label: string | undefined) => label?.replace(/\s*\*$/, '');
+  const accountLabel = (secretKey === 'password' && plain(vendorLogin.user)) || t(`EditControllerModal.account.${accountKey}`);
+  const secretLabel = (secretKey === 'password' && plain(vendorLogin.secret)) || t(`EditControllerModal.secret.label.${secretKey}`);
   const schema = buildSchema(t).superRefine((values, ctx) => {
     if (controller && hasStoredSecret && controllerEndpointChanged(controller, values) && !values.secret) {
       ctx.addIssue({ code: 'custom', path: ['secret'], message: t('EditControllerModal.secret.required') });
+    }
+    if (storedAccount && !values.account) {
+      ctx.addIssue({ code: 'custom', path: ['account'], message: t('EditControllerModal.account.required') });
     }
   });
 
@@ -136,8 +154,9 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
         sync_enabled: data.sync_enabled,
         sync_interval_seconds: data.sync_interval_seconds,
         is_active: data.is_active,
-        // Sent only with a move; an unchanged address keeps the stored secret.
-        ...(data.secret && controllerEndpointChanged(controller, data) ? { [secretKey]: data.secret } : {}),
+        // Left empty, the server keeps the stored one.
+        ...(data.account !== storedAccount ? { [accountKey]: data.account } : {}),
+        ...(data.secret ? { [secretKey]: data.secret } : {}),
       }, confirmed));
     },
     onSuccess: (saved) => {
@@ -162,6 +181,7 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
     sync_enabled: controller.sync_enabled,
     sync_interval_seconds: controller.sync_interval_seconds,
     is_active: controller.is_active,
+    account: storedAccount,
     secret: '',
   };
 
@@ -267,22 +287,41 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
             )}
           />
 
-          {hasStoredSecret && controllerEndpointChanged(controller, form.watch()) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <FormField
               control={form.control}
-              name="secret"
+              name="account"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t(`EditControllerModal.secret.label.${secretKey}`)}</FormLabel>
+                  <FormLabel>{accountLabel}</FormLabel>
                   <FormControl>
-                    <Input type="password" autoComplete="new-password" aria-required="true" {...field} />
+                    <Input verbatim aria-required={!!storedAccount} autoComplete="off" {...field} />
                   </FormControl>
-                  <FormDescription>{t('EditControllerModal.secret.description')}</FormDescription>
+                  {accountHidden && <FormDescription>{t('EditControllerModal.secret.keep')}</FormDescription>}
                   <FormMessage />
                 </FormItem>
               )}
             />
-          )}
+            <FormField
+              control={form.control}
+              name="secret"
+              render={({ field }) => {
+                const moved = hasStoredSecret && controllerEndpointChanged(controller, form.watch());
+                return (
+                  <FormItem>
+                    <FormLabel>{secretLabel}</FormLabel>
+                    <FormControl>
+                      <Input type="password" autoComplete="new-password" aria-required={moved} {...field} />
+                    </FormControl>
+                    {(moved || hasStoredSecret) && (
+                      <FormDescription>{t(moved ? 'EditControllerModal.secret.description' : 'EditControllerModal.secret.keep')}</FormDescription>
+                    )}
+                    <FormMessage />
+                  </FormItem>
+                );
+              }}
+            />
+          </div>
 
           <FormField
             control={form.control}

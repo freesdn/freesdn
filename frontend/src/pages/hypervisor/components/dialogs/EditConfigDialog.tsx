@@ -316,7 +316,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                       {disks.map((d) => (
                         <TableRow key={d.key}>
                           <TableCell className="font-mono text-xs font-medium">{d.key}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground break-all">{d.value}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground wrap-anywhere">{d.value}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -341,7 +341,7 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                       {networks.map((n) => (
                         <TableRow key={n.key}>
                           <TableCell className="font-mono text-xs font-medium">{n.key}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground break-all">{n.value}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground wrap-anywhere">{n.value}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

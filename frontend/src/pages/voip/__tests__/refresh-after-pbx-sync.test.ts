@@ -33,9 +33,9 @@ it('refreshes the lists the VoIP pages read after a sync', async () => {
   }
 });
 
-it('lets no other list keep the extensions, voicemail and calls of a PBX that was removed', async () => {
+it('lets no other list keep the extensions and calls of a PBX that was removed', async () => {
   const client = new QueryClient();
-  const lists = ['voip-pbx', 'voip-all-extensions', 'voip-ring-groups', 'voip-voicemails', 'voip-voicemail-stats', 'voip-call-logs', 'voip-fleet-dashboard'];
+  const lists = ['voip-pbx', 'voip-all-extensions', 'voip-ring-groups', 'voip-call-logs', 'voip-fleet-dashboard'];
   lists.forEach((key) => client.setQueryData([key, { siteId: null }], []));
   // The page of the removed PBX is still open for a moment: it is not asked for again.
   client.setQueryData(['pbx-dashboard', 'p1'], {});

@@ -48,7 +48,7 @@ export function formatUptime(seconds: number | null | undefined): string {
 
 export function formatWatts(watts: number | null | undefined): string {
   if (watts == null) return i18next.t('common:Value.notAvailable');
-  return `${formatDecimal(watts, 1)}W`;
+  return `${formatDecimal(watts, 1)} W`;
 }
 
 /**

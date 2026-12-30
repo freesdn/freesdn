@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_db
+from app.core.changed_values import bad_name, bad_networks, refuse_bad_values
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site, assert_can_change_org_wide
 from app.core.url_secrets import exception_text, reply_text
@@ -44,10 +45,14 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# What a new or changed value must be; a stored one passes (E1703).
+_TEMPLATE_CHECKS = {"name": bad_name, "default_subnets": bad_networks}
+
 #: What ``confirmed`` answers, on each route that takes a tunnel off a router.
 CONFIRMED = (
     "The answer to the 409 of type confirmation_required: the change may cut FreeSDN off "
-    "from a router it reaches through the tunnel (MikroTik) and is made all the same."
+    "from a router it reaches through the tunnel (MikroTik), or a push may lose a preshared "
+    "key set by hand (pfSense), and is made all the same."
 )
 
 
@@ -406,6 +411,7 @@ async def create_template(
     # It belongs to no site, and every tunnel made from it takes its settings.
     assert_can_change_org_wide(user)
     org_id = _org_id(user)
+    refuse_bad_values(_TEMPLATE_CHECKS, body.model_dump())
     # A copy of a template that was read: its hidden values are not in it.
     _restore_hidden(body.config_template)
     service = VPNOrchestrationService(db)
@@ -866,6 +872,7 @@ async def update_template(
         raise HTTPException(status_code=404, detail="Template not found")
 
     updates = body.model_dump(exclude_none=True)
+    refuse_bad_values(_TEMPLATE_CHECKS, updates, template)
     if "config_template" in updates:
         updates["config_template"] = _restore_hidden(
             updates["config_template"], template.config_template

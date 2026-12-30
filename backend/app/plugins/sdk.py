@@ -2502,7 +2502,9 @@ class FreeSDNPlugin(BaseModule):
         """Return a FastAPI router for this plugin's API endpoints.
 
         Default: empty router (plugin has no routes).
-        Override this to expose endpoints.
+        Override this to expose endpoints, made with ``@router.get`` and the like. A
+        plugin with a WebSocket route, or with one made by ``add_route``, ``mount`` or
+        ``host``, is not installed: nothing would ask for a login there.
         """
         return APIRouter()
 

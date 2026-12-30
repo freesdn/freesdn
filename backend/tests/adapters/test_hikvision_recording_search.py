@@ -10,6 +10,7 @@ which the timeline drew as "no footage".
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -88,6 +89,24 @@ async def test_a_recorder_that_always_has_more_ends(monkeypatch: pytest.MonkeyPa
     recorder = _recorder(monkeypatch, _pages(10_000, 40, []))
 
     assert len(await recorder.search_recordings(channel=1, **WINDOW, max_results=40)) == 120
+
+
+async def test_a_recorder_that_takes_its_time_ends_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1561: one segment a page, each after a while: only the segments were counted."""
+    monkeypatch.setattr(hikvision, "_SEARCH_SECONDS", 0.5)
+    asked: list[int] = []
+    pages = _pages(10_000, 1, asked)
+
+    async def slowly(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return pages(request)
+
+    recorder = _recorder(monkeypatch, slowly)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(AdapterError, match="took too long"):
+            await recorder.search_recordings(channel=1, **WINDOW, max_results=40)
+    assert 0 < len(asked) <= 10
 
 
 async def test_a_day_without_footage_is_an_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:

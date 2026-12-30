@@ -17,7 +17,7 @@ import { devicesApi, deviceControlApi, credentialsApi, networkApi, getApiErrorMe
 import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { useMayRead, useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { restartPermission } from '@/lib/restartPermission';
-import { deviceAnswers } from './deviceAnswers';
+import { restartOff } from './deviceAnswers';
 import {
   ArrowLeft,
   RefreshCw,
@@ -114,6 +114,7 @@ import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { ObjectView } from '@/components/object-view/ObjectView';
 import { formatPercent } from '@/lib/number';
 import { humanizeValue, keyLabel } from '@/lib/statusText';
+import { runningFigure } from '@/lib/runningFigure';
 
 
 /* ============================================================
@@ -198,6 +199,18 @@ const STATUS_META: Record<string, { icon: typeof CheckCircle; labelKey: string; 
   provisioning:    { icon: RefreshCw,     labelKey: 'provisioning',    dot: 'bg-info',    bg: 'bg-info/10',    text: 'text-info',       border: 'border-info/20' },
   adoption_failed: { icon: XCircle,       labelKey: 'adoption_failed', dot: 'bg-destructive',     bg: 'bg-destructive/10',     text: 'text-destructive',         border: 'border-destructive/20' },
   unknown:         { icon: AlertCircle,   labelKey: 'unknown',         dot: 'bg-muted-foreground',   bg: 'bg-muted-foreground/10',   text: 'text-muted-foreground',     border: 'border-muted-foreground/20' },
+};
+
+
+const portState = (status: string) =>
+  status === 'up' ? 'active' : status === 'disabled' || status === 'unknown' ? status : 'inactive';
+
+/** The states of a port. A tooltip told two of them from an inactive port, and a phone has none. */
+const PORT_STATE = {
+  active: 'bg-success text-success-foreground',
+  inactive: 'bg-muted text-muted-foreground',
+  disabled: 'border border-dashed border-muted-foreground bg-muted text-muted-foreground',
+  unknown: 'border border-muted-foreground bg-transparent text-muted-foreground',
 };
 
 
@@ -298,7 +311,8 @@ function DetailRow({ label, value, mono, copyable }: {
                 <button
                   type="button"
                   className={cn(
-                    'inline-flex items-center gap-1.5 text-right hover:text-primary transition-colors',
+                    // As high as the row, to be hit with a finger.
+                    '-my-2.5 inline-flex items-center gap-1.5 py-2.5 text-right hover:text-primary transition-colors',
                     copyState === 'copied' && 'text-success',
                     copyState === 'failed' && 'text-destructive',
                   )}
@@ -552,7 +566,7 @@ export default function DeviceDetailPage() {
       });
     },
     onSuccess: () => {
-      toast({ title: t('common:success') });
+      toast({ title: t('common:changesSaved') });
       setEditDialogOpen(false);
       queryClient.invalidateQueries({ queryKey: ['device', deviceId] });
       forgetDeviceLists(queryClient);
@@ -570,7 +584,7 @@ export default function DeviceDetailPage() {
   const removeMutation = useMutation({
     mutationFn: () => devicesApi.delete(deviceId!),
     onSuccess: () => {
-      toast({ title: t('common:success') });
+      toast({ title: t('common:nameDeleted', { name: device?.name ?? '' }) });
       forgetDeviceLists(queryClient);
       setRemoveDialogOpen(false);
       navigate('/devices');
@@ -620,19 +634,21 @@ export default function DeviceDetailPage() {
   // A refresh that failed keeps the page, with a note; only a 404 says that it is gone.
   if (!device || isNotFoundError(error)) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
+      <div role="alert" className="flex flex-col items-center justify-center py-20 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10 mb-4">
           <AlertCircle className="h-8 w-8 text-destructive" />
         </div>
-        <h2 className="text-xl font-semibold">{t('DeviceDetailPage.error.title')}</h2>
+        <h1 className="text-xl font-semibold">{t('DeviceDetailPage.error.title')}</h1>
         <p className="text-muted-foreground mt-1 max-w-sm">{getApiErrorMessage(error, t('DeviceDetailPage.error.notFound'))}</p>
         <div className="flex gap-2 mt-6">
           <Button asChild variant="outline"><Link to="/devices">
             <ArrowLeft className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.error.backToInventory')}
           </Link></Button>
-          <Button onClick={() => refetch()}>
-            <RefreshCw className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.error.retry')}
-          </Button>
+          {!isNotFoundError(error) && (
+            <Button onClick={() => refetch()} busy={isFetching}>
+              <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} /> {t('DeviceDetailPage.error.retry')}
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -642,6 +658,7 @@ export default function DeviceDetailPage() {
   const portUsagePct = device.port_count > 0 ? Math.round((device.active_port_count / device.port_count) * 100) : null;
   // Counted by the server for one device too since beta.4 (devices.py, get_device), so 0 is a number.
   const clientCount = device.client_count ?? '-';
+  const cpuNow = runningFigure(device, device.cpu_usage_percent);
   const connectionType = device.connection_type
     ? t(`DeviceDetailPage.connectionTypes.${device.connection_type}`, { defaultValue: humanizeValue(device.connection_type) })
     : null;
@@ -675,8 +692,8 @@ export default function DeviceDetailPage() {
             </div>
             <div className="min-w-0">
               {/* h1: this is the page title (the page had no h1 at all). */}
-              <h1 className="text-xl font-semibold flex flex-wrap items-center gap-2 break-words">
-                {device.name}
+              <h1 className="text-xl font-semibold flex flex-wrap items-center gap-2">
+                <span className="min-w-0 wrap-anywhere">{device.name}</span>
                 <StatusBadge status={device.status} />
                 {!device.is_managed && (
                   <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20">
@@ -698,7 +715,7 @@ export default function DeviceDetailPage() {
             <Button
               variant="outline" size="sm"
               onClick={() => void queryClient.invalidateQueries({ queryKey: ['device', deviceId] })}
-              disabled={isFetching}
+              busy={isFetching}
             >
               <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} />
               {t('common:refresh')}
@@ -706,7 +723,7 @@ export default function DeviceDetailPage() {
             <Button
               variant="outline" size="sm"
               onClick={() => setRebootDialogOpen(true)}
-              disabled={!mayReboot || !deviceAnswers(device.status) || rebootMutation.isPending}
+              disabled={!mayReboot || !!restartOff(device) || rebootMutation.isPending}
             >
               {rebootMutation.isPending
                 ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -766,6 +783,9 @@ export default function DeviceDetailPage() {
         {mayRestartOthers && !mayReboot && (
           <p className="text-sm text-muted-foreground">{t('DeviceDetailPage.restartNeedsAdmin')}</p>
         )}
+        {mayReboot && restartOff(device) && (
+          <p className="text-sm text-muted-foreground">{t(`DevicesPage.actions.${restartOff(device)}`)}</p>
+        )}
 
         {/* ──── Lifecycle / provenance banner ──── */}
         {device.can_be_adopted && (
@@ -778,6 +798,7 @@ export default function DeviceDetailPage() {
               {/* The server's words: why the last adoption failed, or why no rule adopts it. */}
               {device.lifecycle_error && <div className="break-words text-xs">{device.lifecycle_error}</div>}
               <div className="text-xs text-muted-foreground">{t('DeviceDetailPage.banner.canBeAdopted.description')}</div>
+              {!mayAdopt && <div className="text-xs text-muted-foreground">{t('DevicesPage.actions.restartNeedsAdmin')}</div>}
             </div>
             <Button size="sm" disabled={!mayAdopt || adoptMutation.isPending} onClick={() => adoptMutation.mutate()}>
               {adoptMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -826,7 +847,7 @@ export default function DeviceDetailPage() {
                 <span className="text-xs font-medium text-muted-foreground">{t('DeviceDetailPage.stats.uptime')}</span>
                 <Clock className="h-4 w-4 text-muted-foreground" />
               </div>
-              <p className="text-lg font-semibold tabular-nums">{formatUptime(device.uptime_seconds, t)}</p>
+              <p className="text-lg font-semibold tabular-nums">{formatUptime(runningFigure(device, device.uptime_seconds), t)}</p>
               <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.stats.sinceLastReboot')}</p>
             </CardContent>
           </Card>
@@ -849,9 +870,9 @@ export default function DeviceDetailPage() {
                 <Cpu className="h-4 w-4 text-muted-foreground" />
               </div>
               <p className="text-lg font-semibold tabular-nums">
-                {device.cpu_usage_percent != null ? `${Math.round(device.cpu_usage_percent)}%` : '-'}
+                {cpuNow != null ? formatPercent(Math.round(cpuNow)) : '-'}
               </p>
-              {device.cpu_usage_percent != null && <Progress value={device.cpu_usage_percent} className="mt-1.5 h-1" />}
+              {cpuNow != null && <Progress value={cpuNow} className="mt-1.5 h-1" />}
             </CardContent>
           </Card>
           <Card>
@@ -1021,36 +1042,35 @@ export default function DeviceDetailPage() {
                   <div className="p-4 rounded-lg bg-muted/50 mb-4">
                     <div className="flex flex-wrap gap-1.5">
                       {portsQuery.data.map((port) => {
-                        const isActive = port.status === 'up';
+                        const state = portState(port.status);
+                        const name = t('DeviceDetailPage.portManagement.portTooltip', {
+                          n: port.port_number, state: t(`DeviceDetailPage.portManagement.${state}`),
+                        });
                         return (
                           <Tooltip key={port.port_number}>
                             <TooltipTrigger asChild>
-                              <div tabIndex={0} className={cn(
+                              <div tabIndex={0} role="img" aria-label={name} className={cn(
                                 'flex h-8 w-8 items-center justify-center rounded text-xs font-medium transition-colors',
-                                isActive ? 'bg-success text-success-foreground' : 'bg-muted text-muted-foreground',
+                                PORT_STATE[state],
                               )}>
                                 {port.port_number}
                               </div>
                             </TooltipTrigger>
                             <TooltipContent>
-                              <p className="text-xs">{t('DeviceDetailPage.portManagement.portTooltip', {
-                                n: port.port_number,
-                                state: t(`DeviceDetailPage.portManagement.${
-                                  isActive ? 'active' : port.status === 'disabled' || port.status === 'unknown' ? port.status : 'inactive'
-                                }`),
-                              })}</p>
+                              <p className="text-xs">{name}</p>
                             </TooltipContent>
                           </Tooltip>
                         );
                       })}
                     </div>
-                    <div className="flex items-center gap-4 mt-3 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1.5">
-                        <div className="h-3 w-3 rounded bg-success" /> {t('DeviceDetailPage.portManagement.active')}
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <div className="h-3 w-3 rounded bg-muted" /> {t('DeviceDetailPage.portManagement.inactive')}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-muted-foreground">
+                      {(['active', 'inactive', 'disabled', 'unknown'] as const)
+                        .filter((state) => state === 'active' || state === 'inactive' || portsQuery.data.some((port) => portState(port.status) === state))
+                        .map((state) => (
+                          <span key={state} className="flex items-center gap-1.5">
+                            <div className={cn('h-3 w-3 rounded', PORT_STATE[state])} /> {t(`DeviceDetailPage.portManagement.${state}`)}
+                          </span>
+                        ))}
                     </div>
                   </div>
                   )}
@@ -1070,13 +1090,13 @@ export default function DeviceDetailPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="flex items-center justify-around py-4">
-                    <GaugeRing value={device.cpu_usage_percent} label={t('DeviceDetailPage.systemHealth.cpu')} size={96} />
-                    <GaugeRing value={device.memory_usage_percent} label={t('DeviceDetailPage.systemHealth.memory')} size={96} />
+                    <GaugeRing value={cpuNow} label={t('DeviceDetailPage.systemHealth.cpu')} size={96} />
+                    <GaugeRing value={runningFigure(device, device.memory_usage_percent)} label={t('DeviceDetailPage.systemHealth.memory')} size={96} />
                   </div>
                   <Separator className="my-4" />
                   <div className="grid grid-cols-2 gap-4 text-center">
                     <div>
-                      <p className="text-lg font-bold tabular-nums">{formatUptime(device.uptime_seconds, t)}</p>
+                      <p className="text-lg font-bold tabular-nums">{formatUptime(runningFigure(device, device.uptime_seconds), t)}</p>
                       <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.systemHealth.uptime')}</p>
                     </div>
                     <div>
@@ -1257,7 +1277,10 @@ export default function DeviceDetailPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('DeviceDetailPage.actions.reboot')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('actions.rebootConfirm')}</AlertDialogDescription>
+            <AlertDialogDescription>
+              <span className="block break-words font-medium text-foreground">{device.name}</span>
+              {t('DevicesPage.bulkReboot.confirm', { count: 1, n: 1 })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
@@ -1267,7 +1290,7 @@ export default function DeviceDetailPage() {
                 rebootMutation.mutate();
               }}
             >
-              {t('common:confirm')}
+              {t('DeviceDetailPage.actions.reboot')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

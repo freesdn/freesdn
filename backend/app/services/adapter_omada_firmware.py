@@ -45,6 +45,7 @@ class GatewayFirmwareService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NEEDS_FIELDS = {"firmware.upgrade": ("device_mac",), "firmware.upgrade.batch": ("macs",)}
 
     # ``_get_controller``, ``_get_client``, ``_resolve_omada_site_id``
     # all inherit from GatewayServiceBase. The base does a single-query
@@ -185,6 +186,8 @@ class GatewayFirmwareService(GatewayServiceBase):
                     detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
                 )
             method = self._client_method(ctrl, client, method_name)
+
+            self.refuse_missing_fields(c.feature, payload, "nothing was sent")
 
             # Argument shape varies
             if c.feature == "firmware.upgrade" and c.operation == "create":

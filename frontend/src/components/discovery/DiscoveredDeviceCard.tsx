@@ -265,7 +265,7 @@ export default function DiscoveredDeviceCard({
                 size="sm"
                 className="flex-1 text-xs"
                 // Without a match the dialog asks for the driver; the generic one only tracks the device.
-                disabled={!mayAdopt}
+                disabled={!mayAdopt || !onAdopt}
                 onClick={() => onAdopt?.(device)}
               >
                 {t('DiscoveredDeviceCard.actions.adoptDevice')}

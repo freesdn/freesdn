@@ -20,7 +20,9 @@ import { demoAxiosAdapter } from '@/demo/mockApi';
 import { demoIds } from '@/demo/identity';
 import { api } from '@/lib/api/client';
 import { formatDateTime } from '@/lib/formatLocale';
+import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
+import { signInAs, VIEW_ONLY_NOTE } from '@/pages/voip/__tests__/viewOnly';
 import esCommon from '../../../../public/locales/es/common.json';
 import GatewayBulkPage from '@/pages/gateway-bulk/GatewayBulkPage';
 import GatewayDiagnosticsPage from '@/pages/gateway-diagnostics/GatewayDiagnosticsPage';
@@ -164,13 +166,7 @@ describe('values the controller sends', () => {
     expect(within(screen.getByText('old').closest('tr')!).getByText('- / -')).toBeInTheDocument();
   });
 
-  it('insights: traffic named in bytes is a size, an anomaly has a date', async () => {
-    reply(/top-talkers/, { data: [{ name: 'laptop', kind: 'client', rxBytes: 1048576, txBytes: 2048, totalBytes: 3145728 }] });
-    const { unmount } = open(GatewayInsightsPage, 'top-talkers');
-    const row = (await screen.findByText('laptop')).closest('tr')!;
-    expect(within(row).getByText('1 MB')).toBeInTheDocument();
-    expect(within(row).getByText('2 KB')).toBeInTheDocument();
-    unmount();
+  it('insights: an anomaly has a date', async () => {
     reply(/anomalies/, { data: [{ timestamp: 1766200000, severity: 'high', type: 'x', description: 'spike' }] });
     open(GatewayInsightsPage, 'anomalies');
     expect(await screen.findByText(formatDateTime(1766200000000))).toBeInTheDocument();
@@ -199,14 +195,33 @@ describe('values the controller sends', () => {
     expect(screen.queryByText('Nothing configured')).not.toBeInTheDocument();
   });
 
+  // Midnight UTC of a day without a time is the evening before in America, and the time was made up.
+  it('firmware: a release date without a time is that day, everywhere', async () => {
+    reply(/\/available$/, { items: [{ model: 'ER7206', version: '2.2.4', releaseDate: '2026-11-04' }] });
+    open(GatewayFirmwarePage, 'available');
+    const row = (await screen.findByText('ER7206')).closest('tr')!;
+    expect(within(row).getByText(formatDateTime(new Date(2026, 10, 4), 'date'))).toBeInTheDocument();
+  });
+
+  it('firmware: a schedule says how often it runs, and nothing about "stable only" when the controller does not', async () => {
+    reply(/\/schedules$/, { items: [{ name: 'Switches', recurrence: 'monthly', timeOfDay: '02:30' }, { name: 'APs', cron: '0 3 * * 0', stableOnly: false }] });
+    open(GatewayFirmwarePage, 'schedules');
+    const row = (await screen.findByText('Switches')).closest('tr')!;
+    expect(within(row).getByText('Monthly 02:30')).toBeInTheDocument();
+    expect(within(row).queryByText('No')).not.toBeInTheDocument();
+    const other = screen.getByText('APs').closest('tr')!;
+    expect(within(other).getByText('0 3 * * 0')).toBeInTheDocument();
+    expect(within(other).getByText('No')).toBeInTheDocument();
+  });
+
   it('insights: asks for a period the server lists', async () => {
     const seen: unknown[] = [];
     const inner = api.defaults.adapter as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
     api.defaults.adapter = (config: InternalAxiosRequestConfig) => {
-      if (/top-talkers/.test(String(config.url))) seen.push(config.params?.period);
+      if (/anomalies/.test(String(config.url))) seen.push(config.params?.period);
       return inner(config);
     };
-    open(GatewayInsightsPage, 'top-talkers');
+    open(GatewayInsightsPage, 'anomalies');
     await waitFor(() => expect(seen).toEqual(['24h']));
   });
 
@@ -216,6 +231,44 @@ describe('values the controller sends', () => {
     expect(within((await screen.findByText('Printers')).closest('tr')!).getByText('Enabled')).toBeInTheDocument();
     expect(within(screen.getByText('Lobby').closest('tr')!).queryByText(/disabled/i)).not.toBeInTheDocument();
   });
+});
+
+// Omada 5.15, 6.2 and 6.3 refuse these, and none is in the list of addresses of the 6.3 console either. A page that
+// offers them promises what no controller has. An address saved from before still opens the page, on its first tab.
+describe.each([
+  ['insights', GatewayInsightsPage, ['top-talkers', 'ai'], /top-talkers|ai-suggestions/, /top talkers|AI suggestions/i, 'Anomalies'],
+  ['routing', GatewayRoutingPage, ['bgp', 'bgp_neighbors'], /\/bgp/, /BGP|neighbors/, 'VRRP'],
+  ['system', GatewaySystemPage, ['maintenance'], /maintenance/, /maintenance/i, 'SMTP'],
+  ['hotspot', GatewayHotspotPage, ['sms'], /sms-gateway/, /SMS/, 'Operators'],
+  ['diagnostics', GatewayDiagnosticsPage, ['stats', 'active'], /\/sessions/, /session/i, null],
+] as const)('gateway %s has nothing no Omada version offers', (_name, Page, oldTabs, address, words, firstTab) => {
+  it.each(oldTabs)('an old link to "%s" opens the page', async (oldTab) => {
+    const asked: string[] = [];
+    const inner = api.defaults.adapter as (c: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    api.defaults.adapter = (config: InternalAxiosRequestConfig) => { asked.push(String(config.url)); return inner(config); };
+    const { queryClient } = open(Page, oldTab, '&device=AA-BB-CC-DD-EE-FF');
+    if (firstTab) expect(await screen.findByRole('tab', { name: firstTab, selected: true })).toBeInTheDocument();
+    else expect(await screen.findByRole('button', { name: 'Run speed test' })).toBeInTheDocument();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByText(words)).toBeNull();
+    expect(asked.length).toBeGreaterThan(1);
+    expect(asked.filter((url) => address.test(url))).toEqual([]);
+  });
+});
+
+// The button was off without a word, above "Press Run to start a measurement."
+it('diagnostics: a viewer is told why there is no speed test for them', async () => {
+  const before = useAuthStore.getState();
+  signInAs('viewer', ['network:read']);
+  try {
+    open(GatewayDiagnosticsPage, 'speed', '&device=AA-BB-CC-DD-EE-FF');
+    expect(await screen.findByText('No speed-test result yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run speed test' })).toBeDisabled();
+    expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
+    expect(screen.queryByText('Press Run to start a measurement.')).not.toBeInTheDocument();
+  } finally {
+    useAuthStore.setState(before);
+  }
 });
 
 it.each([

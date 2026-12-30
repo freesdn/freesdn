@@ -43,7 +43,7 @@ beforeEach(() => {
 
 async function openDialog() {
   renderWithProviders(<MikroTikSnmpTab controllerId="c1" isActive={true} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit settings' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Edit settings/ }));
   return (await screen.findByLabelText('Contact')) as HTMLInputElement;
 }
 
@@ -69,6 +69,6 @@ it('sends an emptied contact as empty and leaves SNMP on', async () => {
 it('cannot save before the current settings are read', async () => {
   (mikrotikApi.getSnmpSettings as unknown as Mock).mockReturnValue(new Promise(() => {}));
   renderWithProviders(<MikroTikSnmpTab controllerId="c1" isActive={true} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit settings' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Edit settings/ }));
   expect(await screen.findByRole('button', { name: 'Stage update' })).toBeDisabled();
 });

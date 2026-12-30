@@ -439,6 +439,39 @@ async def test_an_agent_that_just_reconnected_stays_online(fleet: SimpleNamespac
     assert agent.status == "online" and fleet.queued == []
 
 
+async def test_a_scan_has_its_whole_limit_and_time_to_report(fleet: SimpleNamespace) -> None:
+    """E1586: a scan may take 30 minutes, and at 30 minutes it was ended while it still ran."""
+    now = datetime.now(UTC)
+    agent = await _agent(fleet)
+    rows = [
+        AgentTask(
+            agent_id=agent.id,
+            task_type=kind,
+            task_data={},
+            status="running",
+            started_at=now - timedelta(minutes=minutes),
+        )
+        for kind, minutes in (
+            ("scan_network", 35),
+            ("scan_network", 41),
+            ("fingerprint_device", 29),
+            ("fingerprint_device", 31),
+        )
+    ]
+    fleet.db.add_all(rows)
+    await fleet.db.flush()
+
+    await agents_tasks.cleanup_stuck_tasks.run()
+
+    for row in rows:
+        await fleet.db.refresh(row)
+    assert [row.status for row in rows] == ["running", "failed", "running", "failed"]
+    assert [rows[n].error_message for n in (1, 3)] == [
+        "Task timed out after 40 minutes",
+        "Task timed out after 30 minutes",
+    ]
+
+
 async def test_a_task_nobody_fetched_for_a_day_fails(fleet: SimpleNamespace) -> None:
     """E319: refused with 409 because the agent was not connected, or lost with it."""
     now = datetime.now(UTC)

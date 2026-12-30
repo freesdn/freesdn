@@ -137,6 +137,19 @@ async def test_a_6_3_delete_is_done_once_its_list_no_longer_holds_the_row(
     ]
 
 
+@pytest.mark.parametrize(("method", "kind", "home", "older", "key"), DELETES)
+async def test_a_6_3_delete_of_a_row_that_is_not_listed_is_not_sent(
+    client: Any, method: str, kind: str, home: str, older: str, key: str
+) -> None:
+    """E1729, lab 6.3.0.111: the delete of an unknown port forward was reported as applied."""
+    client.lists = [[{key: "r2"}], [{key: "r2"}]]
+
+    with pytest.raises(OmadaNotFoundError):
+        await getattr(client, method)(S, "r1")
+
+    assert client.asked == [("LIST", kind)]
+
+
 @pytest.mark.parametrize(("method", "kind", "home", "older", "key"), DELETES[:3])
 async def test_a_6_3_delete_whose_list_cannot_be_read_again_is_unknown(
     client: Any, method: str, kind: str, home: str, older: str, key: str

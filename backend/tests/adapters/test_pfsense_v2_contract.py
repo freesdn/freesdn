@@ -1746,6 +1746,12 @@ async def test_the_dhcp_servers_are_listed_for_the_drift_checks() -> None:
     assert (lan["interface"], lan["names"], lan["enabled"]) == ("lan", ["lan", "igb1"], False)
     assert (guests["names"], guests["enabled"]) == (["opt1", "igb1.100", "vlan100"], True)
     assert (guests["range_start"], guests["range_end"]) == ("10.100.0.10", "10.100.0.200")
+    assert "more_ranges" not in guests
+    # An additional pool is one more range that it hands out (review of 12-29, S4).
+    pool = {"range_from": "10.100.0.210", "range_to": "10.100.0.220"}
+    box.keyed["/services/dhcp_servers"]["opt1"]["pool"] = [pool]
+    [_, guests] = (await make_adapter(box).get_dhcp_scopes()).data["scopes"]
+    assert guests["more_ranges"] == [("10.100.0.210", "10.100.0.220")]
     box.errors[("GET", "/services/dhcp_servers")] = (500, "no answer")
     assert not (await make_adapter(box).get_dhcp_scopes()).success
 

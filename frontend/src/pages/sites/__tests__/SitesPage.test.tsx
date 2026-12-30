@@ -98,7 +98,10 @@ describe('SitesPage smoke', () => {
     renderWithProviders(<SitesPage />);
     await user.click(await screen.findByRole('checkbox', { name: /select all/i }));
     await user.click(await screen.findByRole('button', { name: 'Delete' }));
-    expect(await screen.findByRole('heading', { name: 'Delete 2 sites?' })).toBeInTheDocument();
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete 2 sites?' });
+    // By name, and with the server's rule: a site in use is refused (sites.py, delete_site).
+    expect(within(dialog).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['HQ', 'Branch']);
+    expect(dialog).toHaveTextContent('A site that still has controllers, devices or other equipment is not deleted');
   });
 
   it('names the site that stayed and the reason of the server', async () => {
@@ -112,7 +115,15 @@ describe('SitesPage smoke', () => {
     await user.click(await screen.findByRole('checkbox', { name: /select all/i }));
     await user.click(await screen.findByRole('button', { name: 'Delete' }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
-    expect(await screen.findByText(new RegExp(`Delete: 1 / 2 · (HQ|Branch): ${reason}`))).toBeInTheDocument();
+    expect(await screen.findByText('Some sites were not deleted')).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`Deleted: 1\\. Not deleted: 1\\.\\s+(HQ|Branch): ${reason}`))).toBeInTheDocument();
+  });
+
+  it('offers no export of an empty list, which did nothing', async () => {
+    mockedGetAll.mockResolvedValue({ data: { items: [] } });
+    renderWithProviders(<SitesPage />);
+    await waitFor(() => expect(mockedGetAll).toHaveBeenCalled());
+    expect(await screen.findByRole('button', { name: 'Export' })).toBeDisabled();
   });
 
   it('does not crash when the sites API rejects', async () => {

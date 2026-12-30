@@ -95,7 +95,7 @@ export function LagsTab({ lags, lagsLoading, onDelete }: LagsTabProps) {
                   </Badge>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
+                      <Button aria-label={t('LagsTab.actions.menuFor', { name: lag.name })} variant="ghost" size="icon">
                         <MoreVertical className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>

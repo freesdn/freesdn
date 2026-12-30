@@ -36,12 +36,13 @@ elsewhere) is not only asked about: it is refused when FreeSDN comes in by it or
 rides on it. When FreeSDN may, and the router's rows do not say which way it does, the
 switching off asks, and the delete is refused with the way that is left: switch it off
 first. The pages confirm every delete, so a question about one would be seen by nobody;
-once it is off, and FreeSDN is still there, it can be deleted. For the same reason the
-delete of a firewall rule, an address list entry, a route or an entry of a bridge's VLAN
-table is refused when FreeSDN surely does not reach the router without it, and otherwise
-left to that confirmation. A read that fails and may work at the next try is no way past
-the refusal of an interface's, a peer's or such an entry's end: confirmed, it is refused
-until the router answers (E692, E757).
+once it is off, and FreeSDN is still there, it can be deleted. The delete of a firewall
+rule, an address list entry, a route or an entry of a bridge's VLAN table is refused when
+FreeSDN surely does not reach the router without it. Otherwise it has the question of
+every delete, which says what it may cut off (E1571): one that is not confirmed yet is
+asked about once the router was read. A read that fails and may work at the next try is
+no way past the refusal of an interface's, a peer's or such an entry's end: confirmed, it
+is refused until the router answers (E692, E757).
 
 Others may sign in with FreeSDN's login too, another FreeSDN say. When this host's own
 address is among those the router sees that login come from, it is the one that counts.
@@ -1470,9 +1471,17 @@ async def _route_problem(facts: _Facts, change: Any, router: str | None) -> str 
         row = _listed(routes, change.target_id, "route")
         if not _changed(row, payload, ("comment",)):
             return None
+    elif change.operation == "delete":
+        row = _row_of(routes, change.target_id)
+        if not row or _on(row.get("disabled")):
+            return None
+    if row:
         others = [r for r in routes if r is not row]
     # Judged as if the router uses it: a route is active once its gateway answers.
     new = {**row, **payload, "active": "true", "inactive": "false"}
+    after = [*others, new]
+    if change.operation == "delete":
+        new, after = row, others
     name = f"to {_destination(new)} by {_text(new.get('gateway'))}"
     if not carries(new) and not (row and carries(row)):
         return None
@@ -1505,7 +1514,7 @@ async def _route_problem(facts: _Facts, change: Any, router: str | None) -> str 
                 "FreeSDN could not tell which route carries its own connection, and the "
                 f"route {name} may"
             )
-        if hops(routes, source) != hops([*others, new], source):
+        if hops(routes, source) != hops(after, source):
             return (
                 f"the router answers FreeSDN at {source} by the route this change decides "
                 f"(the route {name})"
@@ -1899,7 +1908,8 @@ def _shared(facts: _Facts, entry: dict[str, Any]) -> str:
 async def _rule_delete_problem(facts: _Facts, change: Any, router: str | None) -> str | None:
     """The delete of the rule, or of the address list entry, that lets FreeSDN in, with a
     rule below that surely stops it then; or of the NAT rule that sends it to the port the
-    router answers at. Refused when it cuts off every address FreeSDN may come from."""
+    router answers at. Refused when it cuts off every address FreeSDN may come from; a
+    doubt when it cuts off some of them (E1571)."""
     lists = then = _Lists(facts)
     first = "first add another rule that does the same, above any that stops FreeSDN"
     if change.feature == _FILTER_RULE:
@@ -1942,7 +1952,7 @@ async def _rule_delete_problem(facts: _Facts, change: Any, router: str | None) -
                 if why:
                     cut[source] = f"{why} once {gone}{shared}"
     if len(cut) < len(facts.sources):
-        return None
+        return _one_of_them(list(cut.values())) if cut else None
     raise CutOffError(next(iter(cut.values())), "deleting it", first)
 
 
@@ -1957,14 +1967,16 @@ def _row_of(rows: list[dict[str, Any]] | None, target_id: str | None) -> dict[st
 
 
 async def _route_delete_problem(facts: _Facts, change: Any, router: str | None) -> str | None:
-    """The delete of the only route the router has for its answers to FreeSDN."""
+    """The delete of the only route the router has for its answers to FreeSDN; a doubt when
+    it is that for some of the addresses FreeSDN may come from (E1571)."""
     await facts.ask(_ROUTES)
     routes = facts.table(_ROUTES) or []
     row = _row_of(routes, change.target_id)
+    cut = []
     for source in facts.sources:
         # By the main table for sure, or this does not say which route they need.
         if source is None or facts.way(source)[0] is None:
-            return None
+            continue
         # Another one may take over, also one that is not in use now. One that drops what
         # it takes is none.
         others = [
@@ -1977,13 +1989,14 @@ async def _route_delete_problem(facts: _Facts, change: Any, router: str | None) 
             and _address_matches(_destination(route), source) != NO
         ]
         if others or not any(route is row for route in _best_routes(routes, source)):
-            return None
-    raise CutOffError(
-        f"the router answers FreeSDN at {facts.sources[0]} by the route to {_destination(row)} "
-        f"by {_text(row.get('gateway'))}, and has no other one for it",
-        "deleting it",
-        "first add another route to FreeSDN",
-    )
+            continue
+        cut.append(
+            f"the router answers FreeSDN at {source} by the route to {_destination(row)} by "
+            f"{_text(row.get('gateway'))}, and has no other one for it"
+        )
+    if len(cut) < len(facts.sources):
+        return _one_of_them(cut) if cut else None
+    raise CutOffError(cut[0], "deleting it", "first add another route to FreeSDN")
 
 
 async def _peer_end_problem(facts: _Facts, change: Any) -> str | None:
@@ -2510,7 +2523,8 @@ async def _bridge_problem(facts: _Facts, change: Any, router: str | None) -> str
 async def _bridge_vlan_delete_problem(facts: _Facts, change: Any, router: str | None) -> str | None:
     """The delete of the entry in a bridge's VLAN table for the VLAN FreeSDN comes in by
     (E687): refused when the bridge filters and nothing else there has a port in that VLAN.
-    An untagged one is not refused: the router keeps an entry of its own for a PVID."""
+    An untagged one is not refused: the router keeps an entry of its own for a PVID. A doubt
+    when that is so for some of the addresses FreeSDN may come from (E1571)."""
     rows = await facts.rows(_BRIDGE_VLANS, lambda: facts.client.get_bridge_vlans(strict=True))
     row = _row_of(rows, change.target_id)
     name, ids = _text(row.get("bridge")), _text(row.get("vlan-ids"))
@@ -2529,12 +2543,12 @@ async def _bridge_vlan_delete_problem(facts: _Facts, change: Any, router: str | 
     for source in facts.sources:
         bridge, tag = await _bridge_used(facts, source, name)
         if bridge != name or not tag.isdigit() or not _vid_in_set(int(tag), ids):
-            return None
+            continue
         ports = await facts.rows(_BRIDGE_PORTS, facts.client.get_bridge_ports)
         if ports is None or any(
             _text(port.get("bridge")) == name and _text(port.get("pvid")) == tag for port in ports
         ):
-            return None
+            continue
         if any(
             other is not row
             and _text(other.get("bridge")) == name
@@ -2543,18 +2557,20 @@ async def _bridge_vlan_delete_problem(facts: _Facts, change: Any, router: str | 
             and has_a_port(other)
             for other in rows or ()
         ):
-            return None
+            continue
         cut.append(
             f"FreeSDN at {source} reaches this router by the bridge {name}, VLAN {tag}, and "
             f"this entry (VLAN {ids}) is what lets that VLAN in there"
         )
+    if len(cut) < len(facts.sources):
+        return _one_of_them(cut) if cut else None
     raise CutOffError(cut[0], "deleting it")
 
 
 async def _entry_delete_doubt(facts: _Facts, change: Any, router: str | None) -> str | None:
     """Whether the staged delete of an entry in a bridge's VLAN table may take FreeSDN's way
-    in, asked where a read failed: :func:`_bridge_vlan_delete_problem` says only what is
-    sure."""
+    in, for the question about it and where a read failed:
+    :func:`_bridge_vlan_delete_problem` says only what is sure."""
     rows = facts.table(_BRIDGE_VLANS)
     if rows is None:
         return "FreeSDN could not read what this entry is for"
@@ -2563,6 +2579,19 @@ async def _entry_delete_doubt(facts: _Facts, change: Any, router: str | None) ->
         return None
     entry = DirectWrite(change.controller_id, _BRIDGE_VLAN, "delete", change.target_id, row)
     return await _bridge_problem(facts, entry, router)
+
+
+async def _delete_doubt(facts: _Facts, change: Any, router: str | None) -> str | None:
+    """What a delete that is not refused may do to FreeSDN's way in, for the question about
+    it (E1571). What the router does not list any more does nothing."""
+    try:
+        if change.feature == _BRIDGE_VLAN:
+            return await _entry_delete_doubt(facts, change, router)
+        if change.feature == _ROUTE:
+            return await _route_problem(facts, change, router)
+        return await _rule_problem(facts, change, router)
+    except NoLongerListedError:
+        return None
 
 
 # ── Asking ───────────────────────────────────────────────────────────
@@ -2782,8 +2811,8 @@ _JUDGES: dict[tuple[str, str], Callable[[_Facts, Any, str | None], Awaitable[str
     (_BRIDGE, "update"): _bridge_problem,
     (_BRIDGE_VLAN, "create"): _bridge_problem,
 }
-#: Deletes that only a sure end of FreeSDN's way refuses. What else they may do is left to
-#: the confirmation every delete asks for.
+#: Deletes that only a sure end of FreeSDN's way refuses. What else they may do is said in
+#: the question every delete asks (:func:`asked_with_its_reason`).
 _DELETES: dict[str, Callable[[_Facts, Any, str | None], Awaitable[str | None]]] = {
     _FILTER_RULE: _rule_delete_problem,
     _NAT_RULE: _rule_delete_problem,
@@ -2791,6 +2820,18 @@ _DELETES: dict[str, Callable[[_Facts, Any, str | None], Awaitable[str | None]]] 
     _ROUTE: _route_delete_problem,
     _BRIDGE_VLAN: _bridge_vlan_delete_problem,
 }
+
+
+def asked_with_its_reason(change: Any) -> bool:
+    """Whether the question about this delete waits until the router was read
+    (:func:`ask_before_cutting_off`), so that it says what the delete may cut off. Asked
+    before that, one that cuts off some of the addresses FreeSDN may come from read as any
+    other delete (E1571)."""
+    return (
+        change.controller_id is not None
+        and change.operation == "delete"
+        and change.feature in _DELETES
+    )
 
 
 def _harmless(change: Any) -> bool:
@@ -2994,14 +3035,14 @@ async def _doubt(facts: _Facts, change: Any, router: str | None, *, confirmed: b
             else _JUDGES.get((change.feature, change.operation))
         )
         table, doubt = "", None if judge is None else await judge(facts, change, router)
-        if judge is _rule_delete_problem and isinstance(change, DirectWrite) and not confirmed:
-            # No typed confirmation comes with it, as with a staged delete.
-            doubt = await _rule_problem(facts, change, router)
         if judge is _bridge_vlan_delete_problem and isinstance(change, DirectWrite):
-            # Nor with this one. Taken away, an entry decides what it decides when made.
+            # No typed confirmation comes with it, as with a staged delete. Taken away, an
+            # entry decides what it decides when made.
             doubt = await _bridge_problem(facts, change, router)
-        elif judge is _bridge_vlan_delete_problem and confirmed and facts.try_again:
-            doubt = await _entry_delete_doubt(facts, change, router)
+        elif change.operation == "delete" and (
+            not confirmed or (judge is _bridge_vlan_delete_problem and facts.try_again)
+        ):
+            doubt = doubt or await _delete_doubt(facts, change, router)
     if doubt is not None and _refused_in_doubt(change):
         raise _not_deleted(doubt, _name_of(change, facts), facts, table)
     if doubt is not None and confirmed and facts.try_again and _ends_its_way(change):

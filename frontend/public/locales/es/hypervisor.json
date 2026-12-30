@@ -14,7 +14,7 @@
       "threshold": "Umbral:"
     },
     "summary": {
-      "totalVMs": "Total de VM",
+      "totalVMs": "Total de invitados",
       "backedUpOk": "Con copia (OK)",
       "stale": "Obsoletas",
       "neverBackedUp": "Sin copia nunca",
@@ -35,14 +35,13 @@
       "unknown": "Desconocido"
     },
     "empty": {
-      "noVMs": "No se encontraron VM en el informe de antigüedad de copias.",
+      "noVMs": "No se encontraron invitados en el informe de antigüedad de copias.",
       "noBackups": "No se encontraron copias para los criterios seleccionados."
     },
     "errors": {
       "notRead": "No se pudo leer: {{places}}",
       "storageOnNode": "{{storage}} en {{node}}",
       "nodeList": "la lista de nodos",
-      "loadBanner": "No se pudo cargar el informe de antigüedad de copias. Los datos siguientes pueden estar obsoletos o vacíos.",
       "loadReport": "No se pudo cargar el informe de antigüedad de copias",
       "selectNodeStorage": "Selecciona un nodo y almacenamiento",
       "incomplete": "No se pudo leer parte del almacenamiento de copias de seguridad. No se puede confirmar si faltan copias o si están desactualizadas hasta que todo el almacenamiento sea accesible. Las copias recientes observadas siguen siendo visibles.",
@@ -66,7 +65,7 @@
       "keepMonthly": "Conservar mensuales",
       "keepYearly": "Conservar anuales",
       "vmidFilter": "Filtro de VMID (opcional)",
-      "allVMs": "Todas las VM",
+      "allVMs": "Todos los invitados",
       "keepRange": "Cada valor de retención es un número entero de 1 a 365.",
       "loadingStorage": "Cargando…",
       "noStorage": "Este nodo no tiene almacenamiento para copias de seguridad."
@@ -595,7 +594,7 @@
       "pending": "pendiente"
     },
     "cloudInit": {
-      "ipConfigHint": "Las partes que omitas se conservan, por ejemplo la puerta de enlace. Escribe gw= sin valor para quitarla.",
+      "ipConfigHint": "Déjalo en blanco para mantenerlo todo. Las partes que omitas se conservan, por ejemplo la puerta de enlace. Escribe gw= sin valor para quitarla.",
       "heading": "Configuración de Cloud-Init",
       "loadError": "No se pudo cargar la configuración de Cloud-Init.",
       "user": "Usuario",
@@ -604,7 +603,7 @@
       "sshKeys": "Claves públicas SSH",
       "sshKeysPlaceholder": "Deja en blanco para mantener las actuales, pega claves nuevas para reemplazarlas",
       "ipConfig": "Configuración IP (ipconfig0)",
-      "ipConfigPlaceholder": "Deja en blanco para mantener, o: ip=dhcp / ip=10.0.0.1/24,gw=10.0.0.1",
+      "ipConfigPlaceholder": "ip=dhcp, o ip=10.0.0.10/24,gw=10.0.0.1",
       "nameserver": "Servidor DNS",
       "searchDomain": "Dominio de búsqueda",
       "save": "Guardar",
@@ -692,12 +691,12 @@
   "PBSTab": {
     "toast": {
       "pruneStarted": {
-        "title": "Depuración iniciada",
-        "description": "Se ha iniciado la depuración de copias de seguridad."
+        "title": "Purga iniciada",
+        "description": "Se ha iniciado la purga de copias de seguridad."
       },
       "pruneFailed": {
-        "title": "Error en la depuración",
-        "description": "No se pudieron depurar las copias de seguridad"
+        "title": "Error en la purga",
+        "description": "No se pudieron purgar las copias de seguridad"
       },
       "pruneStaged": {
         "title": "Purga preparada",
@@ -720,15 +719,15 @@
     },
     "actions": {
       "refresh": "Actualizar",
-      "pruneBackups": "Depurar copias de seguridad",
+      "pruneBackups": "Purgar copias de seguridad",
       "cancel": "Cancelar",
-      "pruneNow": "Depurar ahora"
+      "pruneNow": "Purgar ahora"
     },
     "summary": {
       "totalBackups": "Copias de seguridad totales",
       "keep": "Conservar",
       "remove": "Eliminar",
-      "storageRetention": "Estos recuentos siguen la retención propia del almacenamiento. «Depurar copias de seguridad» muestra antes el efecto de los valores que elijas."
+      "storageRetention": "Estos recuentos siguen la retención propia del almacenamiento. «Purgar copias de seguridad» muestra antes el efecto de los valores que elijas."
     },
     "empty": {
       "noStorage": {
@@ -744,9 +743,9 @@
       "noSnapshots": "No se encontraron instantáneas de copia de seguridad en este almacenamiento.",
       "noSnapshotsForVmid": "No hay instantáneas de copia de seguridad del VMID {{vmid}} en este almacenamiento."
     },
-    "pruneError": "No se pudo cargar la vista previa de depuración. Es posible que el almacenamiento no admita operaciones de depuración.",
+    "pruneError": "No se pudo cargar la vista previa de purga. Es posible que el almacenamiento no admita operaciones de purga.",
     "table": {
-      "title": "Vista previa de depuración de copias de seguridad",
+      "title": "Vista previa de purga de copias de seguridad",
       "vmid": "VMID",
       "type": "Tipo",
       "created": "Creado",
@@ -759,8 +758,8 @@
       "protected": "Protegida"
     },
     "dialog": {
-      "title": "Depurar copias de seguridad",
-      "descriptionPrefix": "Configura la política de retención y depura las copias de seguridad en",
+      "title": "Purgar copias de seguridad",
+      "descriptionPrefix": "Configura la política de retención y purga las copias de seguridad en",
       "descriptionSuffix": "Esto eliminará permanentemente las copias de seguridad marcadas para eliminación.",
       "keepLast": "Conservar últimas",
       "keepDaily": "Conservar diarias",
@@ -1074,7 +1073,8 @@
       "delete": "Eliminar",
       "cancel": "Cancelar",
       "close": "Cerrar",
-      "creating": "Creando…"
+      "creating": "Creando…",
+      "menuFor": "Acciones para {{name}}"
     },
     "tabs": {
       "fleet": "Vista de flota",
@@ -1559,6 +1559,7 @@
       "newVmid": "Nuevo VMID",
       "vmidPlaceholder": "p. ej. 200",
       "fullClone": "Clon completo (copia independiente)",
+      "fullOnly": "Se crea una copia completa e independiente. Solo una plantilla puede tener clones vinculados.",
       "cloning": "Clonando…"
     },
     "migrateDialog": {
@@ -1574,9 +1575,9 @@
     "resizeDialog": {
       "title": "Redimensionar disco · {{kind}} {{vmid}}",
       "description": "Ampliar el tamaño del disco en {{node}}",
-      "sizeHint": "Usa +10G para añadir 10GB, o 50G para un tamaño absoluto",
+      "sizeHint": "Usa +10G para agregar 10 GB, o 50G para un tamaño absoluto",
       "format": "Escribe un número entero y K, M, G o T, por ejemplo +10G o 150G.",
-      "noGrowth": "Un disco solo puede crecer: escribe más de {{size}}, o + y la cantidad que quieres añadir.",
+      "noGrowth": "Un disco solo puede crecer: escribe más de {{size}}, o + y la cantidad que quieres agregar.",
       "resizing": "Redimensionando…",
       "resize": "Redimensionar",
       "reviewedSize": "Tamaño actual: {{size}}. El sistema de archivos del invitado puede requerir una ampliación aparte.",
@@ -1608,7 +1609,8 @@
     },
     "taskLogDialog": {
       "title": "Registro de tareas",
-      "empty": "No hay entradas de registro."
+      "empty": "No hay entradas de registro.",
+      "cut": "El registro es más largo: solo se muestran sus primeras {{lines}} líneas."
     },
     "createDialog": {
       "titleVm": "Crear máquina virtual",
@@ -1683,7 +1685,8 @@
       "priorityHint": "Opcional, de 0 a {{max}}; gana el número más alto.",
       "strict": "Estricta: no ejecutar nunca estos invitados en otro nodo",
       "disabled": "Deshabilitada: Proxmox conserva la regla pero no la aplica"
-    }
+    },
+    "rowAction": "{{action}}: {{name}}"
   },
   "DeleteGuestDialog": {
     "title": "Revisar eliminación de invitados",
@@ -1813,11 +1816,11 @@
     "vmid": "ID de invitados (separados por comas, sin espacios)",
     "snapshot": "Configuración, retención y selección de invitados revisadas",
     "confirm": "Escribe el ID exacto de la tarea: {{id}}",
-    "error": "No se pudo verificar la revisión o la solicitud. Consulta Cambios pendientes antes de reintentar o iniciar otra solicitud. Las opciones nativas avanzadas pueden requerir gestión nativa.",
+    "error": "No se pudo verificar la revisión o la solicitud. Consulta Cambios pendientes antes de reintentar o iniciar otra solicitud. Un trabajo con opciones avanzadas quizá tenga que cambiarse en el propio Proxmox.",
     "review": "Revisar programación de copias",
     "submit": "Enviar programación revisada",
     "inherited": "Heredado",
-    "nativeSelection": "Selección nativa",
+    "nativeSelection": "Definida en Proxmox",
     "deleteWarning": "Eliminar una programación no elimina sus copias ni detiene una ejecución en curso. Los invitados que cubre no recibirán más copias programadas de ella."
   },
   "TaskStop": {
@@ -1863,7 +1866,8 @@
       "log": "Registro"
     },
     "toggle": "Revisar activación/desactivación",
-    "first": "Revisar mover al inicio"
+    "first": "Revisar mover al inicio",
+    "ruleNumber": "regla {{pos}}"
   },
   "SdnInspection": {
     "title": "Inspección de configuración SDN",
@@ -1921,7 +1925,7 @@
     "parents": "Se seleccionaron {{selected}} VNets visibles (límite {{limit}}); se omitieron {{omitted}} VNets visibles adicionales por el límite. También pueden existir VNets ocultas o no disponibles.",
     "limited": "La respuesta era demasiado grande. Algunas listas no se leyeron; no las consideres vacías.",
     "unobserved": "Sin verificar: {{resources}}.",
-    "resource": "Familia de dependencias",
+    "resource": "Qué leer",
     "view": "Vista de configuración",
     "noCollection": "No se leyó nada para esta selección. Eso no demuestra que no exista nada.",
     "parent": "VNet: {{name}}",
@@ -1929,7 +1933,7 @@
     "identitiesOnly": "Solo nombres. Las reglas que contienen no forman parte de esta lista; selecciona las reglas o entradas correspondientes para leerlas.",
     "displayLimit": "Se muestran las primeras {{limit}} de {{total}} entradas devueltas.",
     "references": "Referencias de objetos visibles",
-    "referenceBoundary": "No visible puede significar ausente, oculto por permisos o cambiado entre lecturas. Un destino visible no demuestra que la configuración sea válida. Las referencias en ejecución a IPAM/DNS usan su catálogo de configuración actual. Los campos pendientes no se resuelven en un grafo de dependencias.",
+    "referenceBoundary": "\"No visible\" puede significar que el objeto no existe, que la cuenta no puede verlo o que cambió entre dos lecturas. Un destino encontrado no demuestra que la configuración sea válida. De IPAM y DNS, Proxmox solo muestra la configuración guardada, también en la vista en ejecución. Aquí no se siguen los cambios pendientes.",
     "noReferences": "No se encontraron referencias conocidas para esta selección. Puede haber otras que FreeSDN no leyó.",
     "resources": {
       "zones": "Zonas",
@@ -1940,21 +1944,21 @@
       "dns": "Proveedores DNS",
       "fabrics": "Tejidos de red",
       "fabric-nodes": "Nodos de tejidos de red",
-      "prefix-lists": "Catálogo de listas de prefijos",
-      "route-maps": "Catálogo de mapas de rutas",
+      "prefix-lists": "Listas de prefijos",
+      "route-maps": "Mapas de rutas",
       "prefix-list-entries": "Reglas de listas de prefijos",
       "route-map-entries": "Entradas de mapas de rutas"
     },
     "reasons": {
-      "view_not_exposed": "Esta colección nativa no expone esta vista de configuración.",
-      "inspection_deadline": "Se alcanzó el plazo de inspección antes de completar esta lectura.",
-      "response_limit": "Esta colección superó el presupuesto agregado de respuesta.",
-      "parent_inventory_unavailable": "Al menos una vista del inventario de VNets no estaba disponible; la enumeración de subredes está incompleta."
+      "view_not_exposed": "Proxmox no ofrece esta vista para este tipo de objeto.",
+      "inspection_deadline": "El tiempo de esta comprobación se agotó antes de leer esta parte.",
+      "response_limit": "Había más datos de los que permite una comprobación, así que falta esta parte.",
+      "parent_inventory_unavailable": "No se pudo leer al menos una lista de VNets, así que pueden faltar subredes."
     },
     "referenceStatus": {
       "visible": "Destino encontrado",
-      "not_visible": "Destino no visible; existencia sin verificar",
-      "target_unavailable": "Colección de destino no disponible"
+      "not_visible": "Destino no visible; puede que no exista",
+      "target_unavailable": "No se pudo leer el destino"
     },
     "unobservedNames": {
       "guest_nic_references": "referencias de interfaces de invitados",
@@ -1962,30 +1966,30 @@
       "route_map_entries": "entradas de mapas de rutas",
       "prefix_list_entries": "entradas de listas de prefijos",
       "fabric_interface_and_peer_details": "detalles de interfaces y pares de tejidos de red",
-      "provider_version_and_plugin_support": "compatibilidad de versión y complementos del proveedor",
-      "withheld_or_unobserved_policy_fields": "campos de políticas omitidos o no observados",
-      "policy_evaluation_and_enforcement": "evaluación y aplicación real de políticas",
-      "fabric_runtime_and_withheld_fields": "estado de ejecución del fabric y campos de configuración omitidos"
+      "provider_version_and_plugin_support": "la versión de Proxmox y lo que admiten sus complementos",
+      "withheld_or_unobserved_policy_fields": "campos de políticas ocultos o no leídos",
+      "policy_evaluation_and_enforcement": "lo que las políticas hacen realmente en la red en funcionamiento",
+      "fabric_runtime_and_withheld_fields": "el estado en ejecución del fabric y los campos ocultos"
     },
-    "unobservedFallback": "Otras dependencias siguen sin verificar; no hay detalles de cobertura disponibles.",
-    "policyBoundary": "Solo configuración de políticas analizada; no se verifican la evaluación de FRR ni la aplicación real. Las filas nativas pendientes pueden incluir identidades en su sección de cambios; se conservan los marcadores de eliminación. Se omiten campos desconocidos y texto de pares no admitido. Las lecturas de catálogos y entradas pueden tener distintos filtros de permisos nativos. Los cambios pendientes no se combinan en una política ejecutable.",
+    "unobservedFallback": "Puede haber más dependencias. No se sabe cuáles no se leyeron.",
+    "policyBoundary": "Esta es la política guardada, no lo que el enrutador (FRR) hace con ella. Las filas pendientes y las marcadas para eliminar se muestran tal como las lista Proxmox; no se combinan en el resultado. Los campos que FreeSDN no conoce se omiten. Las listas y sus entradas pueden tener permisos distintos, así que una puede mostrar más que la otra.",
     "nestedDisplayLimit": "{{field}}: se muestran los primeros {{limit}} de {{total}} elementos recibidos.",
-    "fabricBoundary": "Solo configuración de fabrics. Las claves de nodo incluyen el fabric y el nodo; un nodo puede pertenecer a varios fabrics. Las coincidencias de interfaces y pares se limitan a la misma vista de configuración observada y al mismo fabric. No demuestran la existencia de interfaces del host, sesiones activas, un intercambio de claves WireGuard, la validez del enrutamiento ni la conectividad. Se omiten claves, endpoints, direcciones y campos no admitidos; los cambios pendientes no se resuelven en un grafo.",
-    "unsupportedFabricProtocol": "Este lector no admite el protocolo de este fabric. Se muestran las identidades; se omiten los detalles específicos del protocolo."
+    "fabricBoundary": "Esta es la configuración guardada del fabric. Un nodo puede pertenecer a varios fabrics. Las interfaces y los pares se comparan solo dentro de la misma vista y del mismo fabric. Una coincidencia no demuestra que la interfaz exista en el host, que una sesión o un túnel WireGuard esté activo ni que el enrutamiento funcione. Se omiten claves, endpoints, direcciones y campos desconocidos, y no se siguen los cambios pendientes.",
+    "unsupportedFabricProtocol": "FreeSDN no conoce este protocolo de fabric. Se muestran los nombres, pero no los detalles del protocolo."
   },
   "SdnAttachments": {
     "title": "Interfaces de red de invitados y hosts",
     "boundary": "Solo lectura e incompleto. Que un nombre coincida no demuestra que la conexión funcione, y no se muestra todo lo que afectaría un cambio. Los cambios de SDN no se pueden aplicar desde FreeSDN.",
-    "inspect": "Inspeccionar conexiones de invitados y hosts",
+    "inspect": "Leer interfaces de invitados y hosts",
     "refresh": "Leer de nuevo las interfaces",
-    "guest_inventory": "Inventario de invitados visibles",
-    "node_inventory": "Inventario de nodos visibles",
-    "selection": "Seleccionadas {{selected}} de {{total}} entradas visibles (límite {{limit}}); {{omitted}} omitidas por el límite de selección.",
-    "selection_one": "Seleccionada {{selected}} de {{total}} entrada visible (límite {{limit}}); {{omitted}} omitidas por el límite de selección.",
-    "coverage": "No se han verificado invitados y nodos ocultos o no seleccionados, instantáneas, dispositivos passthrough, diferencias pendientes del host, rutas de gestión, políticas SDN anidadas, versiones del proveedor ni conectividad real.",
+    "guest_inventory": "Invitados",
+    "node_inventory": "Nodos",
+    "selection": "Se leyeron {{selected}} de {{total}} (máximo {{limit}}); {{omitted}} quedaron fuera.",
+    "selection_one": "Se leyó {{selected}} de {{total}} (máximo {{limit}}); {{omitted}} quedaron fuera.",
+    "coverage": "Sin comprobar: invitados y nodos ocultos o no leídos, instantáneas, dispositivos passthrough, cambios pendientes del host, rutas de gestión, políticas SDN anidadas, la versión de Proxmox y si la red funciona de verdad.",
     "vnets": "VNets · {{view}}",
-    "visibleVnets": "Identidades de VNet visibles: {{count}}",
-    "guestBoundary": "La configuración actual no es una prueba de la red activa del invitado. La vista combinada incluye cambios y eliminaciones pendientes. Las dos vistas se leen por separado y pueden coincidir con migraciones o cambios nativos.",
+    "visibleVnets": "VNets visibles: {{count}}",
+    "guestBoundary": "Esta es la configuración guardada; la red del propio invitado no se prueba. La vista con cambios pendientes incluye ediciones y eliminaciones que esperan un reinicio. Las dos vistas se leen una tras otra, así que una migración o un cambio en Proxmox entre medias puede hacer que difieran.",
     "guest": "Invitado seleccionado",
     "view": "Vista de configuración del invitado",
     "views": {
@@ -1997,8 +2001,8 @@
     "noBridge": "Sin puente configurado",
     "tag": "Etiqueta VLAN: {{tag}}",
     "trunks": "Troncales VLAN: {{trunks}}",
-    "link_down": "Enlace desactivado en configuración: {{value}}",
-    "firewall": "Indicador de firewall configurado: {{value}}",
+    "link_down": "Enlace desconectado en la configuración: {{value}}",
+    "firewall": "Firewall activado: {{value}}",
     "yes": "Sí",
     "no": "No",
     "targets": {
@@ -2007,18 +2011,18 @@
       "host_interface": "Nombre de interfaz en el nodo del invitado"
     },
     "match": {
-      "visible": "Nombre visible; conectividad no verificada",
-      "not_visible": "Nombre no visible; puede estar ausente, oculto o haber cambiado",
+      "visible": "Nombre encontrado; conexión no probada",
+      "not_visible": "Nombre no encontrado; puede que no exista, esté oculto o haya cambiado",
       "target_unavailable": "No se pudo leer el destino",
       "not_observed": "Destino no leído o no seleccionado",
       "no_bridge": "Sin puente configurado"
     },
-    "omittedOptions": "Otras opciones NIC omitidas: {{count}}",
-    "hostBoundary": "Los informes del host combinan configuración e indicadores de ejecución y pueden incluir ajustes pendientes. Las interfaces activas o existentes no prueban la accesibilidad. No se inspeccionan las diferencias pendientes ni los metadatos del resultado.",
+    "omittedOptions": "Otras opciones de esta interfaz que no se muestran: {{count}}",
+    "hostBoundary": "En los hosts, Proxmox mezcla la configuración guardada con el estado en ejecución, y puede incluir ajustes aún no aplicados. Los cambios pendientes del host no se leen por separado. Que una interfaz esté activa o exista no demuestra que se pueda alcanzar.",
     "node": "Host seleccionado",
     "noHost": "No se leyó ningún host",
-    "active": "Indicador nativo de actividad: {{value}}",
-    "exists": "Indicador nativo de existencia: {{value}}",
+    "active": "Activa: {{value}}",
+    "exists": "Existe: {{value}}",
     "noMembers": "Sin miembros en la lista"
   },
   "DashboardObservation": {
@@ -2032,11 +2036,10 @@
       "partial": "Faltan algunos valores",
       "unavailable": "No hay valores utilizables"
     },
-    "collected": "Leído el {{time}}, hace {{age}} segundos",
-    "collected_one": "Leído el {{time}}, hace {{age}} segundo",
+    "collected": "Leído el {{time}}, {{ago}}",
     "visibleScope": "Solo cuenta lo que la cuenta de Proxmox guardada puede ver. Los valores pueden ser de momentos ligeramente distintos.",
     "storageScope": "Disco se refiere a los sistemas de archivos de los propios nodos, no a los almacenes de las máquinas virtuales. No lo uses para decidir dónde cabe una máquina virtual.",
-    "registrationScope": "Los totales cuentan cada controlador añadido aquí: un clúster añadido dos veces se cuenta dos veces. No se cuentan los nodos de un controlador que no se pudo leer.",
+    "registrationScope": "Los totales cuentan cada controlador agregado aquí: un clúster agregado dos veces se cuenta dos veces. No se cuentan los nodos de un controlador que no se pudo leer.",
     "metrics": {
       "cpu": "Uso de CPU",
       "memory": "Uso de memoria",

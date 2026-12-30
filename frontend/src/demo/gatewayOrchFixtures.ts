@@ -12,17 +12,17 @@
  */
 import type { ApiSchemas as S } from '@/lib/api/generated';
 import { demoCameraId, demoIds } from './identity';
-import { firewallNatRules, firewallRules, firewallVpnTunnels, networkVlans } from './fixtures';
+import { firewallDemoIds, firewallNatRules, firewallRules, firewallVpnTunnels, networkVlans } from './fixtures';
 
 const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 const org = demoIds.org;
 const id = (prefix: string, n: number) => demoCameraId(`${prefix}-${n}`);
 
-/** The device each site's VLANs were adopted from (the site's "brain"). */
+/** The gateway each site's VLANs were adopted from (the site's "brain"), by its own id as the server stores it. */
 const BRAIN: Record<string, string> = {
-  [demoIds.hq]: 'dev-fw-hq',
-  [demoIds.branch]: 'dev-rtr-br-edge',
-  [demoIds.dc]: 'dev-fw-dc-01',
+  [demoIds.hq]: firewallDemoIds.gwOpnsense,
+  [demoIds.branch]: firewallDemoIds.gwPfsense,
+  [demoIds.dc]: firewallDemoIds.gwMikrotik,
 };
 
 // ── VLAN templates ──────────────────────────────────────────────────────────
@@ -103,6 +103,7 @@ const dist = (
   started_at: startedMin === null ? null : iso(startedMin),
   completed_at: startedMin === null || durationSec === null ? null : iso(startedMin - durationSec / 60),
   error_message: error,
+  rollback_executed: status === 'rolled_back',
   created_at: iso((startedMin ?? 0) + 1),
 });
 
@@ -127,9 +128,9 @@ const detail: Record<string, { plan: Record<string, unknown>; step_results: Step
   [id('c7200000', 3)]: {
     plan: {},
     step_results: [
-      { tier: 0, device_id: 'dev-fw-hq', action: 'verify_reachable', status: 'success', duration_ms: 410 },
-      { tier: 1, device_id: 'dev-fw-hq', action: 'create_vlan_interface', status: 'success', created: true, duration_ms: 2140 },
-      { tier: 1, device_id: 'dev-fw-hq', action: 'create_dhcp_scope', status: 'success', created: true, duration_ms: 1830 },
+      { tier: 0, device_id: firewallDemoIds.gwOpnsense, action: 'verify_reachable', status: 'success', duration_ms: 410 },
+      { tier: 1, device_id: firewallDemoIds.gwOpnsense, action: 'create_vlan_interface', status: 'success', created: true, duration_ms: 2140 },
+      { tier: 1, device_id: firewallDemoIds.gwOpnsense, action: 'create_dhcp_scope', status: 'success', created: true, duration_ms: 1830 },
       { tier: 3, device_id: 'dev-sw-core', action: 'create_vlan', status: 'success', already_existed: true, duration_ms: 960 },
       { tier: 5, action: 'verify_all', status: 'success', duration_ms: 3020 },
     ],
@@ -137,8 +138,8 @@ const detail: Record<string, { plan: Record<string, unknown>; step_results: Step
   [id('c7200000', 5)]: {
     plan: {},
     step_results: [
-      { tier: 1, device_id: 'dev-rtr-br-edge', action: 'create_vlan_interface', status: 'success', created: true, duration_ms: 1710 },
-      { tier: 1, device_id: 'dev-rtr-br-edge', action: 'create_dhcp_scope', status: 'success', created: true, duration_ms: 1290 },
+      { tier: 1, device_id: firewallDemoIds.gwPfsense, action: 'create_vlan_interface', status: 'success', created: true, duration_ms: 1710 },
+      { tier: 1, device_id: firewallDemoIds.gwPfsense, action: 'create_dhcp_scope', status: 'success', created: true, duration_ms: 1290 },
       { tier: 3, device_id: 'dev-gw-br-lte', action: 'create_vlan', status: 'success', already_existed: true, duration_ms: 880 },
       { tier: 5, action: 'verify_all', status: 'success', duration_ms: 2450 },
     ],
@@ -148,9 +149,9 @@ const detail: Record<string, { plan: Record<string, unknown>; step_results: Step
     step_results: [
       // As the lab removal answered (2026-12-07): removed steps in order, then verify_all, then the kept rows
       // under the original create step's name and tier, with the reason.
-      { tier: 0, device_id: 'dev-rtr-br-edge', action: 'verify_reachable', status: 'success', duration_ms: 380 },
-      { tier: 1, device_id: 'dev-rtr-br-edge', action: 'delete_dhcp_scope', status: 'success', undoes: 'create_dhcp_scope', duration_ms: 1240 },
-      { tier: 2, device_id: 'dev-rtr-br-edge', action: 'delete_vlan_interface', status: 'success', undoes: 'create_vlan_interface', duration_ms: 1520 },
+      { tier: 0, device_id: firewallDemoIds.gwPfsense, action: 'verify_reachable', status: 'success', duration_ms: 380 },
+      { tier: 1, device_id: firewallDemoIds.gwPfsense, action: 'delete_dhcp_scope', status: 'success', undoes: 'create_dhcp_scope', duration_ms: 1240 },
+      { tier: 2, device_id: firewallDemoIds.gwPfsense, action: 'delete_vlan_interface', status: 'success', undoes: 'create_vlan_interface', duration_ms: 1520 },
       { tier: 5, action: 'verify_all', status: 'success', duration_ms: 2210 },
       { tier: 3, device_id: 'dev-gw-br-lte', action: 'create_vlan', status: 'kept', reason: 'it was there before this distribution' },
     ],
@@ -158,45 +159,59 @@ const detail: Record<string, { plan: Record<string, unknown>; step_results: Step
 };
 
 // ── Drift events ────────────────────────────────────────────────────────────
-const drift = (
-  n: number, site: string, device: string, drift_type: string, severity: string, vlanId: number | null,
-  message: string, expected: Record<string, unknown> | null, actual: Record<string, unknown> | null,
-  ageMin: number, resolution = 'pending',
-): S['DriftEventResponse'] => ({
-  id: id('c7300000', n),
-  organization_id: org,
-  site_id: site,
-  device_id: device,
-  drift_type,
-  severity,
+// Only what drift_service.py makes, in its words: a VLAN that is missing or switched off, a DHCP scope that is
+// missing or left on. A range, an address or a description that differs is no event: nothing compares them.
+type Drift = Pick<S['DriftEventResponse'], 'drift_type' | 'severity' | 'resource_type' | 'message' | 'expected_value' | 'actual_value'>;
+const vlanDrift = (v: S['CanonicalVLANResponse'], role: string, off = false): Drift => ({
+  drift_type: off ? 'resource_modified' : 'resource_missing',
+  severity: 'critical',
   resource_type: 'vlan',
-  resource_id: vlanId === null ? null : vlanRow(site, vlanId)?.id ?? null,
-  message,
-  expected_value: expected,
-  actual_value: actual,
-  resolution,
-  resolved_at: resolution === 'pending' ? null : iso(ageMin - 30),
-  resolved_by: resolution === 'pending' ? null : resolution === 'auto_fixed' ? 'system' : 'demo-admin',
-  created_at: iso(ageMin),
+  message: off
+    ? `VLAN ${v.vlan_id} (${v.name}) is switched off on the ${role} device: switch it on there`
+    : `VLAN ${v.vlan_id} (${v.name}) missing on ${role} device`,
+  expected_value: { vlan_id: v.vlan_id, name: v.name, subnet: v.subnet },
+  actual_value: off ? { vlan_id: v.vlan_id, disabled: true } : null,
 });
+const dhcpDrift = (v: S['CanonicalVLANResponse'], leftOn?: { range_start: string; range_end: string }): Drift => ({
+  drift_type: leftOn ? 'resource_added' : 'resource_missing',
+  severity: 'warning',
+  resource_type: 'dhcp_scope',
+  message: leftOn
+    ? `DHCP is off for VLAN ${v.vlan_id} (${v.name}), and the brain device still hands out addresses on vlan${v.vlan_id}: switch it off there`
+    : `DHCP scope for vlan${v.vlan_id} (${v.dhcp_range_start}-${v.dhcp_range_end}) missing on brain device`,
+  expected_value: leftOn
+    ? { interface: `vlan${v.vlan_id}`, dhcp_enabled: false }
+    : { interface: `vlan${v.vlan_id}`, range_start: v.dhcp_range_start, range_end: v.dhcp_range_end },
+  actual_value: leftOn ? { interface: `vlan${v.vlan_id}`, ...leftOn } : null,
+});
+const drift = (
+  n: number, site: string, vlanId: number, device: string, make: (v: S['CanonicalVLANResponse']) => Drift,
+  ageMin: number, resolution = 'pending',
+): S['DriftEventResponse'] => {
+  const vlan = vlanRow(site, vlanId)!;
+  return {
+    id: id('c7300000', n),
+    organization_id: org,
+    site_id: site,
+    device_id: device,
+    // A VLAN without a scope of its own is checked by its own range, under its own id.
+    resource_id: vlan.id,
+    ...make(vlan),
+    resolution,
+    resolved_at: resolution === 'pending' ? null : iso(ageMin - 30),
+    // A later check that finds it in order again names nobody.
+    resolved_by: resolution === 'pending' || resolution === 'auto_fixed' ? null : 'demo-admin',
+    created_at: iso(ageMin),
+  };
+};
 
 export const driftEvents: S['DriftEventResponse'][] = [
-  drift(1, demoIds.branch, 'dev-rtr-br-edge', 'resource_modified', 'warning', 20,
-    'VLAN 20 DHCP range on BR-EDGE-RTR-01 differs from the canonical range.',
-    { dhcp_range_start: '10.30.20.50', dhcp_range_end: '10.30.20.240' },
-    { dhcp_range_start: '10.30.20.100', dhcp_range_end: '10.30.20.240' }, 60 * 4),
-  drift(2, demoIds.hq, 'dev-gw-hq-annex', 'resource_missing', 'critical', 50,
-    'VLAN 50 (IoT / Building) is missing on HQ-ANNEX-GW-01.',
-    { vlan_id: 50, subnet: '10.10.50.0/24' }, null, 60 * 2),
-  drift(3, demoIds.branch, 'dev-gw-br-lte', 'resource_added', 'info', null,
-    'VLAN 77 exists on BR-LTE-GW-01 but not in the canonical model.',
-    null, { vlan_id: 77, name: 'lte-test' }, 60 * 30),
-  drift(4, demoIds.hq, 'dev-fw-hq', 'resource_modified', 'warning', 30,
-    'VLAN 30 gateway address on HQ-FW-01 was changed outside FreeSDN.',
-    { gateway_ip: '10.10.30.1' }, { gateway_ip: '10.10.30.254' }, 60 * 24 * 2, 'auto_fixed'),
-  drift(5, demoIds.branch, 'dev-rtr-br-edge', 'resource_modified', 'info', 99,
-    'VLAN 99 description differs on BR-EDGE-RTR-01.',
-    { description: 'Branch management plane' }, { description: 'mgmt' }, 60 * 24 * 5, 'accepted'),
+  drift(1, demoIds.branch, 20, BRAIN[demoIds.branch], (v) => dhcpDrift(v), 60 * 4),
+  drift(2, demoIds.hq, 50, 'dev-gw-hq-annex', (v) => vlanDrift(v, 'limb'), 60 * 2),
+  drift(3, demoIds.branch, 30, 'dev-gw-br-lte', (v) => vlanDrift(v, 'limb', true), 60 * 30),
+  drift(4, demoIds.hq, 30, 'dev-gw-hq-annex', (v) => vlanDrift(v, 'limb'), 60 * 24 * 2, 'auto_fixed'),
+  drift(5, demoIds.branch, 99, BRAIN[demoIds.branch],
+    (v) => dhcpDrift(v, { range_start: '10.30.0.100', range_end: '10.30.0.150' }), 60 * 24 * 5, 'accepted'),
 ];
 
 /** drift_service.get_summary: totals by severity plus pending / resolved. */
@@ -235,7 +250,7 @@ const importedRules: Sited<S['ImportedRuleResponse']>[] = firewallRules.map((r, 
   row: {
     id: id('c7400000', i + 1),
     site_id: r.site_id,
-    device_id: r.device_id,
+    device_id: BRAIN[r.site_id],
     external_id: `rule-${String(i + 1).padStart(4, '0')}`,
     rule_index: r.rule_order,
     name: r.name,
@@ -257,7 +272,7 @@ const importedNat: Sited<S['ImportedNATResponse']>[] = firewallNatRules.map((r, 
   row: {
     id: id('c7500000', i + 1),
     site_id: r.site_id,
-    device_id: r.device_id,
+    device_id: BRAIN[r.site_id],
     external_id: `nat-${String(i + 1).padStart(4, '0')}`,
     name: r.name,
     description: r.description ?? null,
@@ -276,7 +291,7 @@ const importedVpn: Sited<S['ImportedVPNResponse']>[] = firewallVpnTunnels.map((t
   row: {
     id: id('c7600000', i + 1),
     site_id: t.site_id,
-    device_id: t.device_id,
+    device_id: BRAIN[t.site_id],
     external_id: `${t.vpn_type}-${i + 1}`,
     name: t.name,
     description: t.description ?? null,
@@ -297,7 +312,7 @@ const iface = (
   row: {
     id: id('c7700000', n),
     site_id: site,
-    device_id: site === demoIds.hq ? 'dev-fw-hq' : 'dev-fw-dc-01',
+    device_id: site === demoIds.hq ? firewallDemoIds.gwOpnsense : firewallDemoIds.gwMikrotik,
     external_id: name,
     name,
     description,
@@ -338,7 +353,7 @@ const importedLeases: S['ImportedDHCPLeaseResponse'][] = [
   id: id('c7800000', i + 1),
   organization_id: org,
   site_id: site,
-  device_id: 'dev-fw-hq',
+  device_id: firewallDemoIds.gwOpnsense,
   hostname: h.startsWith('guest') ? null : `${h}.hq.example.test`,
   ip_address: `${net}.${60 + i}`,
   mac_address: `02:00:00:7b:${net.endsWith('20') ? '20' : '10'}:${(i + 1).toString(16).padStart(2, '0')}`,

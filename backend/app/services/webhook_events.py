@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Iterable
 from datetime import datetime
@@ -57,6 +58,106 @@ _ENQUEUE_BACKOFF_SECONDS = 0.5
 # Event types that never go to a webhook. ``webhook.*`` would let a delivery
 # event trigger another delivery.
 _NEVER_FORWARDED_PREFIXES = ("webhook.",)
+
+#: Every event a webhook can get under one fixed name. tests/services/
+#: test_webhook_event_names.py reads the code and fails when one is missing here: a
+#: webhook that names it would be refused.
+PUBLISHED_EVENTS = frozenset(
+    """
+    access.door.alarm access.door.denied access.door.forced access.door.granted
+    access.door.held_open access.door.locked access.door.unlocked
+    adoption.completed adoption.failed adoption.started adoption.step_completed
+    ai.budget.warning alert.fired alert.resolved
+    backup.storage.path_refused backup.validation.failed
+    bulkop.cancelled bulkop.created
+    collector.syslog.received collector.trap.received
+    controller.change.applied controller.change.discarded controller.change.failed
+    controller.change.staged controller.recovered controller.sync.completed
+    controller.sync.failed controller.sync.started controller.unreachable
+    device.action_completed device.action_failed device.adopted device.discovered
+    device.migrated device.status.changed device.updated
+    discovery.agent_scan_started discovery.completed discovery.failed
+    discovery.scan_progress discovery.started
+    enterprise.device_group.created enterprise.device_group.deleted
+    enterprise.device_group.updated enterprise.site_group.created
+    enterprise.site_group.deleted enterprise.site_group.updated
+    enterprise.template.created enterprise.template.deleted enterprise.template.updated
+    fabric.connection.changed
+    firewall.event.gateway_online firewall.event.gateway_unreachable
+    firewall.event.ids_critical firewall.event.wan_down firewall.event.wan_up
+    gateway.brain.offline gateway.distribution.completed gateway.distribution.failed
+    gateway.sync.completed gateway.sync.failed
+    hypervisor.cluster.inquorate hypervisor.cluster.quorate hypervisor.controller.online
+    hypervisor.controller.unreachable hypervisor.node.offline hypervisor.node.online
+    incident.acknowledged incident.closed incident.created incident.mitigating
+    incident.reopened incident.resolved incident.updated ingest.external
+    network.vlan.created network.vlan.deleted network.vlan.updated
+    network.wifi.created network.wifi.deleted network.wifi.updated
+    overlay.connection.changed overlay.peer.discovered overlay.peer.offline
+    overlay.peer.online overlay.status.online overlay.status.unreachable
+    reconcile.triggered security.alert
+    sla.breach.acknowledged sla.breach.created sla.breach.resolved
+    sla.policy.created sla.policy.deleted sla.policy.updated
+    storage.alert.critical storage.appliance.online storage.appliance.unreachable
+    storage.capacity.warning storage.pool.degraded storage.pool.healthy
+    vpn.connection.degraded vpn.connection.down vpn.connection.reconnect_exhausted
+    vpn.connection.reconnect_started vpn.connection.restored
+    """.split()  # noqa: SIM905 - a hundred lines otherwise
+)
+
+#: What these start is completed at run time, by a plugin, a vendor or the action taken:
+#: ``plugin.<id>.<name>``, ``camera.alert.<kind>``, ``pbx.<action>.<outcome>``.
+OPEN_EVENT_PREFIXES = (
+    "agent.health.",
+    "camera.",
+    "device.lifecycle.",
+    "nvr.",
+    "omada.event.",
+    "pbx.",
+    "phone.",
+    "plugin.",
+    "vpn.tunnel.",
+)
+
+#: Names the n8n node offers and only the VPN history uses, with the event published at
+#: the same moment: a webhook for one of them got nothing.
+_VPN_HISTORY_NAMES = {
+    "vpn.connected": "vpn.connection.restored",
+    "vpn.disconnected": "vpn.connection.down",
+    "vpn.health_degraded": "vpn.connection.degraded",
+}
+
+#: Sent by the Test buttons, whatever the webhook subscribed to.
+_TEST_EVENTS = frozenset({"webhook.test", "integration.test"})
+
+
+def can_fire(pattern: str) -> bool:
+    """Is there an event that a webhook subscribed to ``pattern`` would get? The patterns
+    are those of :func:`webhook_wants`."""
+    pattern = pattern.strip()
+    if pattern in ("*", "#") or pattern in PUBLISHED_EVENTS or pattern in _TEST_EVENTS:
+        return True
+    if pattern in _VPN_HISTORY_NAMES:
+        return True
+    if pattern.endswith((".*", ".#")):
+        start = pattern[:-1]
+        return any(name.startswith(start) for name in PUBLISHED_EVENTS) or any(
+            start.startswith(known) or known.startswith(start) for known in OPEN_EVENT_PREFIXES
+        )
+    return pattern.startswith(OPEN_EVENT_PREFIXES) and bool(
+        re.fullmatch(r"[^.*#\s]+(\.[^.*#\s]+){2,}", pattern)
+    )
+
+
+def refuse_events_that_never_fire(event_types: Iterable[str]) -> None:
+    """ValueError for a subscription no event answers to. It was saved, and the webhook
+    looked fine and stayed silent (E1682)."""
+    for pattern in event_types:
+        if not can_fire(pattern):
+            raise ValueError(
+                f'FreeSDN sends no event named "{pattern}". Name one it sends, such as '
+                '"device.status.changed", or a group of them, such as "device.*".'
+            )
 
 
 def is_progress_event(event_type: str) -> bool:
@@ -98,7 +199,7 @@ def webhook_wants(event_types: Iterable[str] | None, event_type: str) -> bool:
             if event_type.startswith(pattern[:-1]):
                 return True
             continue
-        if pattern == event_type:
+        if _VPN_HISTORY_NAMES.get(pattern, pattern) == event_type:
             return True
     return False
 

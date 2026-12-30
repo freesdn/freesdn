@@ -63,6 +63,8 @@ WORKDIR /build
 COPY caddy-build/go.mod caddy-build/go.sum ./
 RUN go mod download && go mod verify
 COPY caddy-build/ ./
+# The installer sets -p=1 here on a machine with little free memory: one compiler at a time.
+ARG GOFLAGS
 # Caddy 2.11.9 builds against its own CEL release (cel.dev/cel-go), so the
 # 2.11.4 celmatcher.go compatibility patch and its private vendor tree are gone:
 # the shipped source is the released, checksum-verified module graph unmodified.

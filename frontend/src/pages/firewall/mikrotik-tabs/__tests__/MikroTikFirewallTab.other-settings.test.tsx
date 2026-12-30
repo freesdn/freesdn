@@ -75,7 +75,7 @@ it('gives the drag instructions in the language of the page', async () => {
   renderWithProviders(<I18nextProvider i18n={i18n}><MikroTikFirewallTab controllerId="c1" isActive /></I18nextProvider>);
   await screen.findByText('drop invalid');
   expect(document.body.textContent).not.toMatch(/To pick up a draggable item/);
-  const grip = screen.getAllByRole('button', { name: 'Arrastrar para reordenar la regla' })[0];
+  const grip = screen.getAllByRole('button', { name: 'Arrastrar para reordenar la regla drop invalid' })[0];
   const help = document.getElementById(grip.getAttribute('aria-describedby') ?? '');
   expect(help?.textContent).toMatch(/barra espaciadora/);
 });

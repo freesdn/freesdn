@@ -97,6 +97,21 @@ describe('useAuthStore.login', () => {
     expect(state.error).toBe('Invalid credentials');
   });
 
+  it('a proxy that cannot reach the server is no refused login, in no form', async () => {
+    const page = { response: { status: 502, data: '<html><h1>502 Bad Gateway</h1></html>' } };
+    const { login, verifyMfa, register } = useAuthStore.getState();
+    for (const send of [
+      () => login({ login: 'ops', password: 'made-up' }),
+      () => verifyMfa({ mfa_token: 't', code: '123456' }),
+      () => register({ email: 'ops@example.com', password: 'made-up', first_name: 'Op', last_name: 'Erator' }),
+    ]) {
+      useAuthStore.setState({ error: null });
+      mockedPost.mockRejectedValueOnce(page);
+      await send();
+      expect(useAuthStore.getState().error).toMatch(/not answering \(HTTP 502\)/);
+    }
+  });
+
   it('surfaces an MFA challenge without authenticating', async () => {
     mockedPost.mockResolvedValueOnce({
       data: { require_mfa: true, mfa_token: 'mfa-xyz' },

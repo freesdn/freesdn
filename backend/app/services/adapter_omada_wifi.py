@@ -74,6 +74,29 @@ class GatewayWifiService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset(
+        {
+            "wifi.wlan_group.advanced",
+            "wifi.ssid.advanced",
+            "wifi.ssid.mac_filter",
+            "wifi.surveillance_vlan",
+            "wifi.radio_6ghz",
+            "wifi.wids_wips",
+            "wifi.mesh_detail",
+            "wifi.regulatory",
+            "wifi.dfs",
+            "wifi.channel_pilot",
+        }
+    )
+    NEEDS_FIELDS = {
+        "wifi.wlan_group.advanced": ("wlan_id", "config"),
+        "wifi.ssid.advanced": ("wlan_id", "ssid_id", "config"),
+        "wifi.ssid.mac_filter": ("wlan_id", "ssid_id", "config"),
+        "wifi.walled_garden": ("portal_id",),
+        "wifi.voucher_template": ("portal_id",),
+        "wifi.radio_6ghz": ("mac", "config"),
+        "wifi.locate_ap": ("mac",),
+    }
 
     async def get_wlan_group_advanced(
         self,
@@ -228,6 +251,8 @@ class GatewayWifiService(GatewayServiceBase):
                     detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
                 )
             method = self._client_method(ctrl, client, method_name)
+
+            self.refuse_missing_fields(c.feature, payload, "nothing was sent")
 
             # Most WiFi writes need an entity-context arg before payload.
             # We carry that context inside payload itself (e.g.

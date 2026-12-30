@@ -10,6 +10,7 @@
  */
 
 import { useState } from 'react';
+import { connectionReason } from '@/lib/connectionReason';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useWritableSites } from '@/components/auth/writeAccess';
@@ -60,7 +61,7 @@ const PROXMOX_REALMS = [
 const buildSchema = (t: TFunction) =>
   z
     .object({
-      name: z.string().min(1, t('AddHypervisorDialog.validation.nameRequired')),
+      name: z.string().trim().min(1, t('AddHypervisorDialog.validation.nameRequired')),
       site_id: z.string().min(1, t('AddHypervisorDialog.validation.siteRequired')),
       host: z
         .string()
@@ -599,13 +600,13 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                     </div>
                   )}
                   {!testResult.success && testResult.error && (
-                    <p className="text-xs text-destructive/80 whitespace-pre-line">{testResult.error}</p>
+                    <p className="text-xs text-destructive/80 whitespace-pre-line">{connectionReason(t, testResult.error, 'proxmox')}</p>
                   )}
                 </div>
               )}
 
               {testError && !testResult && (
-                <div className="flex gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+                <div role="alert" className="flex gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
                   <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
                   <div className="whitespace-pre-line">{testError}</div>
                 </div>

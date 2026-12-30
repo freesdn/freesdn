@@ -167,7 +167,8 @@ export const camerasApi = {
   getEvent: (eventId: string) => api.get(`/cameras/events/${e(eventId)}`),
   acknowledgeEvent: (eventId: string) => api.post(`/cameras/events/${e(eventId)}/acknowledge`),
   bulkAcknowledgeEvents: (eventIds: string[]) =>
-    api.post('/cameras/events/acknowledge/bulk', { event_ids: eventIds }),
+    // `left_out`: events the account may not change, or that are gone; absent on an older server.
+    api.post<{ acknowledged_count: number; left_out?: number }>('/cameras/events/acknowledge/bulk', { event_ids: eventIds }),
 
   listGroups: () => api.get('/cameras/groups/'),
   createGroup: (data: { name: string; description?: string; color?: string; icon?: string; camera_ids?: string[] }) =>

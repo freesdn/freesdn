@@ -60,11 +60,10 @@ OBJECTS = [
     "update_cloud_access",
     "update_site_notifications_subscription",
 ]
-#: Writes of one row of a list.
+#: Writes of one row of a list. A PoE schedule takes only the keys it has, so its own test
+#: has it: test_poe_schedule_writes_on_6_3.py (E1419).
 ROWS = [
     "update_switch_acl_rule",
-    "update_poe_schedule",
-    "update_ppsk_profile",
     "update_ldap_profile",
     "update_hotspot_operator",
     "update_free_auth_policy",
@@ -203,7 +202,7 @@ async def test_a_key_the_controller_hides_is_never_written_back_as_asterisks() -
             "groups[0].authKey",
         ),
         (
-            "update_ppsk_profile",
+            "update_hotspot_operator",
             {"id": "row-1", "users": [{"name": "a", "psk": "******"}]},
             {"name": "guests"},
             "users[0].psk",
@@ -215,7 +214,7 @@ async def test_a_key_the_controller_hides_is_never_written_back_as_asterisks() -
             "auth.md5.text",
         ),
     ],
-    ids=["bgp", "vrrp", "ppsk", "beside-a-named-one"],
+    ids=["bgp", "vrrp", "row", "beside-a-named-one"],
 )
 async def test_a_hidden_key_further_in_is_not_written_back_either(
     name: str, stored: dict[str, Any], change: dict[str, Any], where: str
@@ -343,6 +342,30 @@ async def test_an_administrators_hash_is_not_sent_as_the_password() -> None:
         {**account, "email": "b@example.net"},
         {**account, "password": "test-key-1"},
     ]
+
+
+async def test_a_row_after_the_first_page_is_found() -> None:
+    """E1636: ``/users`` gives ten rows when no page is named, so the eleventh administrator
+    was "not on the controller"."""
+    client, controller = _client(rows=True)
+    others = [{"id": f"u{n}", "name": f"ops{n}", "email": "a@example.net"} for n in range(12)]
+
+    async def request(method: str, path: str, **kw: Any) -> Any:
+        if method != "GET":
+            controller.sent.append((method, path, kw["json_data"]))
+            others[11].update(kw["json_data"])
+            return {}
+        params = kw.get("params") or {}
+        size = int(params.get("currentPageSize") or 10)
+        start = (int(params.get("currentPage") or 1) - 1) * size
+        page = copy.deepcopy(others[start : start + size])
+        return {"totalRows": len(others), "currentPage": start // size + 1, "data": page}
+
+    client._request = request  # type: ignore[method-assign]
+    await client.update_controller_admin("u11", {"email": "b@example.net"})
+    [(_method, path, body)] = controller.sent
+    assert path.endswith("/users/u11")
+    assert body == {"id": "u11", "name": "ops11", "email": "b@example.net"}
 
 
 def _reads_back(client: OmadaApiClient, controller: _Controller, after: dict[str, Any]) -> None:

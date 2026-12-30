@@ -23,7 +23,6 @@ from typing import Any
 
 PREFIX = "pfref."
 _MAX_LEN = 1024
-_MAX_FIELDS = 8
 
 # The fields that identify a row, per gateway table (the client's lookup keys).
 ROW_KEYS: dict[str, tuple[str, ...]] = {
@@ -31,7 +30,19 @@ ROW_KEYS: dict[str, tuple[str, ...]] = {
     "overrides": ("host", "domain"),
     "domain_overrides": ("domain", "ip"),
     "static_mappings": ("mac", "parent_id"),
-    "port_forwards": ("interface", "protocol", "destination_port", "target", "local_port"),
+    # All that decides what a forward does: two that differ in their source or their
+    # destination alone are two forwards, and each has to be addressable (E1600).
+    "port_forwards": (
+        "interface",
+        "ipprotocol",
+        "protocol",
+        "source",
+        "source_port",
+        "destination",
+        "destination_port",
+        "target",
+        "local_port",
+    ),
     "routes": ("network", "gateway"),
     # A WireGuard peer by its tunnel and public key (a tunnel is its device,
     # ``tun_wg0``, which pfSense never renumbers).
@@ -51,6 +62,21 @@ ROW_KEYS: dict[str, tuple[str, ...]] = {
         "destination_port",
     ),
 }
+# What a reference to a port forward carried up to 27.01.0-beta.8: a change staged before the
+# upgrade, and a page open since then, still have it. It has to fit one row, as any other.
+_EARLIER_KEYS: dict[str, tuple[str, ...]] = {
+    "port_forwards": ("interface", "protocol", "destination_port", "target", "local_port"),
+}
+
+_MAX_FIELDS = max(len(keys) for keys in ROW_KEYS.values())
+
+# What a listed row carries beside the object itself: its place in the list, FreeSDN's own
+# way to address it, and when and by whom it was saved. pfREST gives a rule pfSense keeps no
+# such record of (EasyRule's, the default ones) the time of the read, a new one each time:
+# read as a change, no edit of such a rule was ever taken (E1598).
+NOT_THE_OBJECT = frozenset(
+    {"id", "rule_ref", "created_time", "created_by", "updated_time", "updated_by"}
+)
 
 
 class RefError(ValueError):
@@ -88,7 +114,7 @@ def is_ref(value: Any) -> bool:
 def decode(value: Any, table: str | None = None) -> dict[str, Any]:
     """The fields a reference carries; refuses anything FreeSDN did not make.
 
-    With ``table``, the reference must carry exactly that table's keys."""
+    With ``table``, the reference must carry exactly that table's keys (or its earlier ones)."""
     if not is_ref(value) or len(value) > _MAX_LEN:
         raise RefError("not a pfSense row reference")
     body = value[len(PREFIX) :]
@@ -108,6 +134,7 @@ def decode(value: Any, table: str | None = None) -> dict[str, Any]:
         )
     ):
         raise RefError("not a pfSense row reference")
-    if table is not None and set(fields) != set(ROW_KEYS[table]):
+    known = [set(keys[table]) for keys in (ROW_KEYS, _EARLIER_KEYS) if table in keys]
+    if table is not None and set(fields) not in known:
         raise RefError(f"not a reference to a pfSense {table.replace('_', ' ')} row")
     return fields

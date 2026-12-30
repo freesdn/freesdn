@@ -9,6 +9,7 @@
  */
 
 import { useState, useMemo } from 'react';
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { humanizeValue } from '@/lib/statusText';
@@ -219,7 +220,7 @@ function ProvidersSection() {
         ) : (
           <>
             {/* Channel summary cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-2">
               {channelStats.map(([ch, stats]) => (
                 <div key={ch} className="flex items-center gap-2 rounded-lg border p-3">
                   <ChannelIcon icon={
@@ -335,6 +336,7 @@ function PreferencesSection() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
   // Why the save was refused, in the backend's words (a 422 names the value it will not take).
   const [saveError, setSaveError] = useState<string | null>(null);
+  const settle = useTimeoutSlot();
 
   if (!stored) {
     return error ? (
@@ -351,6 +353,7 @@ function PreferencesSection() {
   };
 
   const handleSave = async () => {
+    settle.cancel();
     setIsSaving(true);
     setSaveStatus('idle');
     try {
@@ -358,7 +361,7 @@ function PreferencesSection() {
       await queryClient.invalidateQueries({ queryKey: ['notification-preferences'] });
       setEdits({});
       setSaveStatus('success');
-      setTimeout(() => setSaveStatus('idle'), 3000);
+      settle.schedule(() => setSaveStatus('idle'), 3000);
     } catch (err) {
       setSaveError(getApiErrorMessage(err, t('NotificationsSettingsTab.save.error')));
       setSaveStatus('error');
@@ -412,7 +415,7 @@ function PreferencesSection() {
             {saveStatus === 'success' && (
               <>
                 <CheckCircle className="h-4 w-4 text-success" />
-                <span className="text-success">{t('NotificationsSettingsTab.save.success')}</span>
+                <span role="status" className="text-success">{t('NotificationsSettingsTab.save.success')}</span>
               </>
             )}
             {saveStatus === 'error' && (

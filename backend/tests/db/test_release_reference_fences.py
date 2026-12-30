@@ -13,6 +13,7 @@ at each start (lab, 2026-12-19). Real PostgreSQL, real startup and Alembic CLI.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -51,7 +52,7 @@ _DROP_FUNCTIONS = (
 
 @pytest.fixture
 def scratch(maintenance_engine: sa.Engine, request) -> Iterator[tuple]:
-    name = "relref_" + request.node.name[-24:].strip("_[]").replace("-", "_")
+    name = "relref_" + re.sub(r"\W+", "_", request.node.name)[-24:].strip("_").lower()
     url = make_scratch_database(maintenance_engine, name)
     engine = scratch_engine(url)
     try:
@@ -164,6 +165,77 @@ def test_075_installs_the_fences_a_fresh_install_left_out(scratch) -> None:
 
     assert _revision(engine) == [REPAIR]
     _validate(engine)
+
+
+def _dumped_and_restored(engine: sa.Engine) -> None:
+    """Write the conditions of the journal anew from PostgreSQL's own text, as a restore of a
+    dump does."""
+    table = "agents.agent_release_operations"
+    with engine.begin() as conn:
+        checks = conn.execute(
+            text(
+                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                f"WHERE conrelid='{table}'::regclass AND contype='c'"
+            )
+        ).all()
+        indexes = conn.execute(
+            text(
+                "SELECT c.relname, pg_get_indexdef(c.oid) FROM pg_index i "
+                "JOIN pg_class c ON c.oid=i.indexrelid "
+                f"WHERE i.indrelid='{table}'::regclass AND NOT i.indisprimary"
+            )
+        ).all()
+        assert (len(checks), len(indexes)) == (10, 4)
+        for name, definition in checks:
+            conn.exec_driver_sql(f"ALTER TABLE {table} DROP CONSTRAINT {name}")
+            conn.exec_driver_sql(f"ALTER TABLE {table} ADD CONSTRAINT {name} {definition}")
+        for name, definition in indexes:
+            conn.exec_driver_sql(f"DROP INDEX agents.{name}")
+            conn.exec_driver_sql(definition)
+
+
+def test_075_upgrades_a_database_that_was_restored_from_a_dump(scratch) -> None:
+    """E1610: PostgreSQL writes the same conditions differently after a dump and a restore. An
+    upgrade of such a database was refused, and the API never started."""
+    url, engine = scratch
+    _at_previous(url, engine, _DROP_TRIGGERS + _DROP_FUNCTIONS)
+    _dumped_and_restored(engine)
+
+    result = run_alembic(url, "upgrade", REPAIR, expect_success=False)
+
+    assert result.returncode == 0, result.stderr[-800:]
+    _validate(engine)
+    # And the next dump, of what was restored, is no other matter.
+    _dumped_and_restored(engine)
+    _validate(engine)
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize(
+    ("name", "condition"),
+    [
+        ("kind", "kind IN ('publish', 'delete', 'other')"),
+        ("kind", "kind::text IN ('publish', 'delete') OR true"),
+        ("sequence", "transition_sequence BETWEEN 0 AND 4"),
+    ],
+    ids=["one_more", "or_true", "wider"],
+)
+def test_a_changed_condition_is_still_refused(
+    scratch, name: str, condition: str, restored: bool
+) -> None:
+    url, engine = scratch
+    run_alembic(url, "upgrade", REPAIR)
+    _validate(engine)
+    check = f"ck_agent_release_operations_{name}"
+    with engine.begin() as conn:
+        table = "ALTER TABLE agents.agent_release_operations"
+        conn.exec_driver_sql(f"{table} DROP CONSTRAINT {check}")
+        conn.exec_driver_sql(f"{table} ADD CONSTRAINT {check} CHECK ({condition})")
+    if restored:
+        _dumped_and_restored(engine)
+
+    with pytest.raises(RuntimeError, match="schema differs from frozen definition"):
+        _validate(engine)
 
 
 def test_075_refuses_a_partial_install_and_changes_nothing(scratch) -> None:

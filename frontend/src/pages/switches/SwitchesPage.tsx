@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { statusText, statusTone } from '@/lib/statusText';
+import { PRESSABLE_FOCUS } from '@/lib/pressable';
+import { scrollBehavior } from '@/lib/motion';
+import { STATUS_TONE_DOT, statusText, statusTone } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -112,6 +114,7 @@ import { formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { localDate } from '@/lib/localInput';
 import { readAllPages } from '@/lib/api/readAllPages';
+import { runningFigure } from '@/lib/runningFigure';
 
 // Types
 interface SwitchDevice {
@@ -209,27 +212,23 @@ const formatUptime = (seconds?: number | null) => {
   return formatSpan(seconds);
 };
 
-const getStatusColor = (status: string) => {
-  switch (status) {
-    case 'up':
-    case 'online':
-    case 'forwarding':
-    case 'delivering':
-      return 'bg-success';
-    case 'down':
-    case 'searching':
-      return 'bg-warning';
-    case 'disabled':
-    case 'blocking':
-      return 'bg-muted-foreground';
-    case 'fault':
-    case 'offline':
-      return 'bg-destructive';
-    default:
-      return 'bg-muted-foreground';
-  }
-};
 
+/** A tab whose rows are known keeps them, and what is being edited in it, when they could not be read again. */
+function KeptRead({ error, known, message, onRetry, children }: {
+  error: unknown;
+  known: boolean;
+  message?: string;
+  onRetry: () => void;
+  children: ReactNode;
+}) {
+  if (error && !known) return <ErrorState error={error} message={message} onRetry={onRetry} />;
+  return (
+    <>
+      {!!error && <InlineErrorBanner onRetry={onRetry}>{getApiErrorMessage(error)}</InlineErrorBanner>}
+      {children}
+    </>
+  );
+}
 
 export default function SwitchesPage() {
   // Discovery is where a switch is added; a viewer has no right to it.
@@ -257,6 +256,17 @@ export default function SwitchesPage() {
       setActiveTab('overview');
     }
   }, [navigate, activeTab]);
+
+  // The header's menu opens a tab that starts below the first screen of a phone: go there, not back to the menu.
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const tabFromMenu = useRef(false);
+  const focusOpenedTab = (e: Event) => {
+    if (!tabFromMenu.current) return;
+    tabFromMenu.current = false;
+    e.preventDefault();
+    tabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+    tabsRef.current?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+  };
 
   const switchTab = useCallback((tab: string) => {
     setActiveTab(tab);
@@ -347,7 +357,6 @@ export default function SwitchesPage() {
   const {
     data: portsData,
     isLoading: portsLoading,
-    isError: portsError,
     error: portsLoadError,
     refetch: refetchPorts,
   } = useQuery({
@@ -422,17 +431,6 @@ export default function SwitchesPage() {
     queryFn: async () => {
       if (!selectedSwitch) return [];
       const r = await switchesApi.getAclRules(selectedSwitch.id);
-      return r.data;
-    },
-    enabled: !!selectedSwitch && activeTab === 'config',
-    staleTime: 30000,
-  });
-
-  const igmpRead = useQuery({
-    queryKey: ['switch-igmp', selectedSwitch?.id],
-    queryFn: async () => {
-      if (!selectedSwitch) return null;
-      const r = await switchesApi.getIgmpConfig(selectedSwitch.id);
       return r.data;
     },
     enabled: !!selectedSwitch && activeTab === 'config',
@@ -1044,7 +1042,7 @@ export default function SwitchesPage() {
             }
             actions={
               <>
-                <Badge variant={{ success: 'default', destructive: 'destructive', warning: 'outline', muted: 'secondary' }[statusTone(selectedSwitch.status)] as 'default' | 'destructive' | 'outline' | 'secondary'}>
+                <Badge variant={statusTone(selectedSwitch.status)}>
                   {statusText(t, selectedSwitch.status)}
                 </Badge>
                 <Button
@@ -1062,12 +1060,12 @@ export default function SwitchesPage() {
                       <MoreVertical className="h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => switchTab('config')}>
+                  <DropdownMenuContent align="end" onCloseAutoFocus={focusOpenedTab}>
+                    <DropdownMenuItem onClick={() => { tabFromMenu.current = true; switchTab('config'); }}>
                       <Settings className="mr-2 h-4 w-4" />
-                      {t('SwitchesPage.menu.configureStp')}
+                      {t('SwitchesPage.menu.viewStp')}
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => switchTab('network')}>
+                    <DropdownMenuItem onClick={() => { tabFromMenu.current = true; switchTab('network'); }}>
                       <Eye className="mr-2 h-4 w-4" />
                       {t('SwitchesPage.menu.viewMacTable')}
                     </DropdownMenuItem>
@@ -1111,7 +1109,7 @@ export default function SwitchesPage() {
         )}
 
         {/* Summary Cards */}
-        <div className="grid gap-4 md:grid-cols-5">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-5 max-md:[&>*:last-child:nth-child(odd)]:col-span-2">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.ports')}</CardTitle>
@@ -1147,8 +1145,8 @@ export default function SwitchesPage() {
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.cpu')}</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{formatPercent(selectedSwitch.cpu_usage)}</div>
-              {selectedSwitch.cpu_usage != null && <Progress value={selectedSwitch.cpu_usage} className="mt-1 h-2" />}
+              <div className="text-2xl font-bold">{formatPercent(runningFigure(selectedSwitch, selectedSwitch.cpu_usage))}</div>
+              {runningFigure(selectedSwitch, selectedSwitch.cpu_usage) != null && <Progress value={selectedSwitch.cpu_usage} className="mt-1 h-2" />}
             </CardContent>
           </Card>
 
@@ -1157,8 +1155,8 @@ export default function SwitchesPage() {
               <CardTitle className="text-sm font-medium">{t('SwitchesPage.summary.memory')}</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{formatPercent(selectedSwitch.memory_usage)}</div>
-              {selectedSwitch.memory_usage != null && <Progress value={selectedSwitch.memory_usage} className="mt-1 h-2" />}
+              <div className="text-2xl font-bold">{formatPercent(runningFigure(selectedSwitch, selectedSwitch.memory_usage))}</div>
+              {runningFigure(selectedSwitch, selectedSwitch.memory_usage) != null && <Progress value={selectedSwitch.memory_usage} className="mt-1 h-2" />}
             </CardContent>
           </Card>
 
@@ -1176,7 +1174,7 @@ export default function SwitchesPage() {
         </div>
 
         {/* Tabs */}
-        <Tabs value={activeTab === 'lags' && !readsLags(selectedSwitch.vendor) ? 'overview' : activeTab} onValueChange={switchTab}>
+        <Tabs ref={tabsRef} className="scroll-mt-20" value={activeTab === 'lags' && !readsLags(selectedSwitch.vendor) ? 'overview' : activeTab} onValueChange={switchTab}>
           <TabsList>
             <TabsTrigger value="overview">
               <Eye className="mr-2 h-4 w-4" />
@@ -1235,6 +1233,7 @@ export default function SwitchesPage() {
             <OverviewTab
               selectedSwitch={selectedSwitch}
               ports={ports}
+              portsRead={{ data: portsData, error: portsData ? null : portsLoadError, isLoading: portsLoading, refetch: refetchPorts }}
               ledPending={ledMutation.isPending}
               onFlashLed={() => ledMutation.mutate({ deviceId: selectedSwitch.id, setting: 1 })}
             />
@@ -1267,52 +1266,57 @@ export default function SwitchesPage() {
 
           {/* ═══ VLANs Tab ═══ */}
           <TabsContent value="vlans" className="space-y-4">
-            {portsError || switchVlansError ? (
-              <ErrorState
-                error={portsLoadError ?? switchVlansError}
-                message={t('SwitchesPage.errorState.message')}
-                onRetry={() => {
-                  queryClient.invalidateQueries({ queryKey: ['switch-vlans', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch?.id] });
-                }}
-              />
-            ) : portsLoading || switchVlansLoading ? (
-              <div className="flex items-center justify-center py-12">
-                <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
-              </div>
-            ) : (
-              <VlansTab
-                ports={ports}
-                switchVlans={switchVlans}
-                vlanAssignPending={vlanAssignMutation.isPending}
-                onApply={(assignments) => vlanAssignMutation.mutateAsync(assignments).then(
-                  ({ data }) => refusedPorts(data).flatMap((r) => r.ports),
-                  () => assignments.map((a) => a.port_index),
-                )}
-              />
-            )}
+            <KeptRead
+              error={portsLoadError ?? switchVlansError}
+              known={!!portsData && !!switchVlans}
+              message={t('SwitchesPage.errorState.message')}
+              onRetry={() => {
+                queryClient.invalidateQueries({ queryKey: ['switch-vlans', selectedSwitch?.id] });
+                queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch?.id] });
+              }}
+            >
+              {portsLoading || switchVlansLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
+                </div>
+              ) : (
+                <VlansTab
+                  ports={ports}
+                  switchVlans={switchVlans}
+                  vlanAssignPending={vlanAssignMutation.isPending}
+                  onApply={(assignments) => vlanAssignMutation.mutateAsync(assignments).then(
+                    ({ data }) => refusedPorts(data).flatMap((r) => r.ports),
+                    () => assignments.map((a) => a.port_index),
+                  )}
+                />
+              )}
+            </KeptRead>
           </TabsContent>
 
           {/* ═══ LAGs Tab ═══ */}
           <TabsContent value="lags" className="space-y-4">
-            {lagsError ? <ErrorState error={lagsError} onRetry={() => { void refetchLags(); }} /> : <LagsTab
-              lags={lags}
-              lagsLoading={lagsLoading}
-              onDelete={(lag) => setLagDeleteConfirm(lag)}
-            />}
+            <KeptRead error={lagsError} known={!!lags} onRetry={() => { void refetchLags(); }}>
+              <LagsTab
+                lags={lags}
+                lagsLoading={lagsLoading}
+                onDelete={(lag) => setLagDeleteConfirm(lag)}
+              />
+            </KeptRead>
           </TabsContent>
 
           {/* ═══ Profiles Tab ═══ */}
           <TabsContent value="profiles" className="space-y-4">
-            {profilesError ? <ErrorState error={profilesError} onRetry={() => { void refetchProfiles(); }} /> : <ProfilesTab
-              profiles={profiles}
-              profilesLoading={profilesLoading}
-              reachSwitch={profilesReachSwitch}
-              onCreate={openCreateProfile}
-              onEdit={openEditProfile}
-              onDuplicate={openDuplicateProfile}
-              onDelete={setProfileDeleteConfirm}
-            />}
+            <KeptRead error={profilesError} known={!!profiles} onRetry={() => { void refetchProfiles(); }}>
+              <ProfilesTab
+                profiles={profiles}
+                profilesLoading={profilesLoading}
+                reachSwitch={profilesReachSwitch}
+                onCreate={openCreateProfile}
+                onEdit={openEditProfile}
+                onDuplicate={openDuplicateProfile}
+                onDelete={setProfileDeleteConfirm}
+              />
+            </KeptRead>
           </TabsContent>
 
           {/* ═══ Network Tab ═══ */}
@@ -1322,20 +1326,22 @@ export default function SwitchesPage() {
 
           {/* ═══ Config Tab ═══ */}
           <TabsContent value="config" className="space-y-4">
-            <ConfigTab stp={stpRead} acl={aclRead} igmp={igmpRead} qos={qosRead} dhcpSnooping={dhcpSnoopingRead} />
+            <ConfigTab stp={stpRead} acl={aclRead} qos={qosRead} dhcpSnooping={dhcpSnoopingRead} />
           </TabsContent>
 
           {/* ═══ Config History Tab ═══ */}
           <TabsContent value="config-history" className="space-y-4">
-            {configVersionsError ? <ErrorState error={configVersionsError} onRetry={() => { void refetchConfigVersions(); }} /> : <ConfigHistoryTab
-              configVersions={configVersions}
-              configVersionsLoading={configVersionsLoading}
-              configDiff={configDiff}
-              diffLoading={diffLoading}
-              diffError={diffError}
-              diffVersions={diffVersions}
-              onSelectDiff={setDiffVersions}
-            />}
+            <KeptRead error={configVersionsError} known={!!configVersions} onRetry={() => { void refetchConfigVersions(); }}>
+              <ConfigHistoryTab
+                configVersions={configVersions}
+                configVersionsLoading={configVersionsLoading}
+                configDiff={configDiff}
+                diffLoading={diffLoading}
+                diffError={diffError}
+                diffVersions={diffVersions}
+                onSelectDiff={setDiffVersions}
+              />
+            </KeptRead>
           </TabsContent>
 
           {/* ═══ Logs Tab ═══ */}
@@ -1808,7 +1814,7 @@ export default function SwitchesPage() {
           title={t('SwitchesPage.header.title')}
           description={t('SwitchesPage.header.description')}
           icon={Network}
-          onRefresh={() => _refetchSwitches()}
+          onRefresh={() => { void _refetchSwitches(); void refetchProfiles(); }}
           refreshing={switchesLoading}
           secondaryActions={[{ label: t('SwitchesPage.actions.export'), icon: Download, onClick: handleExportSwitches }]}
           primaryAction={mayDiscover ? {
@@ -1889,30 +1895,37 @@ export default function SwitchesPage() {
               open={expandedSwitches.includes(sw.id)}
               onOpenChange={() => toggleSwitchExpand(sw.id)}
             >
-              <CollapsibleTrigger asChild>
-                <CardHeader className="cursor-pointer hover:bg-muted/50">
+                {/* A click anywhere on the header opens the row: the arrow button reaches over all of it (its `after`
+                    box), so it also carries the tooltip of the cut name and model. */}
+                <CardHeader className="relative hover:bg-muted/50">
                   {/* At phone width the name and model take the full row and
                       the status and Manage go below; side by side, the name
                       wrapped one word per line and the card clipped Manage. */}
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" data-testid="switch-row-header">
                     <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                      {expandedSwitches.includes(sw.id) ? (
-                        <ChevronDown className="h-5 w-5 shrink-0" />
-                      ) : (
-                        <ChevronRight className="h-5 w-5 shrink-0" />
-                      )}
+                      <CollapsibleTrigger
+                        aria-label={t('SwitchesPage.list.detailsOf', { name: sw.name })}
+                        title={[sw.name, [[vendorLabel(sw.vendor), sw.model].filter(Boolean).join(' '), sw.site_name].filter(Boolean).join(' • ')].filter(Boolean).join('\n')}
+                        className={`shrink-0 cursor-pointer rounded-sm p-0.5 after:absolute after:inset-0 after:content-[''] ${PRESSABLE_FOCUS}`}
+                      >
+                        {expandedSwitches.includes(sw.id) ? (
+                          <ChevronDown className="h-5 w-5" />
+                        ) : (
+                          <ChevronRight className="h-5 w-5" />
+                        )}
+                      </CollapsibleTrigger>
                       <Network className="hidden sm:block h-8 w-8 shrink-0 text-muted-foreground" />
                       <div className="min-w-0">
-                        <CardTitle className="text-base sm:text-xl truncate" title={sw.name}>{sw.name}</CardTitle>
-                        <CardDescription className="truncate">
-                          {vendorLabel(sw.vendor)} {sw.model} • {sw.site_name}
+                        <CardTitle className="text-base sm:text-xl break-words sm:truncate" title={sw.name}>{sw.name}</CardTitle>
+                        <CardDescription className="break-words sm:truncate" title={[[vendorLabel(sw.vendor), sw.model].filter(Boolean).join(' '), sw.site_name].filter(Boolean).join(' • ')}>
+                          {[[vendorLabel(sw.vendor), sw.model].filter(Boolean).join(' '), sw.site_name].filter(Boolean).join(' • ')}
                         </CardDescription>
                       </div>
                     </div>
                     <div className="flex items-center justify-between gap-4 pl-8 sm:pl-0 shrink-0">
                       <div className="sm:text-right">
                         <div className="flex items-center gap-2 sm:justify-end">
-                          <div className={`h-2 w-2 rounded-full ${getStatusColor(sw.status)}`} />
+                          <div className={`h-2 w-2 rounded-full ${STATUS_TONE_DOT[statusTone(sw.status)]}`} />
                           <span>{statusText(t, sw.status)}</span>
                         </div>
                         <div className="text-sm text-muted-foreground whitespace-nowrap">
@@ -1921,39 +1934,37 @@ export default function SwitchesPage() {
                       </div>
                       <Button
                         variant="outline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          selectSwitch(sw);
-                        }}
+                        className="relative"
+                        aria-label={t('SwitchesPage.actions.manageNamed', { name: sw.name })}
+                        onClick={() => selectSwitch(sw)}
                       >
                         {t('SwitchesPage.actions.manage')}
                       </Button>
                     </div>
                   </div>
                 </CardHeader>
-              </CollapsibleTrigger>
 
               <CollapsibleContent>
                 <CardContent className="pt-0">
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 py-4 border-t">
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.uptime')}</span>
-                      <div className="font-medium">{formatUptime(sw.uptime)}</div>
+                      <div className="font-medium">{formatUptime(runningFigure(sw, sw.uptime))}</div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.cpu')}</span>
-                      <div className="font-medium">{formatPercent(sw.cpu_usage)}</div>
+                      <div className="font-medium">{formatPercent(runningFigure(sw, sw.cpu_usage))}</div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.memory')}</span>
-                      <div className="font-medium">{formatPercent(sw.memory_usage)}</div>
+                      <div className="font-medium">{formatPercent(runningFigure(sw, sw.memory_usage))}</div>
                     </div>
                     <div>
                       <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.poe')}</span>
                       <div className="font-medium">
                         {sw.poe_used == null && sw.poe_budget == null
                           ? '-'
-                          : `${formatWatts(sw.poe_used)} / ${sw.poe_budget == null ? '-' : `${sw.poe_budget}W`}`}
+                          : `${formatWatts(sw.poe_used)} / ${sw.poe_budget == null ? '-' : `${sw.poe_budget} W`}`}
                       </div>
                     </div>
                     <div>

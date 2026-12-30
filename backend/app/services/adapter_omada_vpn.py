@@ -76,6 +76,18 @@ class GatewayVPNService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    # Only the ``.config`` features are one setting; an update of any other without its id
+    # would reach the applier as a setting.
+    NO_TARGET = frozenset(
+        {
+            "vpn.ipsec.config",
+            "vpn.l2tp.config",
+            "vpn.openvpn.config",
+            "vpn.pptp.config",
+            "vpn.sslvpn.config",
+            "vpn.wireguard.config",
+        }
+    )
 
     # ── Helpers ─────────────────────────────────────────────────────────
     # ``_get_controller``, ``_get_client``, ``_resolve_omada_site_id``
@@ -391,6 +403,10 @@ class GatewayVPNService(GatewayServiceBase):
             feature=feature, operation=operation, payload=payload, target_id=target_id
         )
         ctrl = await self._get_controller(controller_id, organization_id)
+        # Omada refuses such a key itself, so there is no old one to send back.
+        await self._refuse_bad_wireguard_keys(
+            ctrl, feature=feature, operation=operation, payload=payload
+        )
         omada_site_id = None
         if site_id is not None:
             site = await self.db.get(Site, site_id)
@@ -415,30 +431,6 @@ class GatewayVPNService(GatewayServiceBase):
             notes=notes,
             actor_id=actor_id,
         )
-
-    def prepare_staged_change(
-        self,
-        *,
-        feature: str,
-        operation: str,
-        payload: dict[str, Any],
-        target_id: str | None,
-    ) -> tuple[dict[str, Any], str | None]:
-        """Only the ``.config`` features are one setting; an update or a delete of any
-        other names what it changes, or it would reach the applier as a setting."""
-        payload, target_id = super().prepare_staged_change(
-            feature=feature, operation=operation, payload=payload, target_id=target_id
-        )
-        if operation in ("update", "delete") and not feature.endswith(".config"):
-            if target_id is None or not str(target_id).strip():
-                raise HTTPException(
-                    400,
-                    detail=(
-                        f"{feature} {operation} names what it changes in target_id; "
-                        "nothing was staged"
-                    ),
-                )
-        return payload, target_id
 
     # ── Build the per-feature applier (used only when force-apply runs) ─
 

@@ -35,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, get_current_active_user
+from app.core.required_fields import StoredTexts, refuse_null
 from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models.core import User
@@ -241,8 +242,8 @@ class AppResponse(BaseModel):
     description: str | None
     client_id: str
     client_secret_prefix: str
-    redirect_uris: list[str]
-    scopes: list[str]
+    redirect_uris: StoredTexts
+    scopes: StoredTexts
     grant_types: list[str]
     is_active: bool
     is_confidential: bool
@@ -358,6 +359,7 @@ async def update_app(
     """Update an OAuth2 app."""
     app = await _get_app_or_404(session, app_id, user_id=current_user.id)
     update_data = body.model_dump(exclude_unset=True)
+    refuse_null(update_data, OAuth2App)
     if "scopes" in update_data:
         update_data["scopes"] = _validate_owned_scopes(current_user, update_data["scopes"])
     for field, value in update_data.items():

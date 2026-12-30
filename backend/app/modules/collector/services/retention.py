@@ -19,6 +19,9 @@ those of all. So the work is cut in two.
 
 Rows of no organization (from before the receivers named it, or of one that is gone) go
 with the longest retention: a search for them would read the whole table every night.
+
+Each statement asks the settings again: a retention that was raised since the run began
+keeps its rows from then on (E1271).
 """
 
 from __future__ import annotations
@@ -59,8 +62,8 @@ DEFAULT_FLOW_DAYS = 7
 _MAX_DAYS = 3650
 
 _TABLES = {
-    "logs": ("collector.collector_logs", "timestamp"),
-    "flows": ("collector.flow_records", "bucket_time"),
+    "logs": ("collector.collector_logs", "timestamp", "log_retention_days"),
+    "flows": ("collector.flow_records", "bucket_time", "flow_retention_days"),
 }
 
 
@@ -72,6 +75,7 @@ class _Part:
     orgs: list[UUID] | None  # None: everyone's
     since: datetime
     until: datetime
+    days: int  #: the retention the run began with
     #: The time of the last row deleted: the next batch starts there.
     reached: datetime | None = None
     failures: int = 0
@@ -83,21 +87,32 @@ class _Part:
         return f"{self.kind} of {whose}"
 
     def statement(self) -> tuple[str, dict[str, Any]]:
-        table, column = _TABLES[self.kind]
+        table, column, setting = _TABLES[self.kind]
         start = self.since if self.orgs is None else max(self.since, self.until - _DAY)
         params: dict[str, Any] = {
             "start": self.reached or start,
             "until": self.until,
             "batch": self.batch,
+            "days": self.days,
+            "most": _MAX_DAYS,
         }
-        if self.orgs is not None:
+        raised = f"""
+            SELECT c.organization_id FROM collector.collector_configs c
+            JOIN core.organizations o ON o.id = c.organization_id
+            WHERE LEAST(c.{setting}, :most) > :days
+        """
+        if self.orgs is None:
+            # Whose rows these are is not looked at, so they all wait for the next night.
+            kept = f"AND NOT EXISTS ({raised})"
+        else:
             params["orgs"] = self.orgs
+            kept = f"AND organization_id = ANY(:orgs) AND organization_id NOT IN ({raised})"
         # The names are the literals above; every value is a bind parameter.
         sql = f"""
             WITH expired AS MATERIALIZED (
                 SELECT id FROM {table}
                 WHERE {column} >= :start AND {column} < :until
-                  {"AND organization_id = ANY(:orgs)" if self.orgs is not None else ""}
+                  {kept}
                 ORDER BY {column}
                 LIMIT :batch
                 FOR UPDATE SKIP LOCKED
@@ -148,7 +163,7 @@ async def _parts(session: AsyncSession) -> list[_Part]:
         ("logs", DEFAULT_LOG_DAYS, {c.organization_id: c.log_retention_days for c in configs}),
         ("flows", DEFAULT_FLOW_DAYS, {c.organization_id: c.flow_retention_days for c in configs}),
     ):
-        table, column = _TABLES[kind]
+        table, column, _ = _TABLES[kind]
         oldest = (await session.execute(text(f"SELECT min({column}) FROM {table}"))).scalar_one()
         if oldest is None:
             continue
@@ -162,9 +177,9 @@ async def _parts(session: AsyncSession) -> list[_Part]:
         longest = max(orgs_by_days, default=default)
         orgs_by_days.pop(longest, None)
         nobody_keeps = now - timedelta(days=longest)
-        parts.append(_Part(kind, None, oldest, nobody_keeps))
+        parts.append(_Part(kind, None, oldest, nobody_keeps, longest))
         parts += [
-            _Part(kind, orgs, max(oldest, nobody_keeps), now - timedelta(days=days))
+            _Part(kind, orgs, max(oldest, nobody_keeps), now - timedelta(days=days), days)
             for days, orgs in sorted(orgs_by_days.items())
         ]
     parts = [part for part in parts if part.since < part.until]

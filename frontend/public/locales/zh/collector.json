@@ -135,12 +135,14 @@
       "communityHelp": "已保存的团体名不会显示。留空可保留它。",
       "portHelp": "在此更改的端口也必须由部署发布：请将 COLLECTOR_SNMP_PORT、COLLECTOR_SYSLOG_PORT 或 COLLECTOR_NETFLOW_PORT 设为相同的数字。",
       "allowedSources": "允许的来源",
-      "allowedSourcesHelp": "每行一个地址或网段（CIDR）。仅接受这些地址。留空：不接受任何来源。"
+      "allowedSourcesHelp": "每行一个地址或网段（CIDR）。仅接受这些地址。留空：不接受任何来源。",
+      "portOf": "端口：{{name}}"
     },
     "stats": {
       "events24h": "事件（24 小时）",
       "bySeverity24h": "按严重级别（24 小时）",
-      "topSources24h": "主要来源（24 小时）"
+      "topSources24h": "主要来源（24 小时）",
+      "none": "暂无事件"
     },
     "stream": {
       "title": "实时事件流",

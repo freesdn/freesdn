@@ -49,6 +49,19 @@ describe('CommandPalette', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('starts the next search empty after Escape', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Wired />);
+    await user.keyboard('{Control>}k{/Control}');
+    await screen.findByRole('dialog');
+    await user.keyboard('switch');
+    expect(screen.getByRole('combobox')).toHaveValue('switch');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.keyboard('{Control>}k{/Control}');
+    expect(await screen.findByRole('combobox')).toHaveValue('');
+  });
+
   it('shows no shortcut for syncing, because there is none', async () => {
     renderWithProviders(<CommandPalette open onOpenChange={() => {}} />);
     expect((await screen.findByText('Sync all controllers')).parentElement?.textContent).toBe('Sync all controllers');

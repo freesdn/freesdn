@@ -62,6 +62,26 @@ async function menuOf(user: ReturnType<typeof userEvent.setup>, name: string) {
   return entries;
 }
 
+/** What a row's menu says about the entries that are off. */
+async function reasonIn(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name }));
+  const said = within(await screen.findByRole('menu')).queryByText('Your access does not include the actions that are off.');
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+  return said !== null;
+}
+
+// Every entry was grey on a row of a read-only site, on a page that says nothing about it: the account may write elsewhere.
+it.each([
+  ['VLANs', VlansPage, '/vlans', 'Actions for VLAN 10 mgmt', 'Actions for VLAN 20 voice'],
+  ['WiFi networks', WifiNetworksPage, '/wifi', 'Actions for Office', 'Actions for Shop'],
+] as const)('%s: the menu of a read-only row says why its entries are off', async (_what, Page, initialPath, writable, readOnly) => {
+  const user = userEvent.setup();
+  renderWithProviders(<Page />, { initialPath });
+  expect(await reasonIn(user, writable)).toBe(false);
+  expect(await reasonIn(user, readOnly)).toBe(true);
+});
+
 const boxOf = (name: string) => screen.getByRole('row', { name: new RegExp(name) }).querySelector('input,[role=checkbox]') as HTMLElement;
 
 describe('VLANs of several sites, for an account limited to sites', () => {

@@ -1,6 +1,7 @@
 {
   "ControllerDetailPage": {
     "pbxPair": "Esta centralita se gestiona en VoIP, donde se guarda su acceso. Esta entrada solo le asocia sus cambios pendientes, por lo que aquí no se puede sincronizar ni probar.",
+    "autoSyncOff": "La sincronización automática está desactivada, por lo que FreeSDN no consulta este controlador por su cuenta. El estado que se muestra es el de la última sincronización.",
     "common": {
       "notAvailable": "N/D",
       "enabled": "Habilitado",
@@ -30,7 +31,8 @@
       "successful": "Conexión exitosa",
       "failed": "Conexión fallida",
       "failedMessage": "La prueba de conexión falló",
-      "version": "Versión: {{version}}"
+      "version": "Versión: {{version}}",
+      "label": "Prueba de conexión"
     },
     "toast": {
       "syncFailed": {
@@ -62,7 +64,7 @@
       "memory": "Memoria",
       "disk": "Disco",
       "uptime": "Tiempo activo",
-      "unavailable": "Las métricas de estado no están disponibles para esta versión del controlador.",
+      "unavailable": "Este controlador no dio cifras de CPU, memoria ni tiempo activo.",
       "loadError": "No se pudo leer el estado del controlador."
     },
     "breakdown": {
@@ -115,7 +117,12 @@
       "empty": {
         "title": "Aún no se han descubierto dispositivos",
         "description": "Ejecuta una sincronización para descubrir los dispositivos gestionados por este controlador.",
-        "action": "Ejecutar descubrimiento"
+        "action": "Ejecutar descubrimiento",
+        "none": "Sin dispositivos",
+        "pbx": "Nada se sincroniza en esta entrada. Los teléfonos están en VoIP.",
+        "firewall": "El firewall tiene su propia página. No se encontraron otros dispositivos a través de él.",
+        "afterSync": "La última sincronización no encontró dispositivos en este controlador.",
+        "openGateway": "Abrir la página del firewall"
       }
     },
     "firmware": {
@@ -126,6 +133,7 @@
       "needsUpgradeOne": "{{count}} necesita actualización",
       "needsUpgradeOther": "{{count}} necesitan actualización",
       "empty": "No hay datos de firmware disponibles. Ejecuta una sincronización para recopilar la información del firmware.",
+      "emptyNone": "Sin dispositivos, así que no hay versión de firmware que comparar.",
       "columns": {
         "device": "Dispositivo",
         "currentVersion": "Versión actual",
@@ -178,7 +186,8 @@
       "confirmTitle": "¿Eliminar el controlador \"{{name}}\"?",
       "confirmBody_one": "FreeSDN deja de gestionarlo y elimina de FreeSDN su {{count}} dispositivo. No se cambia nada en el propio controlador.",
       "confirmBody_other": "FreeSDN deja de gestionarlo y elimina de FreeSDN sus {{count}} dispositivos. No se cambia nada en el propio controlador.",
-      "confirmBodyNoCount": "FreeSDN deja de gestionarlo y elimina de FreeSDN todos los dispositivos que gestiona. No se cambia nada en el propio controlador."
+      "confirmBodyNoCount": "FreeSDN deja de gestionarlo y elimina de FreeSDN todos los dispositivos que gestiona. No se cambia nada en el propio controlador.",
+      "needsDelete": "Tu rol no permite eliminar controladores."
     },
     "copyValue": "Copiar {{label}}"
   },
@@ -203,7 +212,8 @@
     },
     "status": {
       "disabled": "Deshabilitado",
-      "managedUnderVoip": "Se gestiona en VoIP"
+      "managedUnderVoip": "Se gestiona en VoIP",
+      "autoSyncOff": "Sincronización automática desactivada: estado de la última sincronización"
     },
     "statusLabels": {
       "connected": "Conectado",
@@ -234,7 +244,7 @@
       },
       "connected": {
         "title": "Conectados",
-        "percentOnline": "{{percent}} % en línea",
+        "percentOnline": "{{percent}}% en línea",
         "noControllers": "Sin controladores"
       },
       "disconnected": {
@@ -255,7 +265,8 @@
     "onlineSplit": "{{online}} en línea, {{notOnline}} no en línea",
     "bulkActions": {
       "syncAll": "Sincronizar todo",
-      "delete": "Eliminar"
+      "delete": "Eliminar",
+      "notAll": "Tu acceso no incluye todos los controladores seleccionados."
     },
     "bulkDeleteDialog": {
       "title_one": "¿Eliminar {{count}} controlador?",
@@ -310,5 +321,8 @@
         "description": "El controlador se ha eliminado correctamente."
       }
     }
+  },
+  "AddControllerModal": {
+    "needsSite": "Un controlador pertenece a un sitio de FreeSDN. Asigna al menos uno de sus sitios a un sitio de FreeSDN para agregarlo."
   }
 }

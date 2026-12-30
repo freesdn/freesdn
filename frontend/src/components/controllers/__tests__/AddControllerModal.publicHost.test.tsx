@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { AxiosError, type AxiosResponse } from 'axios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
+import { useSiteStore } from '@/stores/siteStore';
 import { fillIn, renderWithProviders } from '@/test-utils';
 import { AddControllerModal } from '../AddControllerModal';
 
@@ -17,6 +18,8 @@ const requests: { path: string; agreed: boolean }[] = [];
 
 beforeEach(() => {
   requests.length = 0;
+  // The server takes no controller without a site; here it is the one chosen in the header.
+  useSiteStore.setState({ selectedSiteId: '22222222-2222-4222-8222-222222222222' });
   vi.spyOn(api, 'post').mockImplementation(async (path, _body, config) => {
     const agreed = (config?.params as { confirm_public_host?: boolean } | undefined)?.confirm_public_host === true;
     requests.push({ path, agreed });
@@ -27,7 +30,7 @@ beforeEach(() => {
     return { data: path.includes('probe') ? { remote_sites: [{ id: 'r1', name: 'Attic' }] } : { id: 'c1' } };
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); useSiteStore.setState({ selectedSiteId: null }); });
 
 async function next() {
   const user = userEvent.setup();

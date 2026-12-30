@@ -62,6 +62,7 @@
     "Name is required": "El nombre es obligatorio",
     "Not a valid IP address or network.": "No es una dirección IP o red válida.",
     "Omada Controller ID is required for cloud mode": "El ID del controlador Omada es obligatorio en modo nube",
+    "API secret is required": "El secreto de API es obligatorio",
     "Password is required": "La contraseña es obligatoria",
     "Please select a controller type": "Selecciona un tipo de controlador",
     "Please select a site": "Selecciona un sitio",
@@ -92,8 +93,8 @@
     "lessThan": "Debe ser menor que {{maximum}}",
     "minLength": "Debe tener al menos {{minimum}} caracteres",
     "maxLength": "Debe tener {{maximum}} caracteres o menos",
-    "atLeastOne": "Añade al menos uno",
-    "minItems": "Añade al menos {{minimum}}",
+    "atLeastOne": "Agrega al menos uno",
+    "minItems": "Agrega al menos {{minimum}}",
     "maxItems": "No más de {{maximum}}",
     "email": "Introduce una dirección de correo válida",
     "url": "Introduce una URL válida"

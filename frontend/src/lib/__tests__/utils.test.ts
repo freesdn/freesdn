@@ -40,8 +40,8 @@ describe('formatWatts', () => {
     expect(formatWatts(null)).toBe('N/A');
   });
   it('formats watts to one decimal', () => {
-    expect(formatWatts(12.345)).toBe('12.3W');
-    expect(formatWatts(0)).toBe('0.0W');
+    expect(formatWatts(12.345)).toBe('12.3 W');
+    expect(formatWatts(0)).toBe('0.0 W');
   });
 });
 

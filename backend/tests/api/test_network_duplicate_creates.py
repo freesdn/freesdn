@@ -123,6 +123,11 @@ async def test_a_second_ssid_of_a_name_at_a_site_is_refused_before_anything_is_s
 
 
 async def test_an_ssid_of_a_new_name_is_saved_and_sent(pushes) -> None:
+    async def _controller_takes_it(_session: Any, wifi: WifiNetwork, **_kw: Any) -> dict[str, Any]:
+        wifi.controller_id = uuid4()  # as the real one notes it
+        return {"controller_synced": True, "controller_warning": None}
+
+    pushes["wifi"].side_effect = _controller_takes_it
     session = _Session(existing=None)
     data = network.WifiNetworkCreate(ssid="office", site_id=str(uuid4()), password="test-key-1")
 

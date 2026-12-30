@@ -22,18 +22,18 @@
     },
     "stats": {
       "totalEvents": "Total de eventos",
-      "critical": "Crítico",
+      "critical": "Críticos",
       "highSeverity": "Gravedad alta",
       "failed": "Fallidos",
       "amongShown_one": "En el {{count}} evento mostrado",
       "amongShown_other": "Entre los {{count}} eventos mostrados"
     },
     "severity": {
-      "all": "Toda la gravedad",
-      "critical": "Crítico",
-      "high": "Alto",
-      "medium": "Medio",
-      "low": "Bajo"
+      "all": "Todas las gravedades",
+      "critical": "Crítica",
+      "high": "Alta",
+      "medium": "Media",
+      "low": "Baja"
     },
     "actionFilter": {
       "all": "Todas las acciones",
@@ -48,6 +48,7 @@
       "severityPlaceholder": "Gravedad",
       "emptyTitle": "Sin eventos de seguridad",
       "emptyDescription": "Aún no se ha registrado ningún evento de seguridad.",
+      "filterEmpty": "Ningún evento tiene la gravedad elegida.",
       "eventFrom": "Evento de {{source}}",
       "unknownSource": "desconocido",
       "failed": "Fallido",
@@ -57,7 +58,8 @@
       "searchPlaceholder": "Buscar registros de auditoría…",
       "actionPlaceholder": "Acción",
       "emptyTitle": "Sin registros de auditoría",
-      "emptyDescription": "Aún no se ha registrado ningún registro de auditoría."
+      "emptyDescription": "Aún no se ha registrado ningún registro de auditoría.",
+      "filterEmpty": "Ningún registro coincide con la acción o el sitio elegidos."
     },
     "fields": {
       "riskScore": "Puntuación de riesgo",
@@ -77,7 +79,8 @@
       "changes": "Cambios"
     },
     "common": {
-      "notAvailable": "N/D"
+      "notAvailable": "N/D",
+      "showAll": "Mostrar todo"
     }
   }
 }

@@ -17,7 +17,7 @@ import { EvidenceExportPanel } from '../EvidenceExportPanel';
 
 const CAMERA = '0f6c1a52-6d1e-4a4b-9b55-1d2f3c4b5a69';
 const hold = (id: string) => ({
-  id, camera_id: CAMERA, camera_name: 'Dock', start_time: '2026-11-13T10:00:00Z', end_time: '2026-11-13T10:05:00Z',
+  id, camera_id: CAMERA, camera_name: 'Dock', start_time: id === 'h-1' ? '2026-11-13T10:00:00Z' : '2026-11-13T10:02:00Z', end_time: '2026-11-13T10:05:00Z',
   watermarked: false, status: 'ready', created_at: '2026-11-13T10:06:00Z',
 });
 const oldAdapter = api.defaults.adapter;
@@ -38,7 +38,10 @@ afterEach(() => {
 const openPanel = async () => {
   renderWithProviders(<EvidenceExportPanel cameraIds={[CAMERA]} playheadMs={Date.UTC(2026, 10, 13, 10)} />);
   await userEvent.setup().click(screen.getByRole('button', { name: /Evidence/ }));
-  expect(await screen.findAllByRole('button', { name: /^Release hold/ })).toHaveLength(2);
+  const releases = await screen.findAllByRole('button', { name: /^Release hold/ });
+  expect(releases).toHaveLength(2);
+  // Each says which hold it is for.
+  expect(new Set(releases.map((b) => b.getAttribute('aria-label'))).size).toBe(2);
 };
 
 it.each([
@@ -63,6 +66,27 @@ it.each([['operator', ['cameras.view', 'cameras.playback'], 0], ['site_admin', [
     expect(await screen.findAllByRole('button', { name: /^Release hold/ }, { timeout: 15_000 })).toHaveLength(2);
     expect(screen.queryAllByRole('link', { name: /download/i })).toHaveLength(links);
   });
+
+it.each([
+  ['multi-playback', <EvidenceExportPanel cameraIds={[CAMERA]} playheadMs={Date.UTC(2026, 10, 13, 10)} />, {}],
+  ['the camera page', <CameraDetailPage />, { initialPath: `/cameras/${CAMERA}/recordings`, routePath: '/cameras/:id/:tab' }],
+])('%s says on a hold that its footage may be from another hour', async (list, page, route) => {
+  const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  const clock = { requested_window: '', recorder_clock_window: '', recorder_clock_offset_s: 0, recorder_clock_shift_s: 0 };
+  api.defaults.adapter = async (config) => {
+    const reply = await answer(config);
+    if (config.url === '/cameras/evidence') reply.data = { items: [
+      { ...hold('h-1'), recorder_clock: { ...clock, recorder_clock_note: ' Its daylight-saving time could not be read: footage from before' } },
+      { ...hold('h-2'), recorder_clock: { ...clock, recorder_clock_note: ' Its clock was put back in that night, so' } },
+    ] };
+    return reply;
+  };
+  signInAs('site_admin', ['cameras.*']);
+  renderWithProviders(page, route);
+  if (list === 'multi-playback') await userEvent.setup().click(screen.getByRole('button', { name: /Evidence/ }));
+  expect(await screen.findAllByText(/may be one hour off/, {}, { timeout: 15_000 })).toHaveLength(1);
+  expect(screen.getAllByText(/same hour before or after/)).toHaveLength(1);
+});
 
 it.each([['guest', ['cameras.view'], 0], ['operator', ['cameras.view', 'cameras.playback'], 1], ['reviewer', ['cameras.view', 'cameras.export'], 1]])(
   'a %s with %j: the server gives the holds only with playback or export, and nobody else is asked for them', async (role, permissions, reads) => {
@@ -135,5 +159,5 @@ it.each([['viewer', ['cameras.view', 'cameras.playback'], 0], ['site_admin', ['c
     signInAs(role, permissions);
     renderWithProviders(<CameraDetailPage />, { initialPath: `/cameras/${CAMERA}/recordings`, routePath: '/cameras/:id/:tab' });
     expect(await screen.findByText(/^Duration: 10/, undefined, { timeout: 15_000 })).toBeInTheDocument();
-    expect(screen.queryAllByRole('button', { name: 'Export this clip' })).toHaveLength(times);
+    expect(screen.queryAllByRole('button', { name: /^Export this clip: .*2026/ })).toHaveLength(times);
   });

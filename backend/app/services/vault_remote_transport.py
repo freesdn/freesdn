@@ -100,7 +100,13 @@ class PinnedFTP_TLS(ftplib.FTP_TLS):
             raise StorageConfigurationError("FTPS requires protected passive data connections.")
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
         try:
-            return self.context.wrap_socket(conn, server_hostname=self.host), size
+            # The control channel's TLS session again: vsftpd, ProFTPD and FileZilla Server
+            # refuse a data channel with one of its own unless told otherwise (E1728).
+            session = getattr(self.sock, "session", None)
+            return (
+                self.context.wrap_socket(conn, server_hostname=self.host, session=session),
+                size,
+            )
         except BaseException:
             conn.close()
             raise

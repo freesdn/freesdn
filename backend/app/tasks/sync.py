@@ -33,6 +33,7 @@ from app.models.devices import (
     normalize_device_status,
 )
 from app.services.adapter_factory import adapter_device_id, build_adapter_for_controller
+from app.services.device_status_events import note_told
 from app.services.scan_sightings import judged_by_scans
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,8 @@ async def _sync_device_status(device_id: str) -> dict[str, Any]:
                     device.ip_address = status_data["ip_address"]
                 if "uptime" in status_data:
                     device.uptime_seconds = status_data["uptime"]
+                if old_status != new_status:
+                    note_told(device)
 
                 await session.commit()
 
@@ -156,6 +159,7 @@ async def _sync_device_status(device_id: str) -> dict[str, Any]:
                 if device.status != DeviceStatus.OFFLINE:
                     old_status = device.status
                     device.status = DeviceStatus.OFFLINE
+                    note_told(device)
                     await session.commit()
 
                     org_id = await org_id_for_site(session, device.site_id)
@@ -230,6 +234,8 @@ async def _write_device_statuses(answers: dict[Any, dict[str, Any]]) -> list[dic
             select(Device).where(Device.id.in_(list(answers)), Device.deleted_at.is_(None))
         )
         by_id = {row.id: row for row in found.scalars().all()}
+        # Written at the commit, by SQLAlchemy in the order of their IDs: the import of a
+        # module takes them in that order too (E1788).
         for device_id, status_data in answers.items():
             d = by_id.get(device_id)
             if d is None:
@@ -261,6 +267,7 @@ async def _write_device_statuses(answers: dict[Any, dict[str, Any]]) -> list[dic
                 }
             )
             if old_status != new_status:
+                note_told(d)
                 changed.append((d, old_status, new_status))
         await sess.commit()
 
@@ -553,6 +560,8 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
     by the status sync either: half an hour after its last sync they were called offline,
     and announced, while they worked (E1240). They are unknown too, until the next sync.
     """
+    from app.services.device_status_events import with_told_status
+
     MODULE_MANAGED_TYPES = {"voip_phone", "camera", "firewall"}
     now = datetime.now(UTC)
     stale_threshold = now - timedelta(minutes=30)
@@ -603,18 +612,33 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
         # status it was read in. The sweep wrote the status it had read: a poll that
         # made a device fresh after the read was overwritten with offline, and a
         # stale-offline change was announced for a device that had just answered
-        # (baseline review B29). Only the rows the UPDATE returns changed.
+        # (baseline review B29). Only the rows the UPDATE returns changed. One that
+        # another job is writing is left to the next run, a minute later: the sweep has
+        # the rows of all modules in hand, and waiting for one could go round in a
+        # circle with an import that waits for the sweep (E1788).
         changed: list[tuple[Any, Any, DeviceStatus]] = []
         for (old_status, new_status), rows in by_status.items():
-            marked = await session.execute(
-                update(Device)
+            free = (
+                select(Device.id)
                 .where(
                     Device.id.in_([row.id for row in rows]),
                     Device.status == old_status,
                     Device.last_seen < stale_threshold,
                     Device.deleted_at.is_(None),
                 )
-                .values(status=new_status)
+                .with_for_update(key_share=True, skip_locked=True)
+                .cte("free")
+            )
+            marked = await session.execute(
+                update(Device)
+                .where(Device.id == free.c.id, Device.deleted_at.is_(None))
+                # Told here, or not at all (unknown): the import does not tell it again.
+                .values(
+                    status=new_status,
+                    discovery_data=with_told_status(new_status)
+                    if new_status is DeviceStatus.OFFLINE
+                    else Device.discovery_data,
+                )
                 .returning(Device.id)
             )
             marked_ids = set(marked.scalars().all())
@@ -757,7 +781,7 @@ _RECOVERABLE_STATUSES = frozenset(
 #: * Omada (local): the login session is KEPT between probes, in this process's
 #:   memory only, and a probe asks ``loginStatus`` (never creates a session);
 #:   it logs in again only when the controller says the session is gone.
-#: * OPNsense, pfSense, MikroTik, Hikvision, Grandstream and Proxmox with an API
+#: * OPNsense, pfSense, MikroTik, Hikvision and Proxmox with an API
 #:   token authenticate every request (API key, HTTP auth or token header): a
 #:   probe is one authenticated read and opens no session, so they stay on
 #:   every run.
@@ -765,7 +789,7 @@ _RECOVERABLE_STATUSES = frozenset(
 #:   cloud, OpenWrt's ubus session, Proxmox with a password ticket, TrueNAS's
 #:   API-key session, FreePBX, ONVIF's multi-call handshake) is probed at most
 #:   every ``CONTROLLER_LOGIN_PROBE_INTERVAL_SECONDS`` (300 s by default).
-_STATELESS_PROBE_TYPES = frozenset({"opnsense", "pfsense", "mikrotik", "hikvision", "grandstream"})
+_STATELESS_PROBE_TYPES = frozenset({"opnsense", "pfsense", "mikrotik", "hikvision"})
 
 #: Omada sessions kept between probes: {key: session_state()}. Process memory on
 #: purpose; a session cookie is a credential and is never written to Valkey.
@@ -909,6 +933,7 @@ async def _check_controller_health() -> dict[str, Any]:
                 Controller.deleted_at.is_(None),
                 Controller.is_active.is_(True),
                 Controller.sync_enabled.is_(True),
+                Controller.not_for_phones(),
                 site_not_deleted(Controller.site_id),
             )
         )
@@ -1054,9 +1079,10 @@ def check_controller_health(self) -> dict[str, Any]:
         return {"success": True, "skipped": True, "reason": "already_running"}
 
     async def _run() -> dict[str, Any]:
-        from app.tasks.discovery import take_back_syncing
+        from app.tasks.discovery import take_back_connected, take_back_syncing
 
         await take_back_syncing()
+        await take_back_connected()
         return await _check_controller_health()
 
     try:
@@ -1110,6 +1136,7 @@ async def _sync_module_devices() -> dict[str, Any]:
     they appear in the unified Device Inventory, Network Topology, and Firmware
     Management views.
     """
+    from app.services.device_status_events import tell_status_changes
     from app.services.device_sync import DeviceSyncService
     from app.services.firmware import PersistentFirmwareService as fw_svc
 
@@ -1117,9 +1144,12 @@ async def _sync_module_devices() -> dict[str, Any]:
     async with AsyncSessionLocal() as session:
         try:
             sync_result = await DeviceSyncService.sync_all(session)
-            fw_result = await fw_svc.check_updates(session)
+            fw_result = await fw_svc.check_updates(session, sync_registry=False)
             await session.commit()
             logger.info("Module device sync: %s", sync_result)
+            # Only here, not at a start or after an edit: a device that flaps is told
+            # once per run at most (E1764).
+            await tell_status_changes(session)
             return {"success": True, **sync_result, "firmware": fw_result}
         except Exception as e:
             await session.rollback()
@@ -1150,7 +1180,10 @@ async def _sync_module_incremental(module_id: str) -> dict[str, Any]:
     async with AsyncSessionLocal() as session:
         try:
             sync_result = await DeviceSyncService.sync_module(session, module_id)
-            fw_result = await fw_svc.check_updates(session)
+            # Not the sync of every module: it would ask for the sync lock with this
+            # module's device rows in hand, while a full sync has the lock and waits for
+            # those rows (a deadlock in the first setup, E1786).
+            fw_result = await fw_svc.check_updates(session, sync_registry=False)
             await session.commit()
             logger.info("Incremental device sync [%s]: %s", module_id, sync_result)
             return {**sync_result, "firmware": fw_result}

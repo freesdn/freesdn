@@ -59,6 +59,8 @@ class _Gateway:
             config_history=AsyncMock(return_value=[entry]),
             get_aliases=AsyncMock(return_value={"rows": []}),
             each_load_fills_the_tables=AsyncMock(return_value=False),
+            last_loads=AsyncMock(return_value=None),
+            get_system_time=AsyncMock(return_value={}),
         )
 
     async def connect(self) -> bool:

@@ -13,7 +13,7 @@
 
 import { refreshPhones } from './refreshPhones';
 import { isPhoneOnline } from './phoneOnline';
-import { useState, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -67,6 +67,7 @@ import type { VoIPPhone } from './types';
 import { rebootOutcomeKey } from './rebootOutcome';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { summariseBulkDelete } from '@/lib/bulk-result';
+import { vendorLabel } from '@/components/ui/type-badge';
 import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
 import { cn, trimFormText } from '@/lib/utils';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -87,7 +88,7 @@ export default function PhonesListPage() {
   const { t } = useTranslation('voip');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
   const confirm = useConfirm();
   // The server's own rule for every change here (modules/voip/api.py).
@@ -101,6 +102,11 @@ export default function PhonesListPage() {
   const [filterStatus, setFilterStatus] = useRememberedState<string>('filterStatus', 'all');
   const [viewMode, setViewMode] = useViewPreference('phones', 'table', ['table', 'grid'] as const);
   const [showAddDialog, setShowAddDialog] = useState(searchParams.get('action') === 'add');
+  // The address asks for the dialog once: left there, a reload or the browser's Back opened it again.
+  useEffect(() => {
+    if (!searchParams.has('action')) return;
+    setSearchParams((now) => { now.delete('action'); return now; }, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [showOnboardDialog, setShowOnboardDialog] = useState(false);
   const [showBulkConnectDialog, setShowBulkConnectDialog] = useState(false);
   const [selectedPhone, setSelectedPhone] = useState<VoIPPhone | null>(null);
@@ -116,7 +122,7 @@ export default function PhonesListPage() {
 
   // ── Queries ──
 
-  const { data: phonesRes, isLoading, isError: phonesError, refetch } = useQuery({
+  const { data: phonesRes, isLoading, isError: phonesError, error: phonesFailure, refetch } = useQuery({
     queryKey: ['voip-phones', filterLifecycle, filterVendor, filterStatus, search, { siteId: selectedSiteId }],
     queryFn: () => wholeList<VoIPPhone>(500, (offset) => voipApi.getPhones({
       limit: 500,
@@ -578,7 +584,7 @@ export default function PhonesListPage() {
   // Filters that match nothing say so, rather than "No phones found" with Add and Discover. The grid view shows the
   // same state: it used to show nothing at all.
   const emptyState = phonesError ? (
-    <ErrorState onRetry={() => void refetch()} />
+    <ErrorState error={phonesFailure} onRetry={() => void refetch()} />
   ) : hasActiveFilters ? (
     <NoResultsState
       searchQuery={search || undefined}
@@ -617,7 +623,7 @@ export default function PhonesListPage() {
       <ViewOnlyNote show={!mayWrite} />
 
       {(phonesError || templatesError) && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('PhonesListPage.errors.partialLoad')}</span>
@@ -774,7 +780,7 @@ export default function PhonesListPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex-1 min-w-0">
                     <p title={phone.name || phone.mac_address || t('PhonesListPage.unnamed')} className="font-medium truncate">{phone.name || phone.mac_address || t('PhonesListPage.unnamed')}</p>
-                    <p className="text-xs text-muted-foreground">{phone.model || phone.vendor}</p>
+                    <p className="text-xs text-muted-foreground">{phone.model || vendorLabel(phone.vendor)}</p>
                   </div>
                   <PhoneStatusBadge status={phone.status} />
                 </div>

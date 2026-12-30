@@ -60,7 +60,9 @@
       "actionsFor": "{{name}} 的操作",
       "viewDetails": "查看详情",
       "reboot": "重启",
-      "restartNeedsAdmin": "需要管理员"
+      "restartNeedsAdmin": "需要管理员",
+      "restartNeedsController": "此处只能重启控制器上的设备",
+      "restartNeedsAnswer": "只能重启在线或降级的设备"
     },
     "badges": {
       "unmanaged": "未纳管"
@@ -135,7 +137,7 @@
       "allTypes": "所有类型",
       "allStatuses": "所有状态",
       "allVendors": "所有厂商",
-      "all": "全部",
+      "all": "已纳管和未纳管",
       "managed": "已纳管",
       "unmanaged": "未纳管",
       "clear": "清除",
@@ -145,7 +147,7 @@
     "toasts": {
       "noRebootEligible": {
         "title": "没有可重启的设备",
-        "description": "重启仅适用于在线或降级的设备。"
+        "description": "重启仅适用于控制器上在线或降级的设备。"
       },
       "rebootInitiated": {
         "title": "已发起重启",
@@ -163,10 +165,12 @@
     "bulkActions": {
       "reboot": "重启",
       "export": "导出",
-      "delete": "删除"
+      "delete": "删除",
+      "notAll": "您的权限未涵盖所有选中的设备。"
     },
     "bulkReboot": {
-      "confirm": "要重启 {{n}} 台设备吗？每台设备在恢复之前都会断开其客户端和链路。"
+      "confirm": "要重启 {{n}} 台设备吗？每台设备在恢复之前都会断开其客户端和链路。",
+      "leftOut": "已跳过 {{count}} 台所选设备：只能重启控制器上在线或降级的设备。"
     },
     "bulkDelete": {
       "confirmTitle": "要移除 {{n}} 台设备吗？",
@@ -284,7 +288,7 @@
       },
       "agentDiscovery": {
         "title": "通过代理发现进行跟踪",
-        "description": "没有控制器管理此设备，其在线状态由站点代理在网络中重新观察来驱动。如果代理 30 分钟未再发现它，将显示为离线。分配凭据可启用适配器级管理（配置备份、重启等）。"
+        "description": "没有控制器管理此设备，因此其状态由站点代理的扫描决定。连续两次计划扫描都未找到它时，状态变为“离线”；24 小时内（扫描间隔更长时为两个扫描周期内）没有任何扫描发现它时，状态变为“未知”。分配凭据后，FreeSDN 可以直接管理该设备（配置备份、重启等）。"
       }
     },
     "stats": {

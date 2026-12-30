@@ -117,3 +117,9 @@ it('shows the new average once a review was sent', async () => {
   await userEvent.setup().click(screen.getByRole('button', { name: 'Submit review' }));
   expect(await screen.findByText(/4\.5 \(2 reviews\)/)).toBeInTheDocument();
 });
+
+it('a plugin that is not there leaves a way back to the marketplace', async () => {
+  vi.mocked(api.get).mockRejectedValue(Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { detail: 'Not found' } } }));
+  renderWithProviders(<PluginDetailPage />, { initialPath: '/marketplace/gone', routePath: '/marketplace/:slug' });
+  expect(await screen.findByRole('link', { name: 'Back to marketplace' })).toHaveAttribute('href', '/marketplace');
+});

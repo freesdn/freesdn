@@ -261,11 +261,17 @@ async def test_a_record_of_an_agent_belongs_to_a_device_of_its_site(lab: _Lab) -
     assert await resolve(ADDRESS, org.id, empty.id) is None
     assert await resolve(ADDRESS, stranger.id, of_the_stranger.id) is None
 
-    # An agent that takes in the lines of another site, as one log server for all does.
+    # E1576: with one device left that has the address, it stays the device of its own
+    # site. An agent of another site put its line on it, whose site may use the same
+    # addresses for something else.
     second.deleted_at = datetime.now(UTC)
     await lab.session.flush()
     lab.resolver._cache.clear()
-    assert await resolve(ADDRESS, org.id, empty.id) == (org.id, first.id)
+    assert await resolve(ADDRESS, org.id, empty.id) is None
+    assert await resolve(ADDRESS, org.id, two.id) is None
+    assert await resolve(ADDRESS, org.id, one.id) == (org.id, first.id)
+    # This server's own receiver knows no site: the one device that has it is the sender.
+    assert await resolve(ADDRESS) == (org.id, first.id)
 
 
 async def test_the_lines_and_traps_of_two_agents_are_kept_apart(

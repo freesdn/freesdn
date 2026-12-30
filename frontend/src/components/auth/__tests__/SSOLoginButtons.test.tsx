@@ -49,6 +49,18 @@ describe('SSOLoginButtons', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('signs in with the Enter key', async () => {
+    providers.mockResolvedValue({ data: [provider('ldap')] } as never);
+    authenticate.mockClear();
+    authenticate.mockResolvedValue({ data: { authenticated: true } } as never);
+    const user = userEvent.setup();
+    renderWithProviders(<SSOLoginButtons onError={onError} />, { initialPath: '/login' });
+    await user.click(await screen.findByRole('button', { name: /sign in with test ldap/i }));
+    await user.type(screen.getByLabelText(/username/i), 'reader');
+    await user.type(screen.getByLabelText(/password/i), 'made-up{Enter}');
+    await waitFor(() => expect(authenticate).toHaveBeenCalledWith('ldap', 'reader', 'made-up'));
+  });
+
   it('signs in without MFA', async () => {
     providers.mockResolvedValue({ data: [provider('ldap')] } as never);
     authenticate.mockResolvedValue({ data: { authenticated: true } } as never);

@@ -20,6 +20,7 @@ import { DisabledReason } from '@/components/ui/disabled-reason';
 import { camerasApi } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { isNotSupportedError, liveReadQueryOptions } from '@/lib/api/liveRead';
+import { ownClock } from '@/lib/zonedTime';
 import { useAuthStore } from '@/stores/authStore';
 
 /** An IP address or host name, as far as the browser can tell: no spaces, only the characters either may hold. */
@@ -88,7 +89,7 @@ export function CameraClockCard({ cameraId }: { cameraId: string }) {
   const row = (label: string, value: string) => (
     <div className="flex justify-between gap-4 text-sm">
       <span className="text-muted-foreground">{label}</span>
-      <span className="font-mono text-right break-all">{value || '-'}</span>
+      <span className="font-mono text-right wrap-anywhere">{value || '-'}</span>
     </div>
   );
 
@@ -111,7 +112,7 @@ export function CameraClockCard({ cameraId }: { cameraId: string }) {
           <div className="space-y-1.5">
             {row(t('CameraClockCard.mode'), clock.data?.time_mode ?? '')}
             {row(t('CameraClockCard.timeZone'), clock.data?.time_zone ?? '')}
-            {row(t('CameraClockCard.deviceTime'), clock.data?.device_time ?? '')}
+            {row(t('CameraClockCard.deviceTime'), ownClock(clock.data?.device_time))}
           </div>
         )}
 

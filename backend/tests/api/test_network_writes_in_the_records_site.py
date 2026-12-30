@@ -199,6 +199,109 @@ async def test_a_record_is_changed_in_the_site_it_was_read_from(w: Any) -> None:
     assert (out["success"], out["controller_warning"]) == (True, None)
 
 
+async def _mapped_anew(w: Any) -> None:
+    """The VLAN and the access point of site B were read in o2, which is a third site's
+    since; o1 is B's now. No sync ran yet."""
+    w.vlan.network_metadata = {"_omada_site_id": "o2"}
+    a = await w.db.get(Site, w.ctrl.site_id)
+    third = Site(name="C", slug=uuid4().hex, organization_id=a.organization_id)
+    w.db.add(third)
+    await w.db.flush()
+    w.ctrl.site_mappings = {"o1": str(w.vlan.site_id), "o2": str(third.id)}
+    await w.db.commit()
+
+
+async def test_a_record_of_a_site_that_is_mapped_elsewhere_now_is_not_sent(w: Any) -> None:
+    """E1572: whoever may change site B deleted the VLAN of a site that is C's now."""
+    await _mapped_anew(w)
+
+    out = await _delete(w, "vlan")
+
+    assert w.omada.changed == []
+    assert (out["success"], out["record_kept"]) == (False, True)
+    assert "mapped to another site" in out["reason"] and "Run a sync" in out["reason"]
+    assert w.vlan.deleted_at is None
+
+
+@pytest.mark.parametrize("action", ["block", "unblock"])
+async def test_a_client_of_a_site_that_is_mapped_elsewhere_now_is_left(w: Any, action: str) -> None:
+    """E1572: the same for a client, which goes by the site of its device."""
+    await _mapped_anew(w)
+
+    with pytest.raises(HTTPException) as refused:
+        await getattr(network, f"{action}_client")(str(w.client.id), session=w.db, _user=w.user)
+
+    assert refused.value.status_code == 409
+    assert "mapped to another site" in refused.value.detail
+    assert w.omada.changed == []
+
+
+@pytest.mark.parametrize("mapped", ["not", "to the controller's site"])
+@pytest.mark.parametrize("action", ["block", "unblock"])
+async def test_a_client_of_a_device_that_a_rule_put_into_its_site_is_reached(
+    w: Any, action: str, mapped: str
+) -> None:
+    """Review of 12-29: a zero-touch rule keeps the access point in site B, and no sync moves
+    it, so "run a sync" and "map the site" were no way out for its clients."""
+    w.ctrl.site_mappings = {} if mapped == "not" else {"o2": str(w.ctrl.site_id)}
+    device = await w.db.get(Device, w.client.device_id)
+    device.discovery_data = {**(device.discovery_data or {}), "site_assigned": True}
+    await w.db.commit()
+
+    out = await getattr(network, f"{action}_client")(str(w.client.id), session=w.db, _user=w.user)
+
+    assert out["success"] is True
+    assert w.omada.changed == [(f"{action}_client", "o2", w.client.mac_address)]
+
+
+@pytest.mark.parametrize("stored", ["taken away", "names no site"])
+@pytest.mark.parametrize("own_sites", [1, 2])
+@pytest.mark.parametrize("kind", ["vlan", "wifi"])
+async def test_a_record_of_a_site_whose_mapping_was_taken_away_is_not_sent(
+    w: Any, kind: str, own_sites: int, stored: str
+) -> None:
+    """Review of 2026-12-29: o2 is the controller's own site's then, which is A here, as the
+    discovery has it. Whoever may change B still changed it."""
+    w.vlan.network_metadata = {"_omada_site_id": "o2"}
+    w.ctrl.site_mappings = {} if stored == "taken away" else {"o2": "branch"}
+    await w.db.commit()
+    if own_sites == 1:
+        del w.omada.sites["o1"]
+
+    out = await _delete(w, kind)
+
+    assert w.omada.changed == []
+    assert (out["success"], out["record_kept"]) == (False, True)
+    assert "Add it to the controller's site mapping" in out["reason"]
+
+
+@pytest.mark.parametrize("stored", ["as it is", "in capitals", "no site's", "not mapped"])
+async def test_the_site_a_record_was_read_from_is_told_without_asking(
+    w: Any, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """E1572: the mapping is FreeSDN's own; the controller is not asked for its sites. One
+    that names no other site changes nothing."""
+    w.vlan.network_metadata = {"_omada_site_id": "o2"}
+    here = str(w.vlan.site_id)
+    to = {"as it is": here, "in capitals": here.upper(), "no site's": "branch"}
+    w.ctrl.site_mappings = {"o2": to[stored]} if stored in to else {}
+    if stored in ("no site's", "not mapped"):  # then it is the controller's own site's
+        w.ctrl.site_id = w.vlan.site_id
+    await w.db.commit()
+    listed: list[str] = []
+
+    async def _sites() -> list[dict[str, Any]]:
+        listed.append("asked")
+        return []
+
+    monkeypatch.setattr(w.omada, "get_sites", _sites)
+
+    out = await _delete(w, "vlan")
+
+    assert out["success"] is True and listed == []
+    assert w.omada.changed == [("delete_vlan", "o2", "net-30")]
+
+
 async def test_a_new_vlan_goes_where_the_controllers_records_come_from(w: Any) -> None:
     """Review point 9: it was made in the first site the controller lists."""
     row = await _at_home(w, ["o2", "o2"], vlan_id=40)

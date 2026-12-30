@@ -30,7 +30,7 @@ import posixpath
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from functools import partial
@@ -2682,6 +2682,7 @@ class BackupService:
         # The expired backups that the running cleanup may delete, and what it found out
         # about the S3 keys, by storage location (``_key_reads``).
         self._expired: set[UUID] = set()
+        self._read_until = 0.0
         self._reading_keys: dict[UUID | None, bool | None] = {}
         from app.services.backup_contributors.vault_settings import VaultSecrets
 
@@ -3295,7 +3296,10 @@ class BackupService:
             if not loc or (self.org_id is not None and loc.organization_id != self.org_id):
                 raise ValueError(f"Storage location {storage_location_id} not found")
             if loc.is_active is False:
-                raise StorageConfigurationError("Storage location is disabled.")
+                raise BackupInputError(
+                    f"The storage location {loc.name} is switched off. Switch it on, or choose "
+                    "another one."
+                )
             return loc.storage_type, self._storage_config(loc), loc.id
 
         # Default local
@@ -3537,6 +3541,13 @@ class BackupService:
             result = await self.db.execute(query)
             devices = result.scalars().all()
             data["devices"] = [_export_columns(d, include_secrets=include_secrets) for d in devices]
+            chosen = len({str(v) for v in device_ids or []})
+            if len(devices) < chosen:
+                # A device of a schedule can be deleted later: the backup says it is not in it.
+                self.collect_warnings.append(
+                    f"{chosen - len(devices)} of the {chosen} chosen devices were not found and "
+                    "are not in this backup."
+                )
 
         # --- Configuration-only user profiles ---
         if include_users and not include_secrets:
@@ -3811,6 +3822,11 @@ class BackupService:
                     _settings.ENVIRONMENT,
                 )
                 is_encrypted = True
+
+        if storage_location_id is not None:
+            # Where the archive goes, also for a schedule that was saved with another type.
+            location = await self.db.get(StorageLocation, storage_location_id)
+            storage_type = storage_type if location is None else location.storage_type
 
         backup = Backup(
             **({"id": backup_id} if backup_id is not None else {}),
@@ -4717,6 +4733,19 @@ class BackupService:
                 )
             else:
                 archive = BackupArchive.model_validate(config)
+
+            held = [entry.id for entry in archive.manifest.contributors]
+            left_out = {
+                *(archive.manifest.omitted_contributors or []),
+                *(backup.omitted_contributors or []),
+            }
+            unknown = [cid for cid in contributors or [] if cid not in {*held, *left_out}]
+            if unknown:
+                # Nothing was restored for it, and the job ended as completed (E1678).
+                raise BackupInputError(
+                    f"This backup has no part named {', '.join(cid[:40] for cid in unknown[:5])}. "
+                    f"It has: {', '.join(held) or 'none'}."
+                )
 
             # Capture the pre-restore rollback slot (Cisco-DNA-style undo)
             # BEFORE applying any writes. Operators can later restore the
@@ -6436,6 +6465,9 @@ class BackupService:
 
     async def create_schedule(self, **kwargs: Any) -> BackupSchedule:
         require_storage_location(kwargs.get("storage_type"), kwargs.get("storage_location_id"))
+        if kwargs.get("device_ids") is not None:
+            # A JSON column, which takes no UUID (E1675).
+            kwargs["device_ids"] = [str(v) for v in kwargs["device_ids"]]
         # Calculate next_run_at from cron expression
         next_run = self._calculate_next_run(
             kwargs.get("cron_expression", "0 2 * * *"),
@@ -6497,6 +6529,8 @@ class BackupService:
                 "0 2 * * *" if cron is None else cron,
                 "UTC" if tz is None else tz,
             )
+        if kwargs.get("device_ids") is not None:
+            kwargs["device_ids"] = [str(v) for v in kwargs["device_ids"]]
         for k, v in kwargs.items():
             if (v is not None or k in _NULLABLE) and k in _ALLOWED and hasattr(schedule, k):
                 setattr(schedule, k, v)
@@ -7158,12 +7192,14 @@ class BackupService:
         )
         # Last those that an earlier run did not find on their storage: they are asked for on
         # every run, and may not take its time from the others.
-        query = query.order_by(Backup.metadata_json.has_key(DELETE_UNANSWERED))
-        result = await self.db.execute(query)
-        expired = result.scalars().all()
+        unanswered = Backup.metadata_json.has_key(DELETE_UNANSWERED)
+        rows = (await self.db.execute(query.add_columns(func.coalesce(unanswered, False)))).all()
         vaults = set((await self.db.scalars(whole_vaults())).all())
+        # Nor may the full backups, whose newer ones have to be read first.
+        expired = [i for i, _late in sorted(rows, key=lambda row: (row[1], row[0] in vaults))]
+        self._read_until = time.monotonic() + _FILES_READ_SECONDS
         silent: set[UUID | None] = set()
-        stored: dict[UUID, bool] = {}
+        stored: dict[UUID, bool | None] = {}
         self._expired = set(expired)
         self._reading_keys.clear()
 
@@ -7189,19 +7225,23 @@ class BackupService:
         return deleted
 
     async def _has_a_newer_vault(
-        self, backup_id: UUID, stored: dict[UUID, bool], silent: set[UUID | None]
+        self, backup_id: UUID, stored: dict[UUID, bool | None], silent: set[UUID | None]
     ) -> bool:
         """Whether a newer whole full backup is there to restore, so that this one can go.
 
         Its storage has to open the way a restore opens it, and has to say that the file is
-        there, whole. What cannot be told counts as no. A cleanup asks once: ``stored`` has
+        there, whole. What cannot be told counts as no, also of files that have the right size
+        and could not be read in time: each of them may be damaged, and this one the last that
+        is good (E1581, review of 2026-12-29). A cleanup asks once: ``stored`` has
         the answers, ``silent`` the storage locations that gave none. A backup that is kept
-        because the file of a newer one was not found says so in its ``error_message``.
+        because the file of a newer one was not found, or not read, says so in its
+        ``error_message``.
         """
         backup = await self.db.get(Backup, backup_id)
         if backup is None:
             return False
         lost: Backup | None = None
+        unread: Backup | None = None
         newer_ones = (await self.db.scalars(newer_whole_vaults(backup))).all()
         for newer in newer_ones:
             if newer.storage_location_id in silent:
@@ -7211,7 +7251,10 @@ class BackupService:
                     stored[newer.id] = await self._is_stored(newer)
                 if stored[newer.id]:
                     return True
-                lost = lost or newer
+                if stored[newer.id] is False:
+                    lost = lost or newer
+                else:
+                    unread = unread or newer
             except Exception as exc:
                 silent.add(newer.storage_location_id)
                 logger.warning(
@@ -7221,11 +7264,16 @@ class BackupService:
                 )
         # Its other notes stay. The one of an earlier cleanup goes, unless none of the newer ones
         # gave an answer this time and the one that it names is still among them.
-        known = [_kept_because_of(newer) for newer in newer_ones] if lost is None else []
+        because = _kept_because_of(lost or unread, found=lost is None) if lost or unread else None
+        known = [
+            _kept_because_of(newer, found=found)
+            for newer in ([] if because else newer_ones)
+            for found in (False, True)
+        ]
         notes = (backup.error_message or "").split("\n")
         notes = [n for n in notes if n and (n in known or not n.startswith(_KEPT))]
-        if lost is not None:
-            notes.append(_kept_because_of(lost))
+        if because is not None:
+            notes.append(because)
         backup.error_message = "\n".join(notes)[:_MAX_NOTES] or None
         await self.db.commit()
         return False
@@ -7287,26 +7335,53 @@ class BackupService:
             )
             await self.db.commit()
 
-    async def _is_stored(self, backup: Backup) -> bool:
-        """Whether the storage of this backup has its file, with the size that was recorded."""
+    async def _is_stored(self, backup: Backup) -> bool | None:
+        """Whether the storage of this backup has its file, as it was recorded: of that size
+        and, where a sum was recorded, with it. A damaged file of the right size stood in for
+        the last good one (E1560). None: its size is right, and it was not read in time."""
         kind, config, _ = await self._storage_settings(
             str(backup.storage_type), backup.storage_location_id
         )
         path = str(backup.storage_path)
-        size = (recorded_identity(backup.metadata_json) or {}).get("bytes") or backup.file_size
+        identity = recorded_identity(backup.metadata_json)
+        size = (identity or {}).get("bytes") or backup.file_size
 
         async def ask() -> bool:
             backend = get_storage_backend(kind, config)
             return await backend.exists(path) and size in (None, await backend.get_size(path))
 
-        if kind == "truenas":  # reads its controller with a database session of this event loop
-            return await asyncio.wait_for(ask(), _STORAGE_ANSWER_SECONDS)
+        async def read() -> bool:
+            data = await get_storage_backend(kind, config).load(path)
+            try:
+                verify_identity(data, identity)
+            except BackupArtifactError:
+                return False
+            return True
+
+        await self.db.commit()  # no transaction stays open while the file is read
+
+        # TrueNAS reads its controller with a database session of this event loop.
+        async def answer(seconds: float, question: Callable[[], Coroutine[Any, Any, bool]]) -> bool:
+            if kind == "truenas":
+                return await asyncio.wait_for(question(), seconds)
+            return await answer_within(seconds, question)
+
         try:
-            return await answer_within(_STORAGE_ANSWER_SECONDS, ask)
+            there = await answer(_STORAGE_ANSWER_SECONDS, ask)
         except StoredFileUnseenError:
             if await self._key_reads(backup):
                 return False
             raise
+        if not there or identity is None:
+            return there
+        left = min(_FILE_ANSWER_SECONDS, self._read_until - time.monotonic())
+        try:
+            if left <= 0:  # started all the same, it would load the file with nobody waiting
+                raise TimeoutError
+            return await answer(left, read)
+        except TimeoutError:
+            logger.info("Full backup %s was not read in time; its size is right", backup.id)
+            return None
 
 
 #: The field with the folder of a remote storage, where "/" is its top one.
@@ -7341,9 +7416,13 @@ _KEY_ONLY_WRITES = (
 )
 #: How the note begins that tells why an expired full backup is still there.
 _KEPT = "Kept although it has expired"
-#: How long the cleanup waits for a storage to say that a backup is there. Its task has 120
-#: seconds for all of them.
+#: How long the cleanup waits for a storage to say that a backup is there.
 _STORAGE_ANSWER_SECONDS = 10.0
+#: How long it reads the file of a newer full backup before the older one goes. It was written
+#: and read back in the 600 seconds that a backup may take (tasks/backup.py).
+_FILE_ANSWER_SECONDS = 600.0
+#: How long it reads such files in all. Its task has 1800 seconds.
+_FILES_READ_SECONDS = 1200.0
 #: How long a delete waits for its folder.
 _FOLDER_ANSWER_SECONDS = 20.0
 #: How long it waits before that for its turn. Longer than one delete can take, so that all of
@@ -7356,9 +7435,15 @@ _folder_turns: dict[str, asyncio.Lock] = {}
 _folders_silent: dict[str, threading.Event] = {}
 
 
-def _kept_because_of(newer: Backup) -> str:
-    """The note of an expired full backup that stays because this newer one is missing."""
+def _kept_because_of(newer: Backup, *, found: bool) -> str:
+    """The note of an expired full backup that stays because this newer one is missing, or,
+    with ``found``, because it was not read in time."""
     made = newer.created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    if found:
+        return (
+            f"{_KEPT}: the newer full backup from {made} could not be read from its storage in "
+            "time, so it is not known whether it is whole. This one goes once it was read."
+        )
     return (
         f"{_KEPT}: the file of the newer full backup from {made} was not found whole "
         "on its storage. Make a new full backup; this one goes once that can be read."

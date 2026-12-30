@@ -101,7 +101,14 @@ async def test_a_write_that_failed_names_the_certificate(monkeypatch: pytest.Mon
 async def test_a_scopes_failed_row_names_the_certificate() -> None:
     adapter, api = _make_adapter_with_mock_api()
     api.get_dhcp_servers = AsyncMock(
-        return_value=[{".id": "*S1", "interface": "ether1", "address-pool": "p1"}]
+        return_value=[
+            {
+                ".id": "*S1",
+                "name": "FreeSdn_ether1",
+                "interface": "ether1",
+                "address-pool": "FreeSdn_ether1_pool",
+            }
+        ]
     )
     api.delete_dhcp_server = _not_accepted
     api.get_ip_pools = AsyncMock(return_value=[])
@@ -120,7 +127,7 @@ async def test_the_ownership_check_names_the_certificate() -> None:
         await _verify_target_owned(api, FILTER_RULE, "*1")
     assert refused.value.status_code == 502
     assert refused.value.detail == (
-        f"could not fetch live {FILTER_RULE} list to verify target_id='*1': {SENTENCE}"
+        f"The router's list of firewall rules could not be read, so nothing was changed: {SENTENCE}"
     )
 
 

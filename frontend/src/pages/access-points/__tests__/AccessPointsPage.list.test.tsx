@@ -7,11 +7,13 @@
  * and the row opens the access point.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 import AccessPointsPage from '../AccessPointsPage';
+import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
 
 const api = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn() }));
 
@@ -118,4 +120,30 @@ describe('AccessPointsPage list', () => {
     await userEvent.setup().click(within(table).getByText('Lobby'));
     expect(await screen.findByRole('button', { name: /Back/i })).toBeInTheDocument();
   });
+});
+
+// The server asks for the site of the access point (`_get_ap`), for its firmware too. "Upgrade" went by any site.
+it('offers a row only what the account may do at its site, and says why the rest is off', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  useAuthStore.setState({
+    user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['network:*', 'firmware:upgrade'], site_access: { s1: 'admin', s2: 'read' } }),
+  });
+  try {
+    api.list.mockResolvedValue({ data: { items: [ap('1', 'Lobby', 12), ap('2', 'Warehouse', 3, { site_id: 's2' })] } });
+    render();
+    const menuOf = async (name: string) => {
+      await user.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole('menu');
+      const usable = within(menu).getAllByRole('menuitem').map((i) => !i.hasAttribute('data-disabled'));
+      const said = within(menu).queryByText('Your access does not include the actions that are off.') !== null;
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      return { usable, said };
+    };
+    expect(await menuOf('Lobby')).toEqual({ usable: [true, true, true, true, true], said: false });
+    expect(await menuOf('Warehouse')).toEqual({ usable: [true, false, false, false, false], said: true });
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
 });

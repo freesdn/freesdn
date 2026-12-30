@@ -71,7 +71,7 @@ export function CreateGuestDialog({ controllerId, kind, nodes, onClose }: {
         {target.kind === 'ct' && <div className="col-span-2"><Label htmlFor="create-password">{t('CreateGuestDialog.password')}</Label><Input id="create-password" type="password" autoComplete="new-password" value={draft.password} onChange={(e) => setDraft((d) => ({ ...d, password: e.target.value }))} /><p className="text-xs">{t('CreateGuestDialog.passwordHint')}</p></div>}
         <Label className="col-span-2 flex items-center gap-2"><Checkbox checked={draft.start} onCheckedChange={(v) => setDraft((d) => ({ ...d, start: v === true }))} />{t('HypervisorPage.createDialog.startAfterCreation')}</Label>
       </fieldset>
-      {review && <div className="rounded border p-3 text-sm"><p>{t('CreateGuestDialog.frozen')}</p><p>{target.kind.toUpperCase()} {review.body.vmid} · {review.body.node}</p><p className="font-mono break-all">{review.body.request_id}</p></div>}
+      {review && <div className="rounded border p-3 text-sm"><p>{t('CreateGuestDialog.frozen')}</p><p>{target.kind.toUpperCase()} {review.body.vmid} · {review.body.node}</p><p className="font-mono wrap-anywhere">{review.body.request_id}</p></div>}
       {invalid && <p role="alert">{t('CreateGuestDialog.invalid')}</p>}
       {changed && <p role="alert">{t('CreateGuestDialog.changed')}</p>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}

@@ -10,13 +10,15 @@ rule past 2,147,483,647 packets kept every rule of the gateway from being stored
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from app.modules.firewall.gateway_service import GatewayService
 from app.modules.firewall.models import GatewaySyncLog
 from app.modules.gateway.api import dashboard_api
 from app.modules.gateway.models import (
@@ -28,6 +30,7 @@ from app.modules.gateway.models import (
 )
 from app.modules.gateway.services import sync_service
 from app.modules.gateway.services.sync_service import SyncService
+from app.modules.gateway.tasks import sync_tasks
 from tests.modules.test_gateway_sync_vendor_values import _Adapter, _gateway, _ok, _rows
 
 LISTS = {
@@ -58,6 +61,31 @@ async def _synced(db: Any, gw: Any, box: Any, monkeypatch: pytest.MonkeyPatch) -
     await db.refresh(gw)
     logs = select(GatewaySyncLog).where(GatewaySyncLog.gateway_id == gw.id)
     return (await db.scalars(logs.order_by(GatewaySyncLog.started_at.desc()))).first()
+
+
+async def _by_hand(
+    db: Any, gw: Any, monkeypatch: pytest.MonkeyPatch, *, reachable: bool
+) -> dict[str, Any]:
+    from app.core.device_slot import device_slots
+
+    class Box:
+        async def connect(self) -> None:
+            if not reachable:
+                raise ConnectionError("synthetic")
+
+        async def disconnect(self) -> None: ...
+
+        async def discover_devices(self) -> list[Any]:
+            return [SimpleNamespace(name="fw-1", model="CHR", firmware_version="7.20")]
+
+    async def free(*_a: Any, **_k: Any) -> Any:
+        return object()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(device_slots, "acquire", free)
+        patch.setattr(device_slots, "arelease", free)
+        patch.setattr(GatewayService, "_build_adapter", lambda _self, _gw: Box())
+        return await GatewayService(db).trigger_sync(gw.id, gw.org_id)
 
 
 async def test_a_gateway_without_a_site_gets_its_rows(
@@ -126,6 +154,7 @@ async def test_a_section_that_is_not_stored_is_no_good_sync(
 
     assert log.status == "partial"
     assert set(log.details["errors"]) == {"dhcp_leases", "vpn_tunnels"}
+    assert log.details["not_stored"] == ["dhcp_leases", "vpn_tunnels"]
     assert gw.sync_status == "failed"
     assert gw.last_sync_error.startswith("read, but not stored: dhcp_leases (")
     assert "vpn_tunnels" in gw.last_sync_error
@@ -150,3 +179,133 @@ async def test_a_section_the_gateway_refused_is_named_and_the_log_is_partial(
 
     assert (log.status, gw.sync_status, gw.last_sync_error) == ("partial", "success", None)
     assert log.details["errors"] == {"dhcp_leases": "no such command"}
+    assert "not_stored" not in log.details  # not read is another matter (E1626)
+
+
+@pytest.mark.parametrize("between", ["no connection", "refused", "skipped"])
+async def test_rows_that_are_not_stored_stay_named_until_they_are(
+    db_session: Any, monkeypatch: pytest.MonkeyPatch, between: str
+) -> None:
+    """E1584: a sync that did not get to them put its own reason, or none, in the place of the
+    note, and with the next good connection the gateway read as synced."""
+    note = "read, but not stored: dhcp_leases (DataError), nat_rules (DataError)"
+    gw = await _gateway(db_session, "mikrotik")
+    gw.last_sync_error, gw.sync_status = note, "failed"
+    await db_session.commit()
+    box = _Box()
+
+    class Gone(_Box):
+        async def __aenter__(self) -> Any:
+            raise ConnectionError("synthetic")
+
+    async def refused() -> Any:
+        return SimpleNamespace(success=False, data=None, error="no such command")
+
+    if between == "no connection":
+        log = await _synced(db_session, gw, Gone(), monkeypatch)
+        assert (log.status, log.error) == ("failed", "connect: ConnectionError")
+        assert (gw.is_online, gw.last_sync_error) == (False, note)
+    elif between == "refused":
+        box.get_dhcp_leases = refused  # type: ignore[method-assign]
+        await _synced(db_session, gw, box, monkeypatch)
+        # The NAT rules are stored by now.
+        assert gw.last_sync_error == "read, but not stored: dhcp_leases (DataError)"
+    else:
+        await sync_tasks._record_skip(db_session, gw.id, "Device busy: a poll")
+        await db_session.refresh(gw)
+        assert gw.last_sync_error == note
+    assert gw.sync_status == "failed"
+
+    await _synced(db_session, gw, _Box(), monkeypatch)
+    assert (gw.sync_status, gw.last_sync_error, gw.is_online) == ("success", None, True)
+    await sync_tasks._record_skip(db_session, gw.id, "Device busy: a poll")
+    await db_session.refresh(gw)
+    assert gw.last_sync_error == "Device busy: a poll"
+
+
+@pytest.mark.parametrize(
+    ("note", "status", "after"),
+    [
+        ("read, but not stored: nat_rules (DataError)", "failed", "failed"),
+        ("connect: timed out", "failed", "success"),
+        (None, "success", "success"),
+    ],
+)
+async def test_a_manual_sync_keeps_the_note_that_a_section_was_not_stored(
+    db_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    note: str | None,
+    status: str,
+    after: str,
+) -> None:
+    """E1542: it reads no section, and made a gateway good whose rows were still old."""
+    gw = await _gateway(db_session, "mikrotik")
+    gw.last_sync_error, gw.sync_status = note, status
+    await db_session.flush()
+
+    # A test without a connection first: it hid the note from the one after it (E1584).
+    result = await _by_hand(db_session, gw, monkeypatch, reachable=False)
+    assert result["status"] == "failed" and result["error"]
+    assert (gw.is_online, gw.sync_status) == (False, "failed")
+    assert (gw.last_sync_error == note) == (after == "failed")
+
+    result = await _by_hand(db_session, gw, monkeypatch, reachable=True)
+
+    assert result["status"] == "success"
+    assert gw.detected_hostname == "fw-1" and gw.last_sync_at is not None
+    assert gw.sync_status == after
+    assert gw.last_sync_error == (note if after == "failed" else None)
+
+
+@pytest.mark.parametrize("reachable", [True, False], ids=["answers", "does not answer"])
+async def test_a_sync_by_hand_does_not_put_the_full_one_off(
+    db_session: Any, monkeypatch: pytest.MonkeyPatch, reachable: bool
+) -> None:
+    """E1594: it reads the name, the model and the version, and its time counted as that of a
+    full sync: whoever pressed Sync got the rules, tunnels and leases later."""
+    gw = await _gateway(db_session, "mikrotik")
+    gw_id = gw.id
+
+    class Session:
+        async def __aenter__(self) -> Any:
+            return db_session
+
+        async def __aexit__(self, *_exc: Any) -> bool:
+            return False
+
+    async def is_due() -> bool:
+        asked: list[Any] = []
+
+        async def ask(_self: Any, gateway_id: Any) -> dict[str, Any]:
+            asked.append(gateway_id)
+            return {"status": "success", "synced": {}}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sync_tasks, "AsyncSessionLocal", Session)
+            patch.setattr(sync_tasks, "_breaker_gate", lambda _id: (None, []))
+            patch.setattr(sync_tasks, "_breaker_record", lambda _id, _result: None)
+            patch.setattr(SyncService, "sync_gateway", ask)
+            await sync_tasks._sync_all_brain_gateways()
+        await db_session.refresh(gw)
+        return gw_id in asked
+
+    assert await is_due()  # a new one
+    await _by_hand(db_session, gw, monkeypatch, reachable=reachable)
+    assert await is_due()
+
+    await _synced(db_session, gw, _Box(), monkeypatch)
+    assert not await is_due()
+    hour = timedelta(hours=1)
+    await db_session.execute(
+        update(GatewaySyncLog)
+        .where(GatewaySyncLog.gateway_id == gw_id)
+        .values(
+            started_at=GatewaySyncLog.started_at - hour,
+            finished_at=GatewaySyncLog.finished_at - hour,
+        )
+    )
+    gw.last_sync_at = full = gw.last_sync_at - hour
+    await db_session.flush()
+    await _by_hand(db_session, gw, monkeypatch, reachable=reachable)
+    assert gw.last_sync_at > full  # the page shows it as the last one, with how it ended
+    assert await is_due()

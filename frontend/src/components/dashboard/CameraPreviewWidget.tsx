@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { statusText } from '@/lib/statusText';
 import { cn } from '@/lib/utils';
 import { camerasApi } from '@/lib/api/cameras';
+import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { Skeleton } from '@/components/ui/skeleton';
 
@@ -27,6 +28,7 @@ interface CameraPreview {
   name: string;
   location?: string;
   status: 'online' | 'offline' | 'recording' | 'error' | 'unknown';
+  nvr?: { reports_camera_status?: boolean | null } | null;
   thumbnail?: string;
   isRecording?: boolean;
 }
@@ -136,6 +138,8 @@ function CameraThumb({
   const { t } = useTranslation('common');
   const [imageError, setImageError] = useState(false);
   const isOnline = camera.status === 'online' || camera.status === 'recording';
+  const notReported = shownCameraStatus(camera) === NOT_REPORTED;
+  const state = notReported ? t('common:NotReportedBadge.why') : statusText(t, camera.status);
   // No thumbnail given: fetch one snapshot through the short-lived stream
   // token, as the Cameras page does. Offline cameras keep the placeholder.
   const [snapshot, setSnapshot] = useState<string | undefined>();
@@ -181,10 +185,10 @@ function CameraThumb({
       <div className="absolute top-2 left-2 flex items-center gap-1.5">
         {/* The dot's colour is the camera's state; say it for screen readers and on hover. */}
         <span
-          className={cn('h-2 w-2 rounded-full', statusColors[camera.status])}
-          title={statusText(t, camera.status)}
+          className={cn('h-2 w-2 rounded-full', notReported ? 'bg-card border border-muted-foreground' : statusColors[camera.status])}
+          title={state}
         />
-        <span className="sr-only">{statusText(t, camera.status)}</span>
+        <span className="sr-only">{state}</span>
         {camera.isRecording && (
           <span className="text-[10px] font-medium text-destructive-foreground bg-destructive px-1 rounded">
             {t('CameraPreviewWidget.recording')}

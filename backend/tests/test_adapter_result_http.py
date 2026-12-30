@@ -102,6 +102,15 @@ def test_gateway_write_result_chokepoint() -> None:
     ok = GatewayService._write_result(AdapterResult.ok(data={"id": "abc"}))
     assert ok["success"] is True and ok["vendor_id"] == "abc"
 
+    # pfSense answers with the row's number. The delete was made, and the answer to it was a
+    # server error, as a number is no text for the reply (E1580).
+    from app.modules.firewall.schemas import GatewayWriteResponse
+
+    for number in (0, 7):
+        made = GatewayService._write_result(AdapterResult.ok(data={"id": number}))
+        assert GatewayWriteResponse(**made).vendor_id == str(number)
+    assert GatewayService._write_result(AdapterResult.ok())["vendor_id"] is None
+
     with pytest.raises((HTTPException, exc.AdapterError)):
         GatewayService._write_result(
             AdapterResult.fail("device unreachable", error_code="CONNECTION_FAILED")

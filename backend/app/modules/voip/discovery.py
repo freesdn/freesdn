@@ -39,7 +39,7 @@ import aiohttp
 from app.adapters.grandstream.constants import MAX_SIP_ACCOUNT, sip_account_p_values
 from app.core.http_client import build_aiohttp_session, checked_connector
 from app.core.security_utils import is_ssrf_blocked_ip
-from app.core.tls_errors import failure_name
+from app.core.tls_errors import failure_in_words
 from app.core.url_host import url_host
 from app.modules.voip.setting_secrets import CREDENTIAL_PVALUES
 
@@ -1749,7 +1749,7 @@ async def test_phone_connection(
                     break
                 except (TimeoutError, aiohttp.ClientError, OSError) as exc:
                     result["status"] = "unreachable"
-                    result["error"] = f"Connection failed ({failure_name(exc)})"
+                    result["error"] = f"Connection failed ({failure_in_words(exc)})"
             if not base:
                 return result
             result["status"], result["error"] = "unknown", None
@@ -2102,6 +2102,6 @@ async def test_phone_connection(
 
     except Exception as exc:
         result["status"] = "error"
-        result["error"] = f"Connection test error ({failure_name(exc)})"
+        result["error"] = f"Connection test error ({failure_in_words(exc)})"
 
     return result

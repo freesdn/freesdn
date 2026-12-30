@@ -76,6 +76,21 @@
     },
     "config": {
       "empty": "此驱动没有可用的配置架构。"
+    },
+    "descriptions": {
+      "omada_controller": "TP-Link Omada SDN Controller 适配器。发现并管理接入点、交换机和网关。",
+      "hikvision_isapi": "海康威视摄像头和 NVR 适配器，使用 ISAPI 协议。",
+      "opnsense_api": "OPNsense 防火墙适配器，使用 REST API。",
+      "pfsense_api": "pfSense 防火墙适配器，使用 REST API。",
+      "mikrotik_routeros": "MikroTik RouterOS 适配器，使用 REST API。",
+      "unifi_network": "UniFi Network 应用适配器。发现接入点、交换机、网关和客户端。",
+      "openwrt_ubus": "OpenWrt 适配器，使用 rpcd/ubus：接口、防火墙、DHCP、WireGuard。",
+      "freepbx": "FreePBX 适配器：分机、中继和通话。",
+      "grandstream_gxp": "Grandstream IP 电话适配器，使用电话自身的 Web API。",
+      "proxmox_ve": "Proxmox VE 适配器：节点、虚拟机和容器。",
+      "onvif_camera": "通用 ONVIF 适配器，用于没有厂商适配器的摄像头。",
+      "truenas": "TrueNAS 适配器：存储池、数据集、共享和复制。",
+      "generic": "仅在清单中跟踪，不提供管理功能。"
     }
   }
 }

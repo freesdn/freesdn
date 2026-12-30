@@ -93,15 +93,10 @@ async def stage_opnsense_ids_change(
             400,
             detail=("OPNsense IDS endpoint only accepts opnsense.ids.* features"),
         )
-    # Defense-in-depth: update/delete operations target an existing
-    # vendor-issued ID. Validate at stage-time so a malformed value
-    # never reaches the staging row, never reaches the URL on apply.
-    if operation in ("update", "delete"):
-        if not body.target_id:
-            raise HTTPException(
-                400,
-                detail=("OPNsense IDS update/delete requires target_id"),
-            )
+    # Defense-in-depth: a target is a vendor-issued ID. Validate at stage-time so a
+    # malformed value never reaches the staging row, never reaches the URL on apply.
+    # Which change needs one, the service says: the settings are one object (E1727).
+    if body.target_id:
         validate_id(body.target_id, label="target_id")
     svc = GatewayOpnsenseIdsService(session)
     change = await svc.stage_change(

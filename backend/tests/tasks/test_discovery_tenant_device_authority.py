@@ -5,7 +5,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller, Organization, Site
 from app.models.devices import Device
+from app.services.box_row import why_not_the_box
 from app.services.discovery import DiscoveryService
 from app.services.organization import TIER_QUOTAS, OrganizationTier
 from app.tasks import discovery
@@ -444,6 +445,59 @@ async def test_a_controller_that_is_its_own_device_keeps_it_under_a_new_address(
     [row] = await devices_of(f.controller)
     assert row.id == known.id
     assert {field: getattr(row, field) for field in moved} == moved
+
+
+@pytest.mark.parametrize("serial", [None, "S-1578"], ids=["without a serial", "by its serial"])
+async def test_of_two_copies_of_a_box_the_same_one_stands_for_it(inventory, serial):
+    """E1578: copies made while a box without a MAC could not be recognised. A run took one or
+    the other, and a reboot was recorded on the newer one, whether that was kept up to date
+    or not. The one a run took stays the box, for the next run and for a reboot."""
+    f = inventory
+    await _is_a(f, "truenas")
+    now = datetime.now(UTC)
+    copies = {uuid4(): (9, now), uuid4(): (2, now - timedelta(days=1))}
+    by_hand = uuid4()
+    async with CelerySessionLocal() as db:
+        for device, (days, seen) in {**copies, by_hand: (1, now)}.items():
+            db.add(
+                Device(
+                    id=device,
+                    name="old name",
+                    device_type="nas",
+                    site_id=f.site,
+                    controller_id=f.controller,
+                    status="online",
+                    serial_number=None if device == by_hand else serial,
+                    last_seen=seen,
+                    created_at=now - timedelta(days=days),
+                    discovery_data={} if device == by_hand else {"source_name": "old name"},
+                )
+            )
+        await db.commit()
+
+    async def run(name):
+        """The box answers as ``name``; which copies carry that name then."""
+        f.devices[0] = replace(
+            f.devices[0], mac_address="", ip_address=None, name=name, serial_number=serial
+        )
+        result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+        assert (result["devices_updated"], result["devices_created"]) == (1, 0)
+        return [row.id for row in await devices_of(f.controller) if row.name == name]
+
+    [box] = await run("nas")
+    [copy] = set(copies) - {box}
+    async with CelerySessionLocal() as db:
+        # Its status check refreshes every row under the controller.
+        later = datetime.now(UTC) + timedelta(hours=1)
+        await db.execute(update(Device).where(Device.id == copy).values(last_seen=later))
+        await db.commit()
+    assert await run("nas-2") == [box]
+
+    rows = {row.id: row for row in await devices_of(f.controller)}
+    assert [r for r in rows if "unlisted_by" in (rows[r].discovery_data or {})] == [copy]
+    async with CelerySessionLocal() as db:
+        assert await why_not_the_box(db, rows[box], actor_id=None) is None
+        assert "one device only" in await why_not_the_box(db, rows[copy], actor_id=None)
 
 
 @pytest.mark.parametrize("why", ["made by a person", "several devices listed"])

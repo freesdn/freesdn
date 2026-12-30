@@ -38,6 +38,7 @@ import {
 } from '@/lib/api';
 import { changedDescription } from '@/lib/changedDescription';
 import { pausedByItsConditions, pausedReasonText } from './pausedReason';
+import { AlertSubject } from '@/components/alerts/AlertSubject';
 import { StillToSettleNote } from '@/components/alerts/StillToSettleNote';
 import { canResolveAlert, mayResolveAlert, shownAlertStatus } from '@/components/alerts/settling';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
@@ -526,7 +527,7 @@ export default function AlertRulesPage() {
       sortable: true,
       cell: (row) =>
         row.last_evaluated_at ? (
-          <span className="text-sm text-muted-foreground whitespace-nowrap">
+          <span title={formatDateTime(new Date(row.last_evaluated_at))} className="text-sm text-muted-foreground whitespace-nowrap">
             {relativeTime(new Date(row.last_evaluated_at), { style: 'long' })}
           </span>
         ) : (
@@ -593,12 +594,13 @@ export default function AlertRulesPage() {
     },
     {
       id: 'title',
+      phoneLead: true,
       header: t('AlertRulesPage.alertColumns.title'),
       accessorKey: 'title',
       cell: (row) => (
-        <div className="max-w-sm">
+        <div className="min-w-44 max-w-sm">
           <span className="font-medium">{row.title}</span>
-          <p title={row.message} className="text-xs text-muted-foreground line-clamp-2 break-words">{row.message}</p>
+          <p title={row.message} className="text-xs text-muted-foreground line-clamp-3 break-words">{row.message}</p>
         </div>
       ),
     },
@@ -636,7 +638,7 @@ export default function AlertRulesPage() {
       accessorKey: 'fired_at',
       sortable: true,
       cell: (row) => (
-        <span className="text-sm text-muted-foreground whitespace-nowrap">
+        <span title={formatDateTime(new Date(row.fired_at))} className="text-sm text-muted-foreground whitespace-nowrap">
           {relativeTime(new Date(row.fired_at), { style: 'long' })}
         </span>
       ),
@@ -650,12 +652,12 @@ export default function AlertRulesPage() {
             <Eye className="h-4 w-4" />
           </Button>
           {row.status === 'firing' && (
-            <Button disabled={!mayWriteAt('alert:update', row.site_id) || acknowledgeAlertMutation.isPending} aria-label={t('common:acknowledge')} variant="ghost" size="sm" onClick={() => acknowledgeAlertMutation.mutate(row.id)}>
+            <Button disabled={!mayWriteAt('alert:update', row.site_id) || acknowledgeAlertMutation.isPending} aria-label={t('AlertRulesPage.actions.acknowledgeNamed', { name: row.title })} variant="ghost" size="sm" onClick={() => acknowledgeAlertMutation.mutate(row.id)}>
               <Check className="h-4 w-4" />
             </Button>
           )}
           {canResolveAlert(row) && (
-            <Button disabled={!mayResolveAlert(row, mayWriteAt) || resolveAlertMutation.isPending} aria-label={t('common:resolve')} variant="ghost" size="sm" onClick={() => resolveAlertMutation.mutate(row.id)}>
+            <Button disabled={!mayResolveAlert(row, mayWriteAt) || resolveAlertMutation.isPending} aria-label={t('AlertRulesPage.actions.resolveNamed', { name: row.title })} variant="ghost" size="sm" onClick={() => resolveAlertMutation.mutate(row.id)}>
               <CheckCircle className="h-4 w-4" />
             </Button>
           )}
@@ -791,11 +793,14 @@ export default function AlertRulesPage() {
 
           {/* ── Rules Tab ── */}
           <TabsContent value="rules" className="mt-4 space-y-4">
+            {siteLimited && <p className="text-sm text-muted-foreground">{t('AlertRulesPage.hiddenRules')}</p>}
             <DataTable
               columns={ruleColumns}
               data={filteredRules} searchQuery={search}
               selectable={mayUpdate || mayDelete}
               onSelectionChange={setSelectedRules}
+              selectedRows={selectedRules}
+              getRowLabel={(r) => r.name}
               searchable={false}
               paginated
               defaultPageSize={25}
@@ -941,7 +946,7 @@ export default function AlertRulesPage() {
           onOpenChange={setShowCreate}
           onSubmit={(data) => createRuleMutation.mutate({ data, from: opening.current })}
           isPending={createRuleMutation.isPending}
-          providers={providers}
+          providers={providersQuery.data ?? null}
           title={t('AlertRulesPage.dialog.createTitle')}
         />
       )}
@@ -958,7 +963,7 @@ export default function AlertRulesPage() {
             })
           }
           isPending={updateRuleMutation.isPending}
-          providers={providers}
+          providers={providersQuery.data ?? null}
           title={t('AlertRulesPage.dialog.editTitle')}
           initialData={editingRule}
         />
@@ -1080,7 +1085,7 @@ function ChannelsTab({
                     >
                       <div className="flex items-center gap-3">
                         <div
-                          className={`h-2 w-2 rounded-full ${
+                          className={`h-2 w-2 shrink-0 rounded-full ${
                             provider.is_enabled ? 'bg-success' : 'bg-muted-foreground'
                           }`}
                           title={t(provider.is_enabled ? 'statusValues.enabled' : 'statusValues.disabled', { ns: 'common' })}
@@ -1286,12 +1291,14 @@ export function RuleFormDialog({
    * (an edit sends only that: a field the user did not touch keeps what is stored). */
   onSubmit: (data: AlertRuleCreate, changed: Partial<AlertRuleCreate>) => void;
   isPending: boolean;
-  providers: NotificationProvider[];
+  /** Null while nobody knows them: only an organization admin may read them, and the read can fail. */
+  providers: NotificationProvider[] | null;
   title: string;
   initialData?: AlertRule;
 }) {
   const { t } = useTranslation('enterprise');
   const pausedReason = initialData ? pausedReasonText(t, initialData) : null;
+  const hasProvider = (channel: string) => !providers || providers.some((p) => p.channel === channel && p.is_enabled);
   const [name, setName] = useState(initialData?.name || '');
   const [description, setDescription] = useState(initialData?.description || '');
   const [ruleType, setRuleType] = useState(initialData?.rule_type || 'threshold');
@@ -1559,7 +1566,7 @@ export function RuleFormDialog({
     }
 
     return {
-      name,
+      name: name.trim(),
       description: initialData ? changedDescription(description, initialData.description) : description || undefined,
       rule_type: ruleType,
       severity,
@@ -1797,28 +1804,28 @@ export function RuleFormDialog({
             <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
               {t('AlertRulesPage.form.timingBehavior')}
             </h3>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="-mb-3 grid grid-cols-2 gap-x-3">
+              <div className="field-cell">
                 <Label>{t('AlertRulesPage.form.checkInterval')}</Label>
                 <Input aria-label={t('AlertRulesPage.form.checkInterval')} type="number" min={60} step={60} value={checkInterval} onChange={(e) => setCheckInterval(e.target.value)} placeholder="180" />
-                <p className="text-xs text-muted-foreground mt-1">{t('AlertRulesPage.form.checkIntervalHint')}</p>
+                <p className="mb-3 mt-1 text-xs text-muted-foreground">{t('AlertRulesPage.form.checkIntervalHint')}</p>
               </div>
               {ruleType === 'threshold' && (
-                <div>
+                <div className="field-cell">
                   <Label>{t('AlertRulesPage.form.forDuration')}</Label>
                   <Input aria-label={t('AlertRulesPage.form.forDuration')} type="number" min={0} value={forDuration} onChange={(e) => setForDuration(e.target.value)} placeholder="0" />
-                  <p className="text-xs text-muted-foreground mt-1">{t('AlertRulesPage.form.forDurationHint')}</p>
+                  <p className="mb-3 mt-1 text-xs text-muted-foreground">{t('AlertRulesPage.form.forDurationHint')}</p>
                 </div>
               )}
-              <div>
+              <div className="field-cell">
                 <Label>{t('AlertRulesPage.form.cooldown')}</Label>
                 <Input aria-label={t('AlertRulesPage.form.cooldown')} type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} placeholder="300" />
-                <p className="text-xs text-muted-foreground mt-1">{t('AlertRulesPage.form.cooldownHint')}</p>
+                <p className="mb-3 mt-1 text-xs text-muted-foreground">{t('AlertRulesPage.form.cooldownHint')}</p>
               </div>
-              <div>
+              <div className="field-cell">
                 <Label>{t('AlertRulesPage.form.dedupeWindow')}</Label>
                 <Input aria-label={t('AlertRulesPage.form.dedupeWindow')} type="number" min={DEDUPE_MIN} max={DEDUPE_MAX} value={dedupeWindow} onChange={(e) => setDedupeWindow(e.target.value)} placeholder="3600" />
-                <p className="text-xs text-muted-foreground mt-1">{t('AlertRulesPage.form.dedupeWindowHint')} · {t('AlertRulesPage.form.dedupeWindowRange')}</p>
+                <p className="mb-3 mt-1 text-xs text-muted-foreground">{t('AlertRulesPage.form.dedupeWindowHint')} · {t('AlertRulesPage.form.dedupeWindowRange')}</p>
               </div>
             </div>
             <div className="flex items-center gap-4">
@@ -1852,7 +1859,7 @@ export function RuleFormDialog({
                 icon={Mail}
                 enabled={channels.email?.enabled}
                 onToggle={() => toggleChannel('email')}
-                hasProviders={providers.some((p) => p.channel === 'email' && p.is_enabled)}
+                hasProviders={hasProvider('email')}
               >
                 <div>
                   <Label>{t('AlertRulesPage.form.recipients')}</Label>
@@ -1871,7 +1878,7 @@ export function RuleFormDialog({
                 icon={Hash}
                 enabled={channels.slack?.enabled}
                 onToggle={() => toggleChannel('slack')}
-                hasProviders={providers.some((p) => p.channel === 'slack' && p.is_enabled)}
+                hasProviders={hasProvider('slack')}
               >
                 <div>
                   <Label>{t('AlertRulesPage.form.slackChannel')}</Label>
@@ -1890,7 +1897,7 @@ export function RuleFormDialog({
                 icon={Phone}
                 enabled={channels.sms?.enabled}
                 onToggle={() => toggleChannel('sms')}
-                hasProviders={providers.some((p) => p.channel === 'sms' && p.is_enabled)}
+                hasProviders={hasProvider('sms')}
               >
                 <div>
                   <Label>{t('AlertRulesPage.form.phoneNumbers')}</Label>
@@ -1909,7 +1916,7 @@ export function RuleFormDialog({
                 icon={Webhook}
                 enabled={channels.webhook?.enabled}
                 onToggle={() => toggleChannel('webhook')}
-                hasProviders={providers.some((p) => p.channel === 'webhook' && p.is_enabled)}
+                hasProviders={hasProvider('webhook')}
               >
                 {/* The provider holds the URL, the method, the secret and the headers: the server
                     reads none of them from a rule. */}
@@ -1923,7 +1930,7 @@ export function RuleFormDialog({
                 icon={MessageSquare}
                 enabled={channels.teams?.enabled}
                 onToggle={() => toggleChannel('teams')}
-                hasProviders={providers.some((p) => p.channel === 'teams' && p.is_enabled)}
+                hasProviders={hasProvider('teams')}
               >
                 <p className="text-sm text-muted-foreground">{t('AlertRulesPage.form.providerAddressHint')}</p>
               </ChannelConfigCard>
@@ -1985,7 +1992,7 @@ export function RuleFormDialog({
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             {t('AlertRulesPage.actions.cancel')}
           </Button>
-          <Button type="submit" disabled={!name || isPending || numbersMissing}>
+          <Button type="submit" disabled={!name.trim() || isPending || numbersMissing}>
             {isPending ? t('AlertRulesPage.actions.saving') : initialData ? t('AlertRulesPage.actions.updateRule') : t('AlertRulesPage.actions.createRule')}
           </Button>
         </DialogFooter>
@@ -2078,6 +2085,7 @@ function AlertDetailDialog({
 
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 text-sm">
+            <AlertSubject alert={alert} />
             <div>
               <Label className="text-muted-foreground">{t('AlertRulesPage.detail.status')}</Label>
               <p className="mt-1">{alert.still_to_settle ? t('alerts:AlertsPage.status.still_to_settle') : statusText(t, shownAlertStatus(alert))}</p>

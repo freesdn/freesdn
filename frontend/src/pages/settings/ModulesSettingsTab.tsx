@@ -515,7 +515,7 @@ export function ModulesSettingsTab() {
     // present), not the viewport — so nothing is cramped mid-range.
     <div className="@container space-y-4">
       {(modulesError || orgModulesError) && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('ModulesSettingsTab.errors.partialLoad')}</span>
@@ -544,8 +544,8 @@ export function ModulesSettingsTab() {
 
       {/* Toolbar · stacks when the column is narrow, single row once it widens */}
       <div className="flex flex-col @xl:flex-row @xl:items-center @xl:justify-between gap-3">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <div className="relative flex-1 @xl:max-w-xs">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+          <div className="relative flex-1 min-w-full @md:min-w-32 @xl:max-w-xs">
             <SearchBar
               value={search}
               resultCount={filteredModules.length}
@@ -573,7 +573,7 @@ export function ModulesSettingsTab() {
           size="sm"
           className="h-8 gap-1.5"
           onClick={handleRefresh}
-          disabled={modulesFetching || orgModulesFetching}
+          busy={modulesFetching || orgModulesFetching}
         >
           <RefreshCw
             className={cn('h-3.5 w-3.5', (modulesFetching || orgModulesFetching) && 'animate-spin')}
@@ -586,7 +586,7 @@ export function ModulesSettingsTab() {
 
       {/* Error banner */}
       {toggleError && (
-        <div className="flex items-center gap-2 p-2.5 rounded-md border border-destructive/30 bg-destructive/5 text-sm text-destructive">
+        <div role="alert" className="flex items-center gap-2 p-2.5 rounded-md border border-destructive/30 bg-destructive/5 text-sm text-destructive">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span className="flex-1">{t('ModulesSettingsTab.errors.toggleFailed', { error: getApiErrorMessage(toggleError) })}</span>
           <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={resetError}>{t('ModulesSettingsTab.actions.dismiss')}</Button>

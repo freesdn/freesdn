@@ -201,12 +201,6 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
 
   return (
     <div className="space-y-4">
-      {isError && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {t('BackupAgeTab.errors.loadBanner')}
-          <button onClick={() => refetch()} className="underline ml-2">{t('BackupAgeTab.actions.retry')}</button>
-        </div>
-      )}
       {/* Controls */}
       <div className="flex items-center gap-4">
         <div className="flex items-center gap-2">

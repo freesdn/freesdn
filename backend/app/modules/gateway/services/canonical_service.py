@@ -11,6 +11,7 @@ distribution via the Distribution Service.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 from collections.abc import Callable, Iterable
@@ -22,6 +23,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.required_fields import refuse_blank
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.modules.gateway.managed_marker import managed_marker
 from app.modules.gateway.models import (
@@ -31,7 +33,10 @@ from app.modules.gateway.models import (
     CanonicalDHCPScope,
     CanonicalDNSRecord,
     CanonicalVLAN,
+    DNSRecordType,
+    VLANPurpose,
 )
+from app.modules.gateway.schemas import dhcp_domain
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +57,30 @@ class VLANNotFoundError(CanonicalError):
         super().__init__(f"Canonical VLAN not found: {vlan_uuid}")
 
 
-class VLANRangeError(CanonicalError):
+class CanonicalValueError(CanonicalError):
+    """A value a new row, or a change of one, cannot have."""
+
+
+class VLANRangeError(CanonicalValueError):
     """A VLAN whose gateway address or DHCP range would not be in its subnet."""
+
+
+class DNSRecordConflictError(CanonicalError):
+    pass
+
+
+class DHCPReservationConflictError(CanonicalError):
+    """The address or the device is reserved in this VLAN already."""
+
+
+class DHCPReservationNotFoundError(CanonicalError):
+    def __init__(self, reservation_id: UUID):
+        super().__init__(f"DHCP reservation not found: {reservation_id}")
+
+
+class VLANTemplateNotFoundError(CanonicalError):
+    def __init__(self, template_id: UUID):
+        super().__init__(f"VLAN template not found: {template_id}")
 
 
 class DNSRecordNotFoundError(CanonicalError):
@@ -64,6 +91,29 @@ class DNSRecordNotFoundError(CanonicalError):
 class SiteNotInOrgError(CanonicalError):
     def __init__(self, site_id: UUID):
         super().__init__(f"Site {site_id} not found in organization")
+
+
+async def refuse_unknown_site(db: AsyncSession, site_id: UUID, org_id: UUID) -> None:
+    """Refuse a site id from a request that is no site of the organization's. The foreign
+    key only holds that some site has it: an unknown one was an error 500 (E1714)."""
+    from app.models.core import Site
+
+    exists = await db.scalar(
+        select(Site.id).where(
+            Site.id == site_id, Site.organization_id == org_id, Site.deleted_at.is_(None)
+        )
+    )
+    if exists is None:
+        raise SiteNotInOrgError(site_id)
+
+
+def ends_before_it_starts(start: Any, end: Any) -> bool:
+    """Whether a DHCP range is backwards. One that cannot be read is not said to be."""
+    try:
+        first, last = ipaddress.ip_address(start or ""), ipaddress.ip_address(end or "")
+    except ValueError:
+        return False
+    return first.version == last.version and int(first) > int(last)
 
 
 def in_subnet(subnet: str, addresses: Iterable[str]) -> bool:
@@ -105,13 +155,7 @@ class CanonicalService:
         breaking the (org, site) data-model invariant. Mirrors create_dhcp_scope
         which already derives site_id from an org-scoped get_vlan().
         """
-        from app.models.core import Site
-
-        exists = await self.db.scalar(
-            select(Site.id).where(Site.id == site_id, Site.organization_id == org_id)
-        )
-        if exists is None:
-            raise SiteNotInOrgError(site_id)
+        await refuse_unknown_site(self.db, site_id, org_id)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Canonical VLANs
@@ -198,6 +242,16 @@ class CanonicalService:
         # ensure the supplied site_id belongs to the caller's org
         # before stamping a canonical VLAN against it.
         await self._assert_site_in_org(site_id, org_id)
+        if (template_id := fields.get("template_id")) is not None:
+            from app.modules.gateway.services.template_service import (
+                TemplateNotFoundError,
+                TemplateService,
+            )
+
+            try:
+                await TemplateService(self.db).get_template(template_id, org_id=org_id)
+            except TemplateNotFoundError:
+                raise VLANTemplateNotFoundError(template_id) from None
 
         # Conflict check (org-scoped for defense-in-depth)
         existing = await self.db.execute(
@@ -268,6 +322,13 @@ class CanonicalService:
         **fields: Any,
     ) -> CanonicalVLAN:
         vlan = await self.get_vlan(vlan_uuid, org_id=org_id)
+        for key, what in (("vlan_id", "VLAN ID"), ("site_id", "site")):
+            # It was left out without a word (E1726). A client may send the VLAN back whole.
+            if fields.get(key) is not None and fields[key] != getattr(vlan, key):
+                raise CanonicalValueError(
+                    f"The {what} of a VLAN cannot be changed: make a new VLAN with the other "
+                    "one and delete this one. Nothing was saved"
+                )
         updatable = {
             "name",
             "description",
@@ -293,6 +354,11 @@ class CanonicalService:
             for key, value in sent.items()
             if (value or None) != (getattr(vlan, key) or None)
         }
+        refuse_blank(changes, vlan, "name")
+        if "purpose" in changes and changes["purpose"] not in set(VLANPurpose):
+            raise CanonicalValueError(
+                f"A VLAN's purpose is one of {', '.join(VLANPurpose)}. Nothing was saved"
+            )
         self._refuse_half_a_range(vlan, changes)
         self._refuse_outside_subnet(vlan, changes)
         # None clears the DHCP range.
@@ -333,6 +399,10 @@ class CanonicalService:
             raise VLANRangeError(
                 "A DHCP range has a start and an end: send both, or null for both to clear "
                 "it. Nothing was saved"
+            )
+        if changes.keys() & set(RANGE_ENDS) and ends_before_it_starts(*ends):
+            raise VLANRangeError(
+                f"The DHCP range ends ({ends[1]}) before it starts ({ends[0]}). Nothing was saved"
             )
 
     @staticmethod
@@ -439,19 +509,26 @@ class CanonicalService:
         offset: int = 0,
     ) -> tuple[list[CanonicalDHCPScope], int]:
         scope_filter = site_scope_filter(self.current_user, CanonicalDHCPScope.site_id)
+        # A deleted VLAN keeps its record, and its scopes with it: they were listed for good,
+        # with no route to delete them (E1721).
+        of_a_vlan = CanonicalDHCPScope.vlan_id.in_(
+            select(CanonicalVLAN.id).where(CanonicalVLAN.deleted_at.is_(None))
+        )
         q = (
             select(CanonicalDHCPScope)
             .where(
                 CanonicalDHCPScope.organization_id == org_id,
+                of_a_vlan,
                 scope_filter,
             )
-            .order_by(CanonicalDHCPScope.created_at.desc())
+            .order_by(CanonicalDHCPScope.created_at.desc(), CanonicalDHCPScope.id)
         )
         cq = (
             select(func.count())
             .select_from(CanonicalDHCPScope)
             .where(
                 CanonicalDHCPScope.organization_id == org_id,
+                of_a_vlan,
                 scope_filter,
             )
         )
@@ -465,6 +542,31 @@ class CanonicalService:
     async def create_dhcp_scope(self, org_id: UUID, **fields: Any) -> CanonicalDHCPScope:
         # Verify the VLAN belongs to the same organization
         vlan = await self.get_vlan(fields["vlan_id"], org_id=org_id)
+        start, end = fields["range_start"], fields["range_end"]
+        outside = [
+            f"{what} ({address})"
+            for what, address in (
+                ("start of the range", start),
+                ("end of the range", end),
+                ("gateway address", fields["gateway"]),
+            )
+            if not in_subnet(vlan.subnet, [address])
+        ]
+        if outside:
+            raise CanonicalValueError(
+                f"Not in the VLAN's subnet {vlan.subnet}: the {', the '.join(outside)}. "
+                "Nothing was saved"
+            )
+        if ends_before_it_starts(start, end):
+            raise CanonicalValueError(
+                f"The DHCP range ends ({end}) before it starts ({start}). Nothing was saved"
+            )
+        mask = self._subnet_to_mask(vlan.subnet)
+        if ipaddress.ip_address(fields["subnet_mask"]) != ipaddress.ip_address(mask):
+            raise CanonicalValueError(
+                f"The subnet mask of {vlan.subnet} is {mask}, not {fields['subnet_mask']}. "
+                "Nothing was saved"
+            )
         scope = CanonicalDHCPScope(
             organization_id=org_id,
             site_id=vlan.site_id,
@@ -489,7 +591,13 @@ class CanonicalService:
         # Without it, an attacker's reservation joins onto a foreign VLAN's
         # read view by vlan_id alone (cross-tenant view-injection).
         if fields.get("vlan_id") is not None:
-            await self.get_vlan(fields["vlan_id"], org_id=org_id)
+            vlan = await self.get_vlan(fields["vlan_id"], org_id=org_id)
+            if not in_subnet(vlan.subnet, [fields["ip_address"]]):
+                raise CanonicalValueError(
+                    f"{fields['ip_address']} is no address in the VLAN's subnet {vlan.subnet}. "
+                    "Nothing was saved"
+                )
+            await self._refuse_a_second_reservation(vlan.id, **fields)
         res = CanonicalDHCPReservation(
             organization_id=org_id,
             **fields,
@@ -498,6 +606,31 @@ class CanonicalService:
         await self.db.flush()
         await self.db.refresh(res)
         return res
+
+    async def _refuse_a_second_reservation(
+        self, vlan: UUID, *, ip_address: str, mac_address: str, **_: Any
+    ) -> None:
+        """One address for one device: a gateway takes neither twice (E1742)."""
+        address = ipaddress.ip_address(ip_address)
+        # Two requests at the same moment: the second one waits here for the first.
+        await self.db.execute(
+            select(CanonicalVLAN.id)
+            .where(CanonicalVLAN.id == vlan, CanonicalVLAN.deleted_at.is_(None))
+            .with_for_update()
+        )
+        kept = await self.db.execute(
+            select(CanonicalDHCPReservation.ip_address, CanonicalDHCPReservation.mac_address).where(
+                CanonicalDHCPReservation.vlan_id == vlan
+            )
+        )
+        for its_address, its_mac in kept:
+            same = its_mac.lower() == mac_address.lower()
+            with contextlib.suppress(ValueError):  # a row from before may hold any text
+                same = same or ipaddress.ip_address(its_address) == address
+            if same:
+                raise DHCPReservationConflictError(
+                    f"This VLAN reserves {its_address} for {its_mac} already. Nothing was saved"
+                )
 
     async def delete_dhcp_reservation(
         self,
@@ -521,14 +654,13 @@ class CanonicalService:
             q = q.where(CanonicalDHCPReservation.organization_id == org_id)
         result = await self.db.execute(q)
         res = result.scalar_one_or_none()
-        if res:
-            if self.current_user is not None:
-                site_id = res.vlan.site_id if res.vlan is not None else None
-                assert_can_access_site(
-                    self.current_user, site_id, detail="DHCP reservation not found"
-                )
-            await self.db.delete(res)
-            await self.db.flush()
+        if res is None:
+            raise DHCPReservationNotFoundError(res_id)
+        if self.current_user is not None:
+            site_id = res.vlan.site_id if res.vlan is not None else None
+            assert_can_access_site(self.current_user, site_id, detail="DHCP reservation not found")
+        await self.db.delete(res)
+        await self.db.flush()
 
     # ═══════════════════════════════════════════════════════════════════════
     # DNS Records
@@ -549,7 +681,7 @@ class CanonicalService:
                 CanonicalDNSRecord.organization_id == org_id,
                 scope_filter,
             )
-            .order_by(CanonicalDNSRecord.hostname)
+            .order_by(CanonicalDNSRecord.hostname, CanonicalDNSRecord.id)
         )
         cq = (
             select(func.count())
@@ -566,6 +698,48 @@ class CanonicalService:
         items = list((await self.db.execute(q.limit(limit).offset(offset))).scalars().all())
         return items, total
 
+    @staticmethod
+    def _refuse_dns_value(record_type: str, value: str) -> None:
+        """Refuse a value a record of this type cannot point to: any text was taken for an
+        address (E1725). TXT and SRV have a form of their own, and are only not blank."""
+        wanted = "a value"
+        try:
+            good = bool(value.strip())
+            if record_type == DNSRecordType.A:
+                wanted = "an IPv4 address"
+                ipaddress.IPv4Address(value)
+            elif record_type == DNSRecordType.AAAA:
+                wanted = "an IPv6 address"
+                ipaddress.IPv6Address(value)
+            elif record_type in (DNSRecordType.CNAME, DNSRecordType.PTR, DNSRecordType.MX):
+                wanted = "the name of a host"
+                good = bool(dhcp_domain(value))
+        except ValueError:
+            good = False
+        if not good:
+            raise CanonicalValueError(
+                f"The value of this {record_type} record has to be {wanted}. Nothing was saved"
+            )
+
+    async def _refuse_dns_twin(self, rec: CanonicalDNSRecord, value: str) -> None:
+        """Refuse what the site has already: the same name and type with the same value."""
+        held = CanonicalDNSRecord.value == value
+        if rec.record_type != DNSRecordType.TXT:
+            held = func.lower(CanonicalDNSRecord.value) == value.lower()
+        twins = select(CanonicalDNSRecord.id).where(
+            CanonicalDNSRecord.site_id == rec.site_id,
+            CanonicalDNSRecord.record_type == rec.record_type,
+            func.lower(CanonicalDNSRecord.hostname) == rec.hostname.lower(),
+            held,
+        )
+        if rec.id is not None:
+            twins = twins.where(CanonicalDNSRecord.id != rec.id)
+        if await self.db.scalar(twins.limit(1)) is not None:
+            raise DNSRecordConflictError(
+                f"This site has a {rec.record_type} record for {rec.hostname} with that value "
+                "already. Nothing was saved"
+            )
+
     async def create_dns_record(self, org_id: UUID, **fields: Any) -> CanonicalDNSRecord:
         # same reference-injection class as create_vlan — validate
         # the supplied site_id belongs to the caller's org before stamping.
@@ -575,6 +749,8 @@ class CanonicalService:
             organization_id=org_id,
             **fields,
         )
+        self._refuse_dns_value(rec.record_type, rec.value)
+        await self._refuse_dns_twin(rec, rec.value)
         self.db.add(rec)
         await self.db.flush()
         await self.db.refresh(rec)
@@ -604,6 +780,10 @@ class CanonicalService:
                 )
             except Exception:
                 raise DNSRecordNotFoundError(record_id) from None
+        # A value stored before this check may be sent back with an edit of the rest.
+        if (value := fields.get("value")) is not None and value != rec.value:
+            self._refuse_dns_value(rec.record_type, value)
+            await self._refuse_dns_twin(rec, value)
         for key in ("value", "ttl", "priority", "description"):
             if key in fields and fields[key] is not None:
                 setattr(rec, key, fields[key])
@@ -622,16 +802,15 @@ class CanonicalService:
             q = q.where(CanonicalDNSRecord.organization_id == org_id)
         result = await self.db.execute(q)
         rec = result.scalar_one_or_none()
-        if rec:
-            # enforce the per-user site grant on this
-            # delete-by-id path (was org-only). A site-limited caller must not
-            # delete a DNS record in a sibling site. No-op for super/org admins.
-            if self.current_user is not None:
-                assert_can_access_site(
-                    self.current_user, rec.site_id, detail="DNS record not found"
-                )
-            await self.db.delete(rec)
-            await self.db.flush()
+        if rec is None:
+            raise DNSRecordNotFoundError(record_id)
+        # enforce the per-user site grant on this
+        # delete-by-id path (was org-only). A site-limited caller must not
+        # delete a DNS record in a sibling site. No-op for super/org admins.
+        if self.current_user is not None:
+            assert_can_access_site(self.current_user, rec.site_id, detail="DNS record not found")
+        await self.db.delete(rec)
+        await self.db.flush()
 
     # ═══════════════════════════════════════════════════════════════════════
     # Helpers

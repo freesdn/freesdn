@@ -233,16 +233,21 @@ export function RunScanDialog({
             </div>
             <div>
               <Label htmlFor="scan-timeout">{t('RunScanDialog.form.timeoutLabel')}</Label>
-              {/* The agent ends every scan after 600 s, whatever is asked (task_executor.py). */}
+              {/* The agent ends every scan after 1800 s, whatever is asked (task_executor.py). */}
               <IntegerInput
                 id="scan-timeout"
                 min={10}
-                max={600}
+                max={1800}
                 value={timeoutSeconds}
                 onValueChange={(n) =>
                   setTimeoutSeconds(n)
                 }
               />
+              {scanType === 'full' && (
+                <div className="text-xs text-muted-foreground mt-1">
+                  {t('RunScanDialog.form.fullScanTime')}
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -386,9 +391,12 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
                   })}
             </span>
           </div>
-          <Badge variant="outline" className="text-xs">
-            {statusText(t, task.status)}
-          </Badge>
+          {/* Only the word is announced when it changes, not every percent. */}
+          <span role="status">
+            <Badge variant="outline" className="text-xs">
+              {statusText(t, task.status)}
+            </Badge>
+          </span>
         </div>
 
         <div className="w-full bg-muted rounded h-2 overflow-hidden">

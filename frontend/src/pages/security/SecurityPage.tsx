@@ -30,6 +30,7 @@ import {
   Plus,
   UserPlus,
   Settings,
+  X,
 } from 'lucide-react';
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
@@ -125,7 +126,7 @@ function ListPages({ page, total, onPage }: { page: number; total: number; onPag
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-4 py-3 text-sm text-muted-foreground">
       <span>{t('pagination.showing', { from: (page - 1) * PER_PAGE + 1, to: Math.min(page * PER_PAGE, total), total })}</span>
       <div className="flex items-center gap-2">
-        <span>{t('DataTable.pagination.pageOf', { current: page, total: pages })}</span>
+        <span className="whitespace-nowrap">{t('DataTable.pagination.pageOf', { current: page, total: pages })}</span>
         <Button
           variant="ghost"
           size="icon"
@@ -366,7 +367,7 @@ function SecurityEventsTab() {
   return (
     <div className="space-y-6">
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('SecurityPage.errors.partialLoad')}</span>
@@ -404,7 +405,7 @@ function SecurityEventsTab() {
             value={search}
             onChange={(v) => { setSearch(v); setPage(1); }}
             placeholder={t('SecurityPage.events.searchPlaceholder')}
-            resultCount={eventsData?.total ?? events.length} resultsPending={isLoading}
+            resultCount={eventsData?.total ?? events.length} resultsPending={isLoading || isError}
           />
         </div>
         <Select value={severityFilter} onValueChange={(v) => { setSeverityFilter(v); setPage(1); }}>
@@ -450,6 +451,14 @@ function SecurityEventsTab() {
         ) : events.length === 0 ? (
           search.trim() ? (
             <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+          ) : severityFilter !== 'all' ? (
+            <EmptyState
+              icon={Shield}
+              title={t('common:SearchBar.noMatchTitle')}
+              description={t('SecurityPage.events.filterEmpty')}
+              action={{ label: t('SecurityPage.common.showAll'), icon: X, onClick: () => { setSeverityFilter('all'); setPage(1); } }}
+              variant="card"
+            />
           ) : (
             <EmptyState
               icon={Shield}
@@ -681,7 +690,7 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
             value={search}
             onChange={(v) => { setSearch(v); setPage(1); }}
             placeholder={t('SecurityPage.audit.searchPlaceholder')}
-            resultCount={logsData?.total ?? logs.length} resultsPending={isLoading}
+            resultCount={logsData?.total ?? logs.length} resultsPending={isLoading || isError}
           />
         </div>
         <Select value={actionFilter} onValueChange={(v) => { setActionFilter(v); setPage(1); }}>
@@ -703,7 +712,7 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
       </motion.div>
 
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('SecurityPage.errors.partialLoad')}</span>
@@ -737,6 +746,16 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
             ) : logs.length === 0 ? (
               search.trim() ? (
                 <SearchEmptyState query={search} onClear={() => setSearch('')} variant="card" />
+              ) : actionFilter !== 'all' || selectedSiteId ? (
+                <EmptyState
+                  icon={Clock}
+                  title={t('common:SearchBar.noMatchTitle')}
+                  description={t('SecurityPage.audit.filterEmpty')}
+                  action={actionFilter !== 'all'
+                    ? { label: t('SecurityPage.common.showAll'), icon: X, onClick: () => { setActionFilter('all'); setPage(1); } }
+                    : undefined}
+                  variant="card"
+                />
               ) : (
                 <EmptyState
                   icon={Clock}

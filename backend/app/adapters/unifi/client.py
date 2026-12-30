@@ -13,8 +13,8 @@ Handles the Network Application REST API for both API generations:
     with ``/proxy/network/...`` plus a ``X-CSRF-Token`` header that
     the gateway emits on the login response.
 
-The mode is **auto-detected at login time** — we try the Classic
-path first and fall back to UniFi OS on a 404. The detected mode is
+The mode is **auto-detected at login time**: we try the UniFi OS
+path first and fall back to Classic where that address has none. The detected mode is
 cached on the instance so subsequent calls don't pay the probe cost.
 
 Gold-standard contract
@@ -74,6 +74,7 @@ from app.adapters.unifi.exceptions import (
     UniFiAPIError,
     UniFiAuthError,
     UniFiConnectionError,
+    UniFiNotOfferedError,
     UniFiRateLimitError,
     UniFiUnsettledAuthError,
     UniFiUnsettledWriteError,
@@ -148,6 +149,23 @@ def _retry_after(header: str | None) -> float | None:
     except ValueError:
         return None
     return seconds if isfinite(seconds) else None
+
+
+def _has_no_unifi_os(status: int, payload: Any) -> bool:
+    """Whether this answer to a UniFi OS login comes from a Network application without
+    UniFi OS (self-hosted, seen on 10.6.109).
+
+    It knows no such address and wants a session first, as for every address of its API:
+    401 with ``{"meta": {"rc": "error", "msg": "api.err.LoginRequired"}}``. It never looked
+    at the credentials. UniFi OS refuses them without ``meta``.
+    """
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    return (
+        status == 401
+        and isinstance(meta, dict)
+        and meta.get("rc") == "error"
+        and meta.get("msg") == "api.err.LoginRequired"
+    )
 
 
 def _norm_login_response(payload: Any) -> bool:
@@ -357,8 +375,9 @@ class UniFiClient:
           2. If the caller passed an explicit ``is_unifi_os`` flag, use
              that path directly.
           3. Otherwise try the UniFi OS path first (it's the most
-             common deployment today); a 400 / 404 falls back to the
-             Classic path.
+             common deployment today); a 400 / 404, or the answer of a
+             Network application without UniFi OS (``_has_no_unifi_os``),
+             falls back to the Classic path, once.
 
         Returns True on success, False on credential rejection.
         Raises :class:`UniFiConnectionError` on network failure /
@@ -541,6 +560,8 @@ class UniFiClient:
                 body = resp.json()
             except Exception:
                 body = {}
+            if udm and self._explicit_os_mode is None and _has_no_unifi_os(resp.status_code, body):
+                return False  # Nothing was refused: the caller tries Classic, once (E1828).
             raise UniFiAuthError(
                 f"UniFi credentials rejected by {self.base_url}: "
                 f"{body.get('meta', {}).get('msg') or resp.text[:200]}",
@@ -824,6 +845,13 @@ class UniFiClient:
                 adapter_id="unifi",
             )
 
+        if resp.status_code == 501:
+            # The console's own answer, and a healthy one: no reason to stop asking it.
+            raise UniFiNotOfferedError(
+                f"UniFi HTTP 501 on {method} {path}: this console does not offer it",
+                status_code=501,
+            )
+
         if resp.status_code in (408, 429) or resp.status_code >= 500:
             self._breaker.record_failure()
             try:
@@ -853,6 +881,8 @@ class UniFiClient:
                 )
                 msg = meta.get("msg") or v2msg or resp.text[:200]
                 rc = meta.get("rc") or (body.get("errorCode") if isinstance(body, dict) else None)
+                if v2msg and v2msg == msg and isinstance(body.get("code"), str):
+                    rc = body["code"]  # the v2 lane names its error there
             except Exception:
                 msg = resp.text[:200]
                 rc = None

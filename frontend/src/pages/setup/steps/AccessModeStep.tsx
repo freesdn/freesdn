@@ -181,7 +181,7 @@ export function AccessModeStep({ onNext, onPrevious }: AccessModeStepProps) {
         {modeQuery.isError && (
           <div className="flex flex-wrap items-center gap-3 p-3 bg-warning/10 border border-warning/20 rounded-lg">
             <p className="flex-1 min-w-[12rem] text-sm text-foreground">{t('AccessModeStep.errors.checkFailed')}</p>
-            <Button variant="outline" size="sm" onClick={() => void modeQuery.refetch()} disabled={modeQuery.isFetching}>
+            <Button variant="outline" size="sm" onClick={() => void modeQuery.refetch()} busy={modeQuery.isFetching}>
               {t('AccessModeStep.actions.retry')}
             </Button>
           </div>

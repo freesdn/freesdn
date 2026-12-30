@@ -408,6 +408,38 @@ def _guest_agent_refusal(path: str, resp: httpx.Response, body: Any) -> str | No
     return _GUEST_AGENT_REFUSALS.get(said)
 
 
+# Why Proxmox does not delete a guest: what it checks before it starts the task of the
+# deletion (``early_checks`` in PVE/API2/Qemu.pm and LXC.pm), with HTTP 500 and the reason in
+# its JSON message, from a version without that in the status line. Nothing is deleted then.
+# The first was seen on the lab (PVE 9.3.1, 12-29), and was "outcome unknown" here (E1659).
+_GUEST_PATH_RE = re.compile(r"/nodes/[^/]+/(?:qemu|lxc)/\d+")
+_DELETE_REFUSALS = (
+    (
+        re.compile(
+            r"unable to remove (?:VM|CT) \d+ - used in HA resources and purge parameter not set\."
+        ),
+        "HA",
+    ),
+    (
+        re.compile(
+            r"There is a replication job '[^']+' for guest '\d+' - Please remove that first\."
+        ),
+        "REPLICATION",
+    ),
+    (re.compile(r"can't remove (?:VM|CT) \d+ - protection mode enabled"), "PROTECTED"),
+    (re.compile(r"VM \d+ is running - destroy failed"), "RUNNING"),
+    (re.compile(r"(?:VM|CT) is locked \([\w-]+\)"), "LOCKED"),
+)
+
+
+def _delete_refusal(method: str, path: str, resp: httpx.Response, body: Any) -> str | None:
+    if method != "DELETE" or resp.status_code != 500 or not _GUEST_PATH_RE.fullmatch(path):
+        return None
+    message = body.get("message") if isinstance(body, dict) else None
+    said = (message if isinstance(message, str) else resp.reason_phrase).strip()
+    return next((why for text, why in _DELETE_REFUSALS if text.fullmatch(said)), None)
+
+
 # How Proxmox says that what a read names does not exist (E945): a guest has no
 # configuration file on that node (PVE::AbstractConfig), a task no log (PVE::API2::Tasks),
 # a disk no device (PVE::Diskmanage). With any other text the read has failed.
@@ -565,6 +597,7 @@ class ProxmoxApiError(Exception):
         digest_mismatch: bool = False,
         guest_agent: str | None = None,
         not_found: bool = False,
+        delete_refused: str | None = None,
     ):
         super().__init__(message)
         self.status_code = status_code
@@ -580,9 +613,22 @@ class ProxmoxApiError(Exception):
         self.guest_agent = guest_agent
         # Set when Proxmox said that what a read names does not exist (``_object_missing``).
         self.not_found = not_found
+        # Set when Proxmox did not begin to delete a guest (``_DELETE_REFUSALS``).
+        self.delete_refused = delete_refused
 
     def __str__(self) -> str:
         return _redact_error_text(super().__str__())
+
+    @property
+    def refusal_words(self) -> str | None:
+        """Why Proxmox said no, for the page: the privilege that is missing, or what it says
+        of each parameter; else its HTTP status. "ProxmoxApiError" told nobody (E1723).
+        Never the text of a request that got no answer, nor an answer that is no refusal."""
+        if self.errors or self.missing_privilege or self.digest_mismatch:
+            return f"Proxmox refused it: {str(self).partition(': ')[2]}"
+        if 400 <= self.status_code < 500:
+            return f"Proxmox refused it with HTTP {self.status_code}"
+        return None
 
 
 class ProxmoxClient:
@@ -1134,10 +1180,16 @@ class ProxmoxClient:
             _record_error(f"http_{resp.status_code}")
             # A server/proxy failure may occur after dispatch. It is not proof
             # that a mutation was rejected, and must never invite a blind replay.
-            # Two refusals of Proxmox's own are: see _DIGEST_REFUSALS, _guest_was_not_asked.
+            # Three refusals of Proxmox's own are: see _DIGEST_REFUSALS,
+            # _guest_was_not_asked and _DELETE_REFUSALS.
             digest_mismatch = _digest_refused(resp, body)
             guest_agent = _guest_agent_refusal(path, resp, body)
-            refused = digest_mismatch or _guest_was_not_asked(path, guest_agent)
+            delete_refused = _delete_refusal(method_upper, path, resp, body)
+            refused = (
+                digest_mismatch
+                or _guest_was_not_asked(path, guest_agent)
+                or delete_refused is not None
+            )
             if method_upper in _WRITE_METHODS and resp.status_code >= 500 and not refused:
                 raise AdapterOutcomeUnknownError(
                     "Proxmox server failed after write dispatch; reconcile before retrying",
@@ -1157,6 +1209,7 @@ class ProxmoxClient:
                 digest_mismatch=digest_mismatch,
                 guest_agent=guest_agent,
                 not_found=method_upper not in _WRITE_METHODS and _object_missing(path, resp, body),
+                delete_refused=delete_refused,
             )
 
         # A successful HTTP status without a valid API envelope is not an

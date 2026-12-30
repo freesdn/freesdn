@@ -316,6 +316,41 @@ async def test_a_voicemail_box_has_the_pages_names(page, synced) -> None:
     assert second == {**SHOWN_BOX, "settings": {"timezone": "central"}}
 
 
+async def test_the_boxes_say_when_they_were_read(page) -> None:
+    """Their message counts are as old as the last sync (E1763)."""
+    before = datetime.now(UTC)
+    page.rows.append(BOX)
+    live = await page.get("list_pbx_voicemail_boxes")
+    assert datetime.fromisoformat(live["read_at"]) >= before and live["read_error"] is None
+
+    await page.synced(voicemail_boxes=[BOX], synced_at="2026-12-29T10:00:00+00:00")
+    reply = await page.get("list_pbx_voicemail_boxes")
+    assert (reply["read_at"], reply["read_error"]) == ("2026-12-29T10:00:00+00:00", None)
+
+    failed = {"voicemail_boxes": "Voicemail: no answer"}
+    await page.synced(
+        voicemail_boxes=[BOX], synced_at="2026-12-29T11:00:00+00:00", section_errors=failed
+    )
+    reply = await page.get("list_pbx_voicemail_boxes")
+    assert (reply["read_at"], reply["read_error"]) == (None, "Voicemail: no answer")
+    assert reply["total"] == 1  # an earlier sync's
+
+
+async def test_the_overview_counts_the_boxes_messages_and_names_the_last_sync(page) -> None:
+    """The unread messages were counted in a list nothing fills, always 0; the last sync
+    was the time the PBX last answered (E1763)."""
+    reply = await page.get("get_pbx_dashboard")
+    assert (reply["unread_voicemails"], reply["last_sync"]) == (None, None)
+
+    await page.synced(
+        voicemail_boxes=[BOX, _lower(BOX), SHOWN_BOX, {"mailbox": "7999"}],
+        synced_at="2026-12-29T10:00:00+00:00",
+    )
+    reply = await page.get("get_pbx_dashboard")
+    assert (reply["unread_voicemails"], reply["voicemail_boxes"]) == (9, 4)
+    assert reply["last_sync"] == "2026-12-29T10:00:00+00:00" != reply["last_seen"]
+
+
 @pytest.mark.parametrize("synced", [True, False])
 async def test_a_queue_read_over_ami_has_the_pages_names(page, synced) -> None:
     """E437: its name was in ``Queue``. A row of FreePBX's web page stays as it is."""

@@ -1026,19 +1026,36 @@ class AutomationEngine:
         async def _handle_notify_webhook(params: dict[str, Any]) -> dict[str, Any]:
             from app.core.channel_secrets import open_value
             from app.db import async_session_factory
-            from app.services.notification import NotificationChannel, NotificationService
+            from app.services.notification import (
+                NotificationChannel,
+                NotificationService,
+                WebhookProvider,
+            )
 
             org_id = _context_org(params)
             if org_id is None:
                 return {"success": False, "error": "no organization context"}
+            # Stored sealed (R20): opened where it posts.
+            url = str(open_value(params.get("url")) or "").strip()
+            other = str(open_value(params.get("recipient")) or "").strip()
+            if not url and other.lower().startswith(("http://", "https://")):
+                url = other
             async with async_session_factory() as db:
                 svc = NotificationService(db)
-                await svc.load_providers_from_db(organization_id=org_id)
+                if url:
+                    # The rule's own address. It was handed on as a recipient, which a webhook
+                    # provider does not read: the message went to the organization's webhook
+                    # and the run said it was sent (E1622). That provider's headers and its
+                    # signature stay with the provider (S4).
+                    svc.register_provider(
+                        NotificationChannel.WEBHOOK, WebhookProvider({"url": url})
+                    )
+                else:
+                    await svc.load_providers_from_db(organization_id=org_id)
                 title, body = await _message(db, org_id, params, "title")
                 result = await svc.send(
                     channel=NotificationChannel.WEBHOOK,
-                    # Stored sealed (R20): opened where it posts.
-                    recipient=open_value(params.get("url", params.get("recipient", ""))),
+                    recipient=url,
                     title=title,
                     body=body,
                     data=params.get("data"),

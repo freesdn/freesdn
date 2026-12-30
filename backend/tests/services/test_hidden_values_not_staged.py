@@ -192,6 +192,109 @@ async def test_a_waiting_change_that_may_hold_the_sign_is_applied(
     assert applied.status == "applied"
 
 
+#: Every change that gives somebody a login on a device, with its password empty.
+EMPTIED: list[tuple[str, str, dict[str, Any]]] = [
+    ("mikrotik.security.user", "update", {"password": ""}),
+    ("mikrotik.security.user", "update", {"comment": "night shift", "password": None}),
+    ("mikrotik.security.user", "create", {"name": "night", "group": "read", "password": ""}),
+    ("mikrotik.ppp.secret", "update", {"password": ""}),
+    ("mikrotik.security.snmp.v3_user", "update", {"authentication-password": ""}),
+    ("system.admin", "update", {"email": "a@example.test", "password": ""}),
+    ("hotspot.operator", "update", {"password": ""}),
+    ("vpn.openvpn.user", "update", {"password": ""}),
+    ("vpn.l2tp.user", "update", {"password": ""}),
+    ("vpn.pptp.user", "create", {"username": "night", "password": ""}),
+    ("vpn.sslvpn.user", "update", {"password": ""}),
+    ("unifi.radius.create_user", "create", {"name": "night", "x_password": ""}),
+    ("unifi.radius.update_user", "update", {"data": {"x_password": ""}}),
+    ("unifi.hotspot.create_operator", "create", {"name": "night", "x_password": ""}),
+]
+
+
+@pytest.mark.parametrize(("feature", "operation", "payload"), EMPTIED)
+async def test_a_login_is_not_left_without_a_password(
+    db_session: Any, target: dict[str, Any], feature: str, operation: str, payload: dict[str, Any]
+) -> None:
+    """E1570: a form sends its empty field for "not changed", and RouterOS takes that for a
+    login without a password."""
+    with pytest.raises(HTTPException) as refused:
+        await AdapterStagingService(db_session).stage_change(
+            **target, feature=feature, operation=operation, target_id="101", payload=payload
+        )
+
+    assert refused.value.status_code == 422
+    assert "was sent empty" in refused.value.detail
+    # Left out, a new login would have none either.
+    assert ("leave the field out" in refused.value.detail) is (operation == "update")
+    waiting = select(func.count()).select_from(AdapterPendingChange)
+    assert (await db_session.execute(waiting)).scalar() == 0
+
+
+async def test_an_empty_password_that_waits_is_not_sent(
+    db_session: Any, target: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1570: one that was staged by an earlier version. Its reply shows the same asterisks
+    as for a real password, so whoever applies it does not see it."""
+    monkeypatch.setattr(rf, "is_adapter_read_only", lambda: False)
+    feature, payload = "mikrotik.security.user", {"password": ""}
+    change = await _waiting(db_session, target, feature, "update", payload)
+    assert redact_secrets(payload)["password"] == "***"
+    applier = AsyncMock(return_value={})
+
+    with pytest.raises(HTTPException) as refused:
+        await AdapterStagingService(db_session).apply_change(
+            change.id, force=True, confirmed=True, applier=applier
+        )
+
+    assert refused.value.status_code == 422
+    applier.assert_not_awaited()
+    await db_session.refresh(change)
+    assert change.status == "pending"
+
+
+async def test_a_new_router_login_needs_a_password(db_session: Any, target: dict[str, Any]) -> None:
+    """E1570: RouterOS makes one that names none, and anybody signs in with it."""
+    with pytest.raises(HTTPException) as refused:
+        await AdapterStagingService(db_session).stage_change(
+            **target,
+            feature="mikrotik.security.user",
+            operation="create",
+            target_id=None,
+            payload={"name": "night", "group": "read"},
+        )
+
+    assert refused.value.status_code == 422
+    assert "needs a password" in refused.value.detail
+
+
+@pytest.mark.parametrize(
+    ("feature", "operation", "payload"),
+    [
+        # The field left out keeps the password there is.
+        ("mikrotik.security.user", "update", {"comment": "night shift"}),
+        ("system.admin", "update", {"email": "a@example.test"}),
+        ("mikrotik.security.user", "delete", {"password": ""}),
+        # A guest's account without a password, and SNMP without encryption.
+        ("mikrotik.hotspot.user", "create", {"name": "guest", "password": ""}),
+        (
+            "mikrotik.security.snmp.v3_user",
+            "update",
+            {"authentication-password": "s3cret-1", "encryption-password": ""},
+        ),
+    ],
+    ids=["left out", "left out, Omada", "a delete", "a guest", "no encryption"],
+)
+async def test_what_leaves_a_login_its_password_is_staged(
+    db_session: Any, target: dict[str, Any], feature: str, operation: str, payload: dict[str, Any]
+) -> None:
+    """E1570: no more than that is refused."""
+    change = await AdapterStagingService(db_session).stage_change(
+        **target, feature=feature, operation=operation, target_id="101", payload=payload
+    )
+
+    assert change.status == "pending"
+
+
 async def _masked_neighbor(_change: Any) -> Any:
     client = OmadaApiClient.__new__(OmadaApiClient)
     stored = {"asn": 65001, "neighbors": [{"password": "******"}]}

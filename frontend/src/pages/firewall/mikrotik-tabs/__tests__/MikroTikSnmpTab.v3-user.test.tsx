@@ -49,7 +49,7 @@ async function openEdit(user: Record<string, unknown>) {
   (mikrotikApi.getSnmpV3Users as unknown as Mock).mockResolvedValue({ data: [user] });
   renderWithProviders(<MikroTikSnmpTab controllerId="c1" isActive={true} />);
   await screen.findByText('monitor');
-  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit: monitor' }));
   await screen.findByLabelText('Comment');
 }
 

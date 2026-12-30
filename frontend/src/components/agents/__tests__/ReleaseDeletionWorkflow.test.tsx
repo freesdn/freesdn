@@ -59,17 +59,17 @@ function respond(config: InternalAxiosRequestConfig) {
       bytes_removed: false, cleanup_authorized: false } });
 }
 function start() {
-  change('Release UUID to remove', document.release_id);
-  fireEvent.click(screen.getByRole('button', { name: 'Prepare deletion intent' }));
+  change('ID of the release to delete', document.release_id);
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare deletion request file' }));
 }
 async function prepareAndAdopt() {
-  start(); await screen.findByText(/Deletion intent prepared from a read-only/);
-  fireEvent.click(screen.getByRole('button', { name: 'Use prepared intent' }));
+  start(); await screen.findByText(/Request file prepared from what the server shows now/);
+  fireEvent.click(screen.getByRole('button', { name: 'Use the prepared request file' }));
 }
 async function reviewSaved() {
-  pick('Verify saved intent file'); await screen.findByText('Matching intent file read back and verified. Keep your saved copy.');
-  fireEvent.click(screen.getByRole('button', { name: 'Review exact intent' })); await screen.findByText('Validated historical observation');
-  change('Type the complete operation ID to confirm this action', document.operation_id);
+  pick('Verify the saved request file'); await screen.findByText('The saved request file was read and matches. Keep it.');
+  fireEvent.click(screen.getByRole('button', { name: 'Review with the server' })); await screen.findByText('Answer of the server');
+  change('Type the whole operation ID to confirm this step', document.operation_id);
 }
 function bytes(blob: Blob): Promise<ArrayBuffer> { return new Promise((resolve, reject) => {
   const reader = new FileReader(); reader.onerror = () => reject(new Error('fixture file read failed'));
@@ -94,22 +94,22 @@ describe('deliberate deletion preparation and recovery workflow', () => {
   it('requires separate save readback, exact review, typed identity and explicit reserve then delete clicks', async () => {
     render(<ReleaseDeletionWorkflow />); expect(calls).toHaveLength(0); await prepareAndAdopt();
     expect(calls).toHaveLength(1); expect(calls[0].method).toBe('get');
-    expect(screen.getByRole('button', { name: 'Execute reserve' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Download original intent' })); expect(saved).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save the request file' })); expect(saved).toBeDefined();
     expect(decodeReleaseIntent(new TextDecoder().decode(await bytes(saved!)))).toEqual(document);
-    expect(screen.getByRole('button', { name: 'Execute reserve' })).toBeDisabled(); expect(calls).toHaveLength(1);
-    pick('Verify saved intent file'); await screen.findByText('Matching intent file read back and verified. Keep your saved copy.');
-    expect(screen.getByRole('button', { name: 'Execute reserve' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Review exact intent' })); await screen.findByText('Validated historical observation');
-    expect(calls).toHaveLength(2); expect(screen.getByRole('button', { name: 'Execute reserve' })).toBeDisabled();
-    change('Type the complete operation ID to confirm this action', document.operation_id);
-    change('Release action', 'delete'); expect(screen.getByRole('button', { name: 'Execute delete' })).toBeDisabled();
-    change('Release action', 'reserve'); fireEvent.click(screen.getByRole('button', { name: 'Execute reserve' }));
-    await screen.findByText('Validated historical observation');
+    expect(screen.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled(); expect(calls).toHaveLength(1);
+    pick('Verify the saved request file'); await screen.findByText('The saved request file was read and matches. Keep it.');
+    expect(screen.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Review with the server' })); await screen.findByText('Answer of the server');
+    expect(calls).toHaveLength(2); expect(screen.getByRole('button', { name: 'Run step: Reserve' })).toBeDisabled();
+    change('Type the whole operation ID to confirm this step', document.operation_id);
+    change('Step', 'delete'); expect(screen.getByRole('button', { name: 'Run step: Delete' })).toBeDisabled();
+    change('Step', 'reserve'); fireEvent.click(screen.getByRole('button', { name: 'Run step: Reserve' }));
+    await screen.findByText('Answer of the server');
     expect(calls).toHaveLength(3); expect(calls[2].url).toMatch(/\/reserve$/);
     expect(JSON.parse(calls[2].data as string)).toEqual(document);
-    change('Release action', 'delete'); expect(screen.getByRole('button', { name: 'Execute delete' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Execute delete' })); await screen.findByText('Validated historical observation');
+    change('Step', 'delete'); expect(screen.getByRole('button', { name: 'Run step: Delete' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Run step: Delete' })); await screen.findByText('Answer of the server');
     expect(calls).toHaveLength(4); expect(calls[3].url).toMatch(/\/delete$/);
     expect(JSON.parse(calls[3].data as string)).toEqual(document);
     expect(calls.some(call => call.url?.endsWith('/cleanup'))).toBe(false);
@@ -119,7 +119,7 @@ describe('deliberate deletion preparation and recovery workflow', () => {
       let finish!: () => void;
       api.defaults.adapter = async config => { calls.push(config); await new Promise<void>(resolve => { finish = resolve; }); return respond(config); };
       render(<ReleaseDeletionWorkflow />); start(); await waitFor(() => expect(calls).toHaveLength(1));
-      expect(screen.getByLabelText('Release UUID to remove')).toBeDisabled(); expect(screen.getByLabelText('Import saved intent')).toBeDisabled();
+      expect(screen.getByLabelText('ID of the release to delete')).toBeDisabled(); expect(screen.getByLabelText('Open a saved request file')).toBeDisabled();
       act(() => {
         if (which === 'permission') useAuthStore.setState({ hasPermission: () => false });
         else useAuthStore.setState({ user: { ...user(), ...(which === 'organization'
@@ -128,23 +128,23 @@ describe('deliberate deletion preparation and recovery workflow', () => {
       });
       expect(calls[0].signal?.aborted).toBe(true);
       await act(async () => { finish(); });
-      expect(screen.getByText(/Account context changed/)).toBeVisible();
-      expect(screen.getByLabelText('Release UUID to remove')).toHaveValue('');
-      expect(screen.queryByRole('button', { name: 'Use prepared intent' })).not.toBeInTheDocument();
+      expect(screen.getByText(/Your account or its permissions changed/)).toBeVisible();
+      expect(screen.getByLabelText('ID of the release to delete')).toHaveValue('');
+      expect(screen.queryByRole('button', { name: 'Use the prepared request file' })).not.toBeInTheDocument();
       expect(calls).toHaveLength(1);
     });
   it('invalidates unadopted preparation on target edit without fetching another target automatically', async () => {
-    render(<ReleaseDeletionWorkflow />); start(); await screen.findByRole('button', { name: 'Use prepared intent' });
-    change('Release UUID to remove', actor);
-    expect(screen.queryByRole('button', { name: 'Use prepared intent' })).not.toBeInTheDocument(); expect(calls).toHaveLength(1);
+    render(<ReleaseDeletionWorkflow />); start(); await screen.findByRole('button', { name: 'Use the prepared request file' });
+    change('ID of the release to delete', actor);
+    expect(screen.queryByRole('button', { name: 'Use the prepared request file' })).not.toBeInTheDocument(); expect(calls).toHaveLength(1);
   });
   it('cancels a pending read without adopting late output or issuing a server cancellation', async () => {
     let finish!: () => void;
     api.defaults.adapter = async config => { calls.push(config); await new Promise<void>(resolve => { finish = resolve; }); return respond(config); };
     render(<ReleaseDeletionWorkflow />); start(); await waitFor(() => expect(calls).toHaveLength(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel deletion preparation' })); expect(calls[0].signal?.aborted).toBe(true);
-    await act(async () => { finish(); }); await screen.findByText(/Deletion preparation did not complete/);
-    expect(screen.queryByRole('button', { name: 'Use prepared intent' })).not.toBeInTheDocument(); expect(calls).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop preparing' })); expect(calls[0].signal?.aborted).toBe(true);
+    await act(async () => { finish(); }); await screen.findByText(/Preparing did not finish/);
+    expect(screen.queryByRole('button', { name: 'Use the prepared request file' })).not.toBeInTheDocument(); expect(calls).toHaveLength(1);
   });
   it('aborts preparation on unmount without a late mutation', async () => {
     let finish!: () => void;
@@ -155,58 +155,58 @@ describe('deliberate deletion preparation and recovery workflow', () => {
   it.each([401, 503])('sanitizes preparation HTTP %s and never refreshes or retries', async status => {
     api.defaults.adapter = async config => { calls.push(config); throw new AxiosError('synthetic-private-marker', 'ERR_BAD_RESPONSE', config,
       undefined, { ...wire(config, { detail: 'synthetic-private-marker' }), status }); };
-    render(<ReleaseDeletionWorkflow />); start(); await screen.findByText(/Deletion preparation did not complete/);
+    render(<ReleaseDeletionWorkflow />); start(); await screen.findByText(/Preparing did not finish/);
     expect(calls).toHaveLength(1); expect(screen.queryByText(/synthetic-private-marker/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Use prepared intent' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use the prepared request file' })).not.toBeInTheDocument();
   });
   it('refuses an absent target rather than displaying a prepared deletion', async () => {
     api.defaults.adapter = async config => { calls.push(config); return wire(config, { ...review(), release_row_present: false, deletion_target_matches: false }); };
-    render(<ReleaseDeletionWorkflow />); start(); await screen.findByText(/Deletion preparation did not complete/);
-    expect(calls).toHaveLength(1); expect(screen.queryByRole('button', { name: 'Use prepared intent' })).not.toBeInTheDocument();
+    render(<ReleaseDeletionWorkflow />); start(); await screen.findByText(/Preparing did not finish/);
+    expect(calls).toHaveLength(1); expect(screen.queryByRole('button', { name: 'Use the prepared request file' })).not.toBeInTheDocument();
   });
   it('rejects a malformed target without sending HTTP', async () => {
-    render(<ReleaseDeletionWorkflow />); change('Release UUID to remove', '../../unrelated');
-    fireEvent.click(screen.getByRole('button', { name: 'Prepare deletion intent' }));
-    await screen.findByText(/Deletion preparation did not complete/); expect(calls).toHaveLength(0);
+    render(<ReleaseDeletionWorkflow />); change('ID of the release to delete', '../../unrelated');
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare deletion request file' }));
+    await screen.findByText(/Preparing did not finish/); expect(calls).toHaveLength(0);
   });
   it('locks an imported original intent against replacement without sending a preparation request', async () => {
-    render(<ReleaseDeletionWorkflow />); pick('Import saved intent');
-    await screen.findByText('Matching intent file read back and verified. Keep your saved copy.');
+    render(<ReleaseDeletionWorkflow />); pick('Open a saved request file');
+    await screen.findByText('The saved request file was read and matches. Keep it.');
     expect(screen.getByText(document.operation_id)).toBeVisible(); expect(calls).toHaveLength(0);
-    expect(screen.getByLabelText('Release UUID to remove')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Prepare deletion intent' })).toBeDisabled();
-    expect(screen.getByLabelText('Import saved intent')).toBeDisabled();
-    pick('Import saved intent', vectors[0].raw);
+    expect(screen.getByLabelText('ID of the release to delete')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prepare deletion request file' })).toBeDisabled();
+    expect(screen.getByLabelText('Open a saved request file')).toBeDisabled();
+    pick('Open a saved request file', vectors[0].raw);
     expect(screen.getByText(document.operation_id)).toBeVisible(); expect(calls).toHaveLength(0);
   });
   it('requires acknowledgment to close local state and sends no cancellation or cleanup', async () => {
     render(<ReleaseDeletionWorkflow />); await prepareAndAdopt();
-    expect(screen.getByRole('button', { name: 'Close local deletion workflow' })).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/I have kept any original intent/));
-    fireEvent.click(screen.getByRole('button', { name: 'Close local deletion workflow' }));
+    expect(screen.getByRole('button', { name: 'Clear this section' })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I saved the request file/));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear this section' }));
     expect(screen.queryByText(document.operation_id)).not.toBeInTheDocument();
-    expect(screen.getByText(/Server operations and uncertain outcomes are unchanged/)).toBeVisible();
-    expect(screen.getByLabelText('Release UUID to remove')).toHaveValue(''); expect(calls).toHaveLength(1);
+    expect(screen.getByText(/What the server already did, or may have done, is unchanged/)).toBeVisible();
+    expect(screen.getByLabelText('ID of the release to delete')).toHaveValue(''); expect(calls).toHaveLength(1);
   });
   it('refuses local close while an exact server review is pending', async () => {
     let finish!: () => void;
-    render(<ReleaseDeletionWorkflow />); await prepareAndAdopt(); fireEvent.click(screen.getByLabelText(/I have kept any original intent/));
+    render(<ReleaseDeletionWorkflow />); await prepareAndAdopt(); fireEvent.click(screen.getByLabelText(/I saved the request file/));
     api.defaults.adapter = async config => { calls.push(config); await new Promise<void>(resolve => { finish = resolve; }); return respond(config); };
-    fireEvent.click(screen.getByRole('button', { name: 'Review exact intent' })); await waitFor(() => expect(calls).toHaveLength(2));
-    expect(screen.getByRole('button', { name: 'Close local deletion workflow' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Close local deletion workflow' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review with the server' })); await waitFor(() => expect(calls).toHaveLength(2));
+    expect(screen.getByRole('button', { name: 'Clear this section' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear this section' }));
     expect(screen.getByText(document.operation_id)).toBeVisible(); await act(async () => { finish(); });
-    await screen.findByText('Validated historical observation'); expect(screen.getByRole('button', { name: 'Close local deletion workflow' })).toBeEnabled();
+    await screen.findByText('Answer of the server'); expect(screen.getByRole('button', { name: 'Clear this section' })).toBeEnabled();
   });
   it('retains an uncertain deletion for inspection without replay or automatic cleanup', async () => {
     render(<ReleaseDeletionWorkflow />); await prepareAndAdopt(); await reviewSaved();
-    fireEvent.click(screen.getByRole('button', { name: 'Execute reserve' })); await screen.findByText('Validated historical observation');
+    fireEvent.click(screen.getByRole('button', { name: 'Run step: Reserve' })); await screen.findByText('Answer of the server');
     api.defaults.adapter = async config => { calls.push(config); throw new AxiosError('synthetic-private-marker', 'ERR_BAD_RESPONSE', config,
       undefined, { ...wire(config, {}), status: 503 }); };
-    change('Release action', 'delete'); fireEvent.click(screen.getByRole('button', { name: 'Execute delete' }));
-    await screen.findByText(/A mutation outcome is unconfirmed/);
-    expect(screen.getByRole('button', { name: 'Execute delete' })).toBeDisabled();
-    change('Release action', 'cleanup'); expect(screen.getByRole('button', { name: 'Execute cleanup' })).toBeDisabled();
+    change('Step', 'delete'); fireEvent.click(screen.getByRole('button', { name: 'Run step: Delete' }));
+    await screen.findByText(/The result of the last step is not known/);
+    expect(screen.getByRole('button', { name: 'Run step: Delete' })).toBeDisabled();
+    change('Step', 'cleanup'); expect(screen.getByRole('button', { name: 'Run step: Clean up' })).toBeDisabled();
     expect(screen.getByText(document.operation_id)).toBeVisible(); expect(screen.queryByText(/synthetic-private-marker/)).not.toBeInTheDocument();
     expect(calls).toHaveLength(4); expect(calls.filter(call => call.url?.endsWith('/delete'))).toHaveLength(1);
     expect(calls.some(call => call.url?.endsWith('/cleanup'))).toBe(false);

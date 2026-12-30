@@ -20,6 +20,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.required_fields import refuse_blank
 from app.modules.gateway.models import (
     CanonicalVLAN,
     ManagementState,
@@ -27,7 +28,11 @@ from app.modules.gateway.models import (
     VLANTemplate,
 )
 from app.modules.gateway.schemas import TEMPLATE_DHCP_OPTIONS, template_dhcp
-from app.modules.gateway.services.canonical_service import RANGE_ENDS, in_subnet
+from app.modules.gateway.services.canonical_service import (
+    RANGE_ENDS,
+    in_subnet,
+    refuse_unknown_site,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -177,16 +182,7 @@ class TemplateService:
         created_by: UUID | None = None,
     ) -> VLANTemplate:
         """Create a new VLAN template."""
-        # Check for duplicate name within org
-        dup = await self.db.execute(
-            select(VLANTemplate).where(
-                VLANTemplate.organization_id == org_id,
-                VLANTemplate.name == name,
-                VLANTemplate.deleted_at.is_(None),
-            )
-        )
-        if dup.scalar_one_or_none() is not None:
-            raise TemplateConflictError(f"Template '{name}' already exists in this organization")
+        await self._refuse_name_in_use(org_id, name)
 
         tmpl = VLANTemplate(
             organization_id=org_id,
@@ -206,6 +202,21 @@ class TemplateService:
         await self.db.refresh(tmpl)
         logger.info("Created VLAN template '%s' (VLAN %d) for org %s", name, vlan_id, org_id)
         return tmpl
+
+    async def _refuse_name_in_use(self, org_id: UUID, name: str) -> None:
+        """An organization's templates each have a name of their own. ``limit``: an edit
+        before this check could give two of them the same one."""
+        dup = await self.db.execute(
+            select(VLANTemplate)
+            .where(
+                VLANTemplate.organization_id == org_id,
+                VLANTemplate.name == name,
+                VLANTemplate.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        if dup.scalar_one_or_none() is not None:
+            raise TemplateConflictError(f"Template '{name}' already exists in this organization")
 
     # ── Update ───────────────────────────────────────────────────────────
 
@@ -231,6 +242,16 @@ class TemplateService:
             "dhcp_options",
             "settings",
         }
+        # What an edit changes is held to what a new template is held to (E1725); what it
+        # sends back as it is stored is not.
+        refuse_blank(fields, tmpl, "name")
+        if (name := fields.get("name")) is not None and name != tmpl.name:
+            await self._refuse_name_in_use(org_id, name)
+        purpose = fields.get("purpose")
+        if purpose not in (None, tmpl.purpose, *VLANPurpose):
+            raise TemplateInvalidError(
+                f"A template's purpose is one of {', '.join(VLANPurpose)}. Nothing was saved"
+            )
         # Fields whose DB column is nullable (None is a valid value)
         _nullable = {"description"}
 
@@ -281,6 +302,7 @@ class TemplateService:
         tag already exists at the site.
         """
         tmpl = await self.get_template(template_id, org_id=org_id)
+        await refuse_unknown_site(self.db, site_id, org_id)
         subnet, gateway = _addresses(tmpl)
         dhcp, self.left_out = _dhcp(tmpl, subnet)
         if self.left_out:

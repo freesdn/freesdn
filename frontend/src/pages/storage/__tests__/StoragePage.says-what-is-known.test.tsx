@@ -103,7 +103,7 @@ describe('what was not read', () => {
   it('one kind of task that was not read leaves the others and is marked', async () => {
     Object.assign(inventory, { unread: ['replication'], data_protection: { snapshot_tasks: 2, replication: null, cloudsync: 1 } });
     await open();
-    expect(screen.getByText('2 snapshot · ? replication · 1 cloud')).toBeInTheDocument();
+    expect(screen.getByText('Snapshots: 2 · Replication: ? · Cloud: 1')).toBeInTheDocument();
   });
 
   it('no task among those that were read is not "no tasks"', async () => {
@@ -126,7 +126,7 @@ describe('pools and disks', () => {
     inventory.pools[0].scrub = { function: 'RESILVER', state: 'SCANNING', errors: 0, percentage: 46.2, finished_at_ms: null };
     await open();
     expect(screen.getByText(/^Rebuild running/)).toHaveTextContent('46.2%');
-    const scrub = screen.getByRole('button', { name: 'Scrub' });
+    const scrub = screen.getByRole('button', { name: `Scrub: ${inventory.pools[0].name}` });
     expect(scrub).toBeDisabled();
     expect(scrub).toHaveAttribute('title', 'A rebuild is running');
   });
@@ -149,10 +149,17 @@ describe('pools and disks', () => {
 });
 
 describe('writes', () => {
+  it('the three tables have a search field of their own name', async () => {
+    await open();
+    for (const what of ['Search disks…', 'Search datasets…', 'Search snapshots…']) expect(screen.getByPlaceholderText(what)).toBeInTheDocument();
+  });
+
   it('without storage.write the buttons are off and say why', async () => {
     signIn(['storage.view']);
     await open();
-    for (const name of ['New pool', 'New dataset', 'Scrub']) {
+    const pool = inventory.pools[0].name;
+    // The buttons of a pool, a dataset and a snapshot name it.
+    for (const name of ['New pool', 'New dataset', `Scrub: ${pool}`, `Dataset: ${pool}`, `Snapshot: ${inventory.datasets[0].id}`, `Delete ${inventory.snapshots[0].id}`]) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
       expect(screen.getByRole('button', { name })).toHaveAttribute('title', 'Changes here need the storage.write permission, which site admins and above have.');
     }
@@ -189,9 +196,9 @@ it('does not call the boot disks unassigned', async () => {
   ];
   await open();
   const row = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
-  expect(await row('boot0')).toHaveTextContent('in use');
-  expect(await row('free0')).toHaveTextContent('unassigned');
-  expect(await row('asked0')).not.toHaveTextContent(/unassigned|in use/);
+  expect(await row('boot0')).toHaveTextContent('In use');
+  expect(await row('free0')).toHaveTextContent('Unassigned');
+  expect(await row('asked0')).not.toHaveTextContent(/unassigned|in use/i);
 });
 
 describe('redundancy', () => {

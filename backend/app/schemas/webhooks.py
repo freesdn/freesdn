@@ -104,7 +104,7 @@ class WebhookUpdate(BaseSchema):
     secret: str | None = Field(None, max_length=512)
     verify_ssl: bool | None = None
 
-    @field_validator("name", "event_types", "enabled", "verify_ssl")
+    @field_validator("name", "url", "event_types", "enabled", "verify_ssl")
     @classmethod
     def _required_fields_cannot_be_cleared(cls, v: Any) -> Any:
         # Runs for a field that is sent, never for one left out. A webhook always has

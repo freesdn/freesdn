@@ -41,6 +41,7 @@ from app.adapters.base import (
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import AdapterReadOnlyError as _BaseAdapterReadOnlyError
 from app.adapters.http_utils import CircuitBreaker
+from app.core.controller_diagnostics import NOTHING_CONTACTED
 from app.core.http_client import build_async_client
 from app.core.url_secrets import exception_text
 
@@ -374,9 +375,8 @@ class GrandstreamAdapter(BaseAdapter):
         Test that we can reach at least one registered phone.
         """
         if not self._phones:
-            return AdapterResult.ok(
-                message="No phones registered yet — adapter ready for phone registration"
-            )
+            # It was a success, and so any address was "Connection successful" (E1790).
+            return AdapterResult.fail(NOTHING_CONTACTED, error_code="NOTHING_CONTACTED")
 
         successes = 0
         errors: list[str] = []

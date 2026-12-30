@@ -40,7 +40,8 @@ it.each([
   expect(toggle).toBeChecked();
   await user.click(toggle);
   await user.click(screen.getByRole('button', { name: /^Save/ }));
-  expect(await screen.findByText(done)).toBeInTheDocument();
+  // Announced too, not only drawn.
+  expect((await screen.findByText(done)).closest('[role="status"]')).not.toBeNull();
   await waitFor(() => expect(screen.getByRole('switch', { name: label })).toBeEnabled());
   expect(screen.getByRole('switch', { name: label })).not.toBeChecked();
   await user.click(screen.getByRole('switch', { name: label }));

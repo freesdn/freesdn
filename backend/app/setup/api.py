@@ -10,6 +10,7 @@ All endpoints are public (no JWT required) but guarded by a
 """
 
 import logging
+from collections.abc import Sequence
 from typing import Annotated, Any
 
 from fastapi import (
@@ -29,6 +30,7 @@ from app.core.url_secrets import reply_text
 logger = logging.getLogger(__name__)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import with_parent
 
 from app.core.dependencies import (
     CurrentUser,
@@ -36,7 +38,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
 )
 from app.db.session import get_session
-from app.models.core import User, UserRole
+from app.models.core import Organization, Site, User, UserRole
 from app.setup.schemas import (
     AdminCreateRequest,
     AdminCreateResponse,
@@ -521,14 +523,37 @@ async def install_sample_data_endpoint(
     service: SetupService = Depends(require_setup_authorized),
 ) -> SampleDataResponse:
     """Install realistic sample data so users can explore the UI."""
-    try:
-        from app.setup.sample_data import install_sample_data
+    from app.setup.sample_data import SAMPLE_SITE_SLUGS, install_sample_data
 
+    # Both answered 200 with success: false and a hidden reason (E1683).
+    organization = await service.db.get(Organization, request.organization_id)
+    sites: Sequence[Site] = []
+    if organization is not None and organization.deleted_at is None:
+        its_sites = select(Site).where(
+            with_parent(organization, Organization.sites), Site.deleted_at.is_(None)
+        )
+        sites = (await service.db.scalars(its_sites)).all()
+    if request.site_id not in {site.id for site in sites}:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail="There is no such site in this organization; nothing was installed.",
+        )
+    if any(site.slug in SAMPLE_SITE_SLUGS for site in sites):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=(
+                "This organization already has one of the sites the sample data brings "
+                f"({', '.join(SAMPLE_SITE_SLUGS)}); nothing was installed."
+            ),
+        )
+    try:
         result = await install_sample_data(
             service.db,
             request.organization_id,
             request.site_id,
         )
+        if not result.success:
+            raise RuntimeError("the sample data was not installed")  # logged where it failed
         await service.db.commit()
         return result
     except Exception as exc:

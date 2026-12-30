@@ -81,6 +81,16 @@ it('opens the row menu, and Edit opens the form', async () => {
   expect(await screen.findByRole('dialog', { name: 'Edit role' })).toBeInTheDocument();
 });
 
+it('names the role that was deleted', async () => {
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole('button', { name: 'Actions for Night shift' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByText('"Night shift" deleted')).toBeInTheDocument();
+  expect(writes).toEqual([{ method: 'delete', path: '/roles/night' }]);
+});
+
 it('asks before a bulk delete, for the custom roles only', async () => {
   const user = userEvent.setup();
   open();

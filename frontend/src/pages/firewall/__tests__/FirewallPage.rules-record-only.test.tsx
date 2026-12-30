@@ -9,7 +9,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import FirewallPage from '../FirewallPage';
 import { renderWithProviders } from '@/test-utils';
@@ -29,9 +29,6 @@ vi.mock('@/lib/api', async () => {
       getNATRules: vi.fn().mockResolvedValue({ data: [] }),
       getVPNTunnels: vi.fn().mockResolvedValue({ data: [] }),
       getVPNStats: vi.fn().mockResolvedValue({ data: null }),
-      getAlerts: vi.fn().mockResolvedValue({ data: [] }),
-      getAlertStats: vi.fn().mockResolvedValue({ data: null }),
-      getLogs: vi.fn().mockResolvedValue({ data: [] }),
     },
     sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) },
   };
@@ -47,14 +44,18 @@ it('says the rules are not sent to a gateway and leads to the gateways', async (
 });
 
 it('shows the rules read-only: no edit or delete', async () => {
-  const user = userEvent.setup();
   renderWithProviders(<FirewallPage />, { initialPath: '/firewall/rules' });
   expect(await screen.findByText('Allow web')).toBeInTheDocument();
   expect(screen.getByText(/The list is read-only\./)).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'More actions' }));
-  expect(await screen.findByRole('menuitem', { name: /logs/i })).toBeInTheDocument();
-  expect(screen.queryByRole('menuitem', { name: /edit/i })).not.toBeInTheDocument();
-  expect(screen.queryByRole('menuitem', { name: /delete/i })).not.toBeInTheDocument();
+  // The row's menu held one item, "View logs", which led to a list that nothing fills.
+  expect(screen.queryByRole('button', { name: /^Actions for/ })).not.toBeInTheDocument();
+});
+
+it('uses the tight rows: at the wide size the last digits of the hits stood outside the card', async () => {
+  renderWithProviders(<FirewallPage />, { initialPath: '/firewall/rules' });
+  const row = (await screen.findByText('Allow web')).closest('tr')!;
+  const wide = within(row).getAllByRole('cell').filter((cell) => cell.classList.contains('px-4'));
+  expect(wide).toEqual([]);
 });
 
 it('nothing in the UI writes a rule book record again', () => {

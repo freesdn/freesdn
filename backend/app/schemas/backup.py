@@ -118,6 +118,24 @@ def _validate_storage_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
     return v
 
 
+#: The kinds of backup a caller may ask for. The snapshot before a restore,
+#: "rollback_slot", is made by the service alone.
+BACKUP_TYPES = ("full", "device_config", "site_config", "database", "manual", "scheduled")
+
+
+def _need_a_name(v: str | None) -> str | None:
+    """A null in an update still means "not sent" (E333)."""
+    if v is not None and not v.strip():
+        raise ValueError("A name is needed.")
+    return v
+
+
+def _known_backup_type(v: str) -> str:
+    if v not in BACKUP_TYPES:
+        raise ValueError(f"Unknown backup type. Use one of: {', '.join(BACKUP_TYPES)}.")
+    return v
+
+
 # =============================================================================
 # Storage Location Schemas
 # =============================================================================
@@ -172,6 +190,20 @@ class StorageLocationCreate(BaseSchema):
         ),
     )
 
+    _name = field_validator("name")(_need_a_name)
+
+    @field_validator("storage_type")
+    @classmethod
+    def _known_storage_type(cls, v: str) -> str:
+        """One this server cannot write to was saved, and each backup to it failed (E1678)."""
+        from app.services.backup import SUPPORTED_STORAGE_TYPES
+        from app.services.backup_transport import LOCAL_PATH_STORAGE_TYPES
+
+        known = {str(kind["id"]) for kind in SUPPORTED_STORAGE_TYPES} | LOCAL_PATH_STORAGE_TYPES
+        if v not in known:
+            raise ValueError(f"Unknown storage type. Use one of: {', '.join(sorted(known))}.")
+        return v
+
     @field_validator("config")
     @classmethod
     def _cap_config(cls, v: dict[str, Any]) -> dict[str, Any]:
@@ -203,6 +235,8 @@ class StorageLocationUpdate(BaseSchema):
             "Never returned in API responses."
         ),
     )
+
+    _name = field_validator("name")(_need_a_name)
 
     @field_validator("config")
     @classmethod
@@ -303,6 +337,9 @@ class BackupCreate(BaseSchema):
     include_secrets: bool = False
     passphrase: str | None = Field(None, min_length=12, max_length=512)
     retention_days: int = Field(30, ge=1, le=3650)
+
+    _name = field_validator("name")(_need_a_name)
+    _backup_type = field_validator("backup_type")(_known_backup_type)
 
 
 class BackupResponse(BaseSchema):
@@ -418,6 +455,9 @@ class BackupScheduleCreate(BaseSchema):
     retention_days: int = Field(30, ge=1, le=3650)
     max_backups: int = Field(10, ge=1, le=1000)
 
+    _name = field_validator("name")(_need_a_name)
+    _backup_type = field_validator("backup_type")(_known_backup_type)
+
     @field_validator("cron_expression")
     @classmethod
     def _validate_cron(cls, v: str) -> str:
@@ -454,6 +494,8 @@ class BackupScheduleUpdate(BaseSchema):
     retention_days: int | None = Field(None, ge=1, le=3650)
     max_backups: int | None = Field(None, ge=1, le=1000)
     is_enabled: bool | None = None
+
+    _name = field_validator("name")(_need_a_name)
 
     @field_validator("cron_expression")
     @classmethod
@@ -525,8 +567,7 @@ class RestoreRequest(BaseSchema):
     # contributor ids to restore (e.g. ["core", "voip"]). None = restore
     # every contributor present in the archive. An empty list is rejected
     # (it would be a no-op restore — the caller almost certainly meant
-    # None). Unknown ids are ignored by the dispatch (a contributor not
-    # in the archive simply reports "missing").
+    # None). So is an id the archive does not have.
     contributors: list[str] | None = Field(None, max_length=64)
     # Required to restore a Full (.fsdnvault) backup — the operator passphrase the
     # archive was sealed under. Ignored for a config snapshot (.fsdn).

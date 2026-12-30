@@ -8,9 +8,13 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { createInstance, type BackendModule } from 'i18next';
+import { Suspense } from 'react';
+import { I18nextProvider } from 'react-i18next';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
+import common from '../../../../public/locales/en/common.json';
 import { CameraAccessPanel } from '../CameraAccessPanel';
 
 const oldAdapter = api.defaults.adapter;
@@ -64,9 +68,23 @@ it('asks by name before a grant is taken away when the e-mail is withheld', asyn
   const user = userEvent.setup();
   renderWithProviders(<CameraAccessPanel cameraId="cam-1" cameraName="Lobby" />);
   await screen.findByText('Riley Okafor');
-  await user.click(screen.getByRole('button', { name: /Revoke/ }));
+  expect(screen.getByRole('combobox', { name: 'Access level of Riley Okafor' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Revoke the access of Riley Okafor' }));
   expect(await screen.findByRole('alertdialog')).toHaveTextContent(/Riley Okafor/);
   expect(screen.getByRole('alertdialog')).not.toHaveTextContent(people[0].id);
+});
+
+it('keeps the page and the focus while the names of the roles are still being loaded', async () => {
+  // The camera page has not loaded the "users" texts yet: opening the form took the whole page away for a moment.
+  const backend: BackendModule = { type: 'backend', init: () => {}, read: (_lng, ns, done) => { if (ns === 'common') done(null, common); } };
+  const i18n = createInstance();
+  void i18n.use(backend).init({ lng: 'en', fallbackLng: 'en', ns: ['common', 'cameras'], defaultNS: 'common', partialBundledLanguages: true, resources: { en: { cameras: {} } }, react: { useSuspense: true } });
+  const user = userEvent.setup();
+  renderWithProviders(<I18nextProvider i18n={i18n}><Suspense fallback={<p>The page is loading</p>}><CameraAccessPanel cameraId="cam-1" cameraName="Lobby" /></Suspense></I18nextProvider>);
+  await user.click((await screen.findAllByRole('button', { name: 'Grant access' }))[0]);
+  expect(screen.queryByText('The page is loading')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  expect(screen.getByRole('combobox', { name: 'User' })).toBeInTheDocument();
 });
 
 it('says when there is nobody to choose', async () => {

@@ -35,7 +35,7 @@ describe.each(walls)('%s', (_name, page, path) => {
   it('keeps its tiles when a refresh fails', async () => {
     const { queryClient } = renderWithProviders(page, { initialPath: path });
     await waitFor(() => expect(onWall()).toEqual(['Camera 01', 'Camera 02', 'Camera 03']));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Camera 01 from the wall' }));
     expect(onWall()).toEqual(['Camera 02', 'Camera 03']);
     failing = true;
     await act(async () => { await queryClient.refetchQueries().catch(() => {}); });
@@ -48,13 +48,15 @@ describe.each(walls)('%s', (_name, page, path) => {
     failing = true;
     renderWithProviders(page, { initialPath: path });
     expect(await screen.findByText(/failed to load|could not/i)).toBeInTheDocument();
+    // A list that was not read has no counts (walk of 2026-12-29: "0 cameras available", "0/0 online").
+    expect(screen.queryByText(/0 cameras available|0\/0 online/)).toBeNull();
   });
 });
 
 it('Enlarge on the display wall opens the live view', async () => {
   renderWithProviders(<CameraDisplayWall />, { initialPath: '/cameras/display?cameras=cam-1,cam-2' });
   await waitFor(() => expect(onWall()).toHaveLength(2));
-  fireEvent.click(screen.getAllByRole('button', { name: 'Enlarge' })[1]);
+  fireEvent.click(screen.getByRole('button', { name: 'Enlarge Camera 02' }));
   expect((await screen.findByRole('dialog')).textContent).toContain('Camera 02');
 });
 

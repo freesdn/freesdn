@@ -16,12 +16,16 @@ DETAILS_NOT_READ = (
     "The devices were read, but not their ports, networks, Wi-Fi and clients. "
     "The next sync asks again."
 )
+#: Said of a Grandstream controller: FreeSDN talks to each phone by itself, under VoIP, so
+#: nothing is ever contacted through such an entry (E1790).
+NOTHING_CONTACTED = "Nothing was contacted. Phones are added under VoIP, not as a controller."
 
 _SAFE_ERRORS = frozenset(
     {
         CONTROLLER_ERROR,
         CONNECTION_FAILED,
         DETAILS_NOT_READ,
+        NOTHING_CONTACTED,
         "Connection test failed",
         "Discovery failed; verify controller connectivity and configuration.",
         "Previous discovery failure",

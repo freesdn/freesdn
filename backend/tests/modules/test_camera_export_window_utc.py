@@ -107,6 +107,7 @@ async def test_the_export_says_how_its_window_allowed_for_the_recorder_clock(mon
     assert headers["X-Export-Recorder-Clock-Measured-At"] == "2026-12-07T10:05:03Z"
     logged = record.await_args.kwargs["extra_metadata"]["recorder_clock"]
     assert logged == clock.details(start, end)
+    assert headers["X-Export-Recorder-Clock-Note"] == logged["recorder_clock_note"]  # E1747
     assert [c async for c in response.body_iterator] == [b"mp4"]
     assert overlays[0].endswith("recorder clock -809 s")
 

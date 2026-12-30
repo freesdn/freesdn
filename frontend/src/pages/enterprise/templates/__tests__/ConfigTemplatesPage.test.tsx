@@ -107,3 +107,12 @@ it('offers no change to an account that may only look', async () => {
     useAuthStore.setState({ user: before });
   }
 });
+
+it('shows the device type of a stored template that is not one of the usual four', async () => {
+  // The field was empty, as if the template had no type.
+  vi.mocked(enterpriseApi.listTemplates).mockResolvedValue({ data: [{ ...templates[0], device_type: 'voip_phone' }] } as never);
+  const user = await renderPage();
+  await user.click(screen.getByRole('button', { name: /^Edit/ }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByRole('combobox', { name: 'Device type' })).toHaveTextContent(/phone/i);
+});

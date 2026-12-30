@@ -9,7 +9,7 @@
       "no": "No",
       "unknown": "Desconocido",
       "unknownLower": "desconocido",
-      "notServed": "Este controlador no ofrece estos datos.",
+      "notServed": "FreeSDN no puede leer esto de este controlador.",
       "auto": "Automático",
       "ch": "Can.",
       "cancel": "Cancelar",
@@ -199,7 +199,7 @@
     },
     "rfHealth": {
       "noController": "No hay controlador disponible para los datos de RF.",
-      "loadError": "No se pudieron cargar los datos de salud de RF. El controlador puede no estar accesible o esta función puede no ser compatible.",
+      "loadError": "No se pudieron cargar los datos de estado de RF. El controlador puede no estar accesible o esta función puede no ser compatible.",
       "noChannelDataTitle": "Sin datos de canal",
       "noChannelDataDescription": "Los datos de utilización de canal aún no están disponibles. Estos datos se recopilan durante el funcionamiento del AP.",
       "utilization": "Utilización",

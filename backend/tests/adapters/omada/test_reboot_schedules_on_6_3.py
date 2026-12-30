@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app.adapters.omada.exceptions import OmadaApiError
+from app.adapters.omada.exceptions import OmadaApiError, OmadaNotFoundError
 from tests.adapters.omada.test_lan_writes_on_6_3 import FakeLanController, _adapter
 from tests.adapters.omada.test_mail_server_on_6_3 import (
     _forget_unsupported_endpoints,  # noqa: F401
@@ -294,6 +294,16 @@ async def test_a_delete_goes_to_the_6_3_path(fake):
 
     assert fake.sent[-1][:2] == ("DELETE", f"{SCHEDULES}/rs-fake-1")
     assert fake.schedules == {}
+
+
+async def test_a_schedule_that_the_controller_does_not_have_is_not_deleted(fake):
+    """E1729: 6.3 answers -1001 for it, and the page said the values were wrong."""
+    client = (await _adapter())._client
+
+    with pytest.raises(OmadaNotFoundError):
+        await client.delete_reboot_schedule(SITE, "rs-fake-9")
+
+    assert fake.sent == []
 
 
 async def test_the_next_read_sees_the_change(fake):

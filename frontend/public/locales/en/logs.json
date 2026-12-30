@@ -67,7 +67,7 @@
         "platformOnly": "Platform admins only"
       },
       "activity": {
-        "title": "7-Day activity",
+        "title": "7-day activity",
         "description": "Events, errors, and warnings per day",
         "legendTotal": "Total",
         "legendErrors": "Errors",

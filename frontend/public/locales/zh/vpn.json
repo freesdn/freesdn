@@ -68,9 +68,8 @@
       "connect": "使用身份验证密钥连接"
     },
     "advanced": {
-      "show": "显示",
-      "hide": "隐藏",
-      "label": "高级选项"
+      "show": "显示高级选项",
+      "hide": "隐藏高级选项"
     },
     "options": {
       "acceptRoutes": {
@@ -242,7 +241,8 @@
       "enabled": "已启用",
       "disabled": "已禁用",
       "unknown": "未知",
-      "checking": "正在检查…"
+      "checking": "正在检查…",
+      "named": "{{action}}：{{name}}"
     },
     "reconnect": {
       "lastError": "上次错误：",
@@ -256,8 +256,8 @@
       "notChecked": "未检查",
       "title": "健康历史",
       "uptime": "在线时长：",
-      "avg": "平均：{{value}}ms",
-      "max": "最大：{{value}}ms",
+      "avg": "平均：{{value}} ms",
+      "max": "最大：{{value}} ms",
       "loadError": "加载健康历史失败",
       "noData": "此时间范围内无健康检查数据",
       "healthy": "健康",
@@ -320,7 +320,8 @@
       "recordOnly": "FreeSDN 无法连接此类型。该条目仅作为记录保存。",
       "providerFixed": "已有连接的提供商无法更改。",
       "configKeepHelp": "已保存的配置不会显示。留空可保留它，粘贴完整配置可替换它。",
-      "setupKeyKeepHelp": "已保存的密钥不会显示。留空可保留它。"
+      "setupKeyKeepHelp": "已保存的密钥不会显示。留空可保留它。",
+      "generic": "通用"
     },
     "deleteDialog": {
       "takesDown": "FreeSDN 会先断开此 VPN。只能通过它访问的设备将离线；如果您也是通过它连接的，您的连接同样会中断。",
@@ -330,7 +331,7 @@
       "deleteFailed": "删除连接失败",
       "title": "删除 VPN 连接",
       "confirmPrefix": "确定要删除",
-      "confirmSuffix": "吗？此操作无法撤销。",
+      "confirmSuffix": " 吗？此操作无法撤销。",
       "deleting": "删除中…"
     },
     "tailscaleNode": {
@@ -397,7 +398,7 @@
     },
     "toasts": {
       "pingResult": "Ping 结果",
-      "reachable": "可达 ({{latency}}ms)",
+      "reachable": "可达 ({{latency}} ms)",
       "unreachable": "不可达",
       "operationFailed": "操作失败",
       "success": "成功",
@@ -447,7 +448,9 @@
     },
     "coexistence": {
       "title": "已同时配置 Tailscale 和 NetBird",
-      "body": "两个覆盖网络都使用 100.64.0.0/10 网段，在同一主机上可能冲突。FreeSDN 会自动以 --netfilter-mode=off 运行 Tailscale 使其共存。权衡：关闭 netfilter 后，Tailscale 的出口节点（exit-node）和子网路由将无法工作；如需使用，请设置 FREESDN_TAILSCALE_NETFILTER_MODE=on 并接受与 NetBird 冲突的风险。如果某个网络中的设备无法访问，请重新连接 Tailscale，并避免两个网络之间的对等 IP 重叠。"
+      "body": "两个网络都使用 100.64.0.0/10 地址段。为了让它们在同一主机上运行，FreeSDN 以 --netfilter-mode=off 启动 Tailscale。",
+      "more": "这会带来什么变化",
+      "tradeOff": "关闭 netfilter 后，Tailscale 的出口节点和子网路由将无法工作。如需使用，请设置 FREESDN_TAILSCALE_NETFILTER_MODE=on；此时 Tailscale 和 NetBird 可能互相干扰。如果某个网络中的设备无法访问，请重新连接 Tailscale，并检查两个网络中没有重复使用的地址。"
     },
     "stats": {
       "activeConnections": "活动连接",

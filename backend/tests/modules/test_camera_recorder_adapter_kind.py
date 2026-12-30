@@ -178,6 +178,9 @@ THROUGH_ITS_RECORDER = {
     ),
 }
 
+#: Only Hikvision's API finds these by time.
+FOOTAGE = ("recorded-frame", "timeline", "recorded-video")
+
 
 @pytest.mark.parametrize(
     ("device_type", "vendor", "camera_vendor", "kind"),
@@ -193,6 +196,11 @@ THROUGH_ITS_RECORDER = {
         # "hikvision" is only the type of a recorder saved without one.
         ("hikvision", "Dahua", None, ONVIFAdapter),
         ("hikvision", "unifi_protect", None, UniFiProtectAdapter),
+        # Names a Hikvision recorder may be sold under; see FOOTAGE.
+        ("hikvision", "Annke", None, ONVIFAdapter),
+        ("hikvision", "Annke", "Acme", ONVIFAdapter),
+        ("hikvision", "House brand", None, ONVIFAdapter),
+        ("onvif", "Annke", None, ONVIFAdapter),
     ],
 )
 @pytest.mark.parametrize("use", THROUGH_ITS_RECORDER)
@@ -204,9 +212,13 @@ async def test_a_camera_is_reached_through_its_recorder_s_own_kind(
     camera_vendor: str | None,
     kind: type,
 ) -> None:
+    """E1198. E1270: a camera behind an Annke, which the polls read over Hikvision's API, had
+    no timeline, as that was looked for over ONVIF."""
     nvr = _recorder(device_type, vendor)
     if use in ("timeline", "recorded-video") and not (vendor or camera_vendor):
         kind = HikvisionAdapter  # what these two always took when nothing is named
+    if use in FOOTAGE and device_type == "hikvision" and vendor in ("Annke", "House brand"):
+        kind = HikvisionAdapter
     camera = SimpleNamespace(
         id=uuid4(),
         organization_id=nvr.organization_id,

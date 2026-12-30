@@ -5,7 +5,8 @@ E983, E984), an uninstall whose hook or commit fails (E902), a hook that hides i
 error (E1005), a stop that fails or hangs (E903, E986), a start that fails (E901), the way
 out of a failed recovery (E904), an enable of a plugin whose files are refused (E951), the
 time an update has (E982, E1021, E1026), one that ended with its process (E987, E1025), one
-installed again on another worker (E933), and a caller who may not (E1040).
+installed again on another worker (E933), a caller who may not (E1040), a WebSocket route
+(E1282), a route without a guard (E1592), and the routes of a router inside (E1593).
 
 The real loader, archives and files in a temporary folder, and PostgreSQL.
 """
@@ -35,6 +36,8 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app import main
 from app.api.v1.endpoints import marketplace
@@ -172,6 +175,222 @@ async def test_on_install_runs_on_a_first_install_only(world) -> None:
     await w.loader.uninstall_plugin(PLUGIN, w.db)
     await w.loader.install_plugin(_archive("1.2.0"), w.db, w.person.id)
     assert await _installed_calls(w) == ["1.0.0", "1.2.0"]
+
+
+# ── E1282 ────────────────────────────────────────────────────────────────────
+
+LIVE = """
+    def get_router(self):
+        from fastapi import APIRouter, WebSocket
+
+        router, inner = APIRouter(), APIRouter()
+
+        @router.get("/state")
+        async def state() -> dict:
+            return {}
+
+        async def live(websocket: WebSocket) -> None:
+            await websocket.accept()
+            await websocket.close()
+
+        %s
+        return router
+"""
+SOCKETS = {
+    "FastAPI's": 'router.add_api_websocket_route("/live", live)',
+    "Starlette's": 'router.add_websocket_route("/live", live)',
+    "in a router inside": (
+        'inner.add_api_websocket_route("/live", live); router.include_router(inner)'
+    ),
+}
+
+
+@pytest.mark.parametrize("socket", SOCKETS.values(), ids=SOCKETS)
+async def test_a_plugin_with_a_websocket_route_is_not_installed(world, socket) -> None:
+    """E1282: it was installed without a word, and each call of the route broke off with an
+    error in the server log."""
+    w, person = world, world.person.id
+    with pytest.raises(PluginLoadError, match=r"has a WebSocket route \(/live\)"):
+        await w.loader.install_plugin(_archive("1.0.0", after=LIVE % socket), w.db, person)
+    assert _folders() == []
+    assert (await w.db.scalar(select(func.count()).select_from(InstalledPlugin))) == 0
+
+    await w.loader.install_plugin(_archive("1.0.0", after=LIVE % "pass"), w.db, person)
+    with pytest.raises(PluginLoadError, match=r"has a WebSocket route \(/live\)"):
+        await w.loader.upgrade_plugin(PLUGIN, _archive("1.1.0", after=LIVE % socket), w.db, person)
+    row = await _row(w)
+    assert (row.status, row.version) == ("installed", "1.0.0")
+
+
+@pytest.mark.parametrize("socket", SOCKETS.values(), ids=SOCKETS)
+async def test_a_websocket_route_from_before_is_left_out(world, socket, caplog) -> None:
+    """E1282: a plugin that is installed already keeps its HTTP routes. Starlette's own kind
+    of WebSocket route has no guard, and answered without a login."""
+    w = world
+    await w.loader.install_plugin(_archive("1.0.0"), w.db, w.person.id)
+    code = CODE.format(version="1.0.0", hook="pass", after=LIVE % socket)
+    (loader_module.PLUGIN_DIR / PLUGIN / "plugin.py").write_text(code)
+    app = FastAPI()
+    after_a_restart = PluginLoader()
+
+    await after_a_restart.load_all_plugins(w.db)
+    after_a_restart.register_plugin_routes(app, PLUGIN)
+
+    client = TestClient(app)
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(f"/api/v1/{PLUGIN}/live"):
+        pass
+    [said] = [r.getMessage() for r in caplog.records if "WebSocket route" in r.getMessage()]
+    assert PLUGIN in said and "/live" in said
+    app.dependency_overrides[get_session] = lambda: w.db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as http:
+        assert (await http.get(f"/api/v1/{PLUGIN}/state")).status_code == 401
+
+
+# ── E1592 ────────────────────────────────────────────────────────────────────
+
+OPEN = """
+    def get_router(self):
+        from fastapi import APIRouter, FastAPI
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route
+
+        router, inner, sub = APIRouter(), APIRouter(), FastAPI()
+        inside = PlainTextResponse("inside")
+
+        @router.get("/state")
+        async def state() -> dict:
+            return {}
+
+        async def answer(request=None):
+            return inside
+
+        sub.get("/")(state)
+        %s
+        return router
+"""
+#: How a route is made, its name in the refusal, and an address that it answers.
+UNGUARDED = {
+    "add_route": ('router.add_route("/open", answer)', "/open", "/open"),
+    "a Route": ('router.routes.append(Route("/open", answer))', "/open", "/open"),
+    "a mounted answer": ('router.mount("/open", inside)', "/open", "/open/x"),
+    "a mounted app": ('router.mount("/open", sub)', "/open", "/open/"),
+    "a Host": ('router.host("t", inside)', "t", "/open"),
+    "in a router included twice": (
+        'inner.add_route("/open", answer); router.include_router(inner, prefix="/a"); '
+        'router.include_router(inner, prefix="/b")',
+        "/open",
+        "/b/open",
+    ),
+}
+
+
+@pytest.mark.parametrize(("route", "named", "_"), UNGUARDED.values(), ids=UNGUARDED)
+async def test_a_plugin_with_a_route_without_a_guard_is_not_installed(
+    world, route, named, _
+) -> None:
+    """E1592: only FastAPI's own routes take the guard that asks for the login."""
+    w, person = world, world.person.id
+    refused = rf"not one of FastAPI's own \({named}\), and nothing would ask for a login"
+    with pytest.raises(PluginLoadError, match=refused):
+        await w.loader.install_plugin(_archive("1.0.0", after=OPEN % route), w.db, person)
+    assert _folders() == []
+    assert (await w.db.scalar(select(func.count()).select_from(InstalledPlugin))) == 0
+
+    await w.loader.install_plugin(_archive("1.0.0", after=OPEN % "pass"), w.db, person)
+    with pytest.raises(PluginLoadError, match=refused):
+        await w.loader.upgrade_plugin(PLUGIN, _archive("1.1.0", after=OPEN % route), w.db, person)
+    row = await _row(w)
+    assert (row.status, row.version) == ("installed", "1.0.0")
+
+
+async def test_a_refusal_names_every_route_at_once(world) -> None:
+    code = LIVE % (
+        'router.add_websocket_route("/live", live); router.add_route("/a", state); '
+        'router.mount("/b", state)'
+    )
+    with pytest.raises(PluginLoadError, match=r"WebSocket route \(/live\).* own \(/a, /b\)"):
+        await world.loader.install_plugin(_archive("1.0.0", after=code), world.db, world.person.id)
+
+
+@pytest.mark.parametrize(("route", "named", "address"), UNGUARDED.values(), ids=UNGUARDED)
+async def test_a_route_without_a_guard_from_before_is_left_out(
+    world, route, named, address, caplog
+) -> None:
+    """E1592: it answered everybody, without a login. The plugin keeps its other routes."""
+    w = world
+    await w.loader.install_plugin(_archive("1.0.0"), w.db, w.person.id)
+    code = CODE.format(version="1.0.0", hook="pass", after=OPEN % route)
+    (loader_module.PLUGIN_DIR / PLUGIN / "plugin.py").write_text(code)
+    app = FastAPI()
+    app.dependency_overrides[get_session] = lambda: w.db
+    after_a_restart = PluginLoader()
+
+    await after_a_restart.load_all_plugins(w.db)
+    after_a_restart.register_plugin_routes(app, PLUGIN)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as http:
+        reply = await http.get(f"/api/v1/{PLUGIN}{address}")
+        assert (reply.status_code, "inside" in reply.text) == (404, False)
+        assert (await http.get(f"/api/v1/{PLUGIN}/state")).status_code == 401
+    [said] = [r.getMessage() for r in caplog.records if "is left out" in r.getMessage()]
+    assert f"Plugin {PLUGIN}: its route {named} is left out" in said
+
+
+# ── E1593 ────────────────────────────────────────────────────────────────────
+
+INSIDE = """
+    def get_router(self):
+        import asyncio
+
+        from fastapi import APIRouter
+
+        router, inner, innermost = APIRouter(), APIRouter(), APIRouter()
+
+        @innermost.get("/breaks")
+        async def breaks() -> dict:
+            raise RuntimeError("always")
+
+        @innermost.get("/hangs")
+        async def hangs() -> dict:
+            await asyncio.sleep(5)
+            return {}
+
+        @inner.get("/devices")
+        async def devices() -> int:
+            return len(await self.ctx.devices.list())
+
+        inner.include_router(innermost, prefix="/deep")
+        router.include_router(inner, prefix="/in")
+        return router
+"""
+
+
+async def test_a_route_of_a_router_inside_counts_as_any_other(world, healthy, monkeypatch) -> None:
+    """E1593: its failures and its time were nobody's: a plugin that broke at every request was
+    never paused, and one that hung held the request for good."""
+    w = world
+    archive = _archive("1.0.0", after=INSIDE, permissions=DECLARED)
+    async with await _served(w, archive, lambda: _person(w, "device:read")) as client:
+        assert (await client.get("/in/devices")).json() == 0
+        monkeypatch.setattr(healthy, "DEFAULT_TIMEOUT_SECONDS", 0.05)
+        assert (await client.get("/in/deep/hangs")).status_code == 500
+        routes = healthy.health(PLUGIN).snapshot()["operations"]["route"]
+        assert (routes["calls"], routes["timeouts"]) == (2, 1)
+
+        codes = [(await client.get("/in/deep/breaks")).status_code for _ in range(8)]
+    assert (codes[0], codes[-1]) == (500, 503)
+    assert healthy.health(PLUGIN).snapshot()["state"] == "quarantined"
+
+
+async def test_a_router_inside_says_no_to_a_caller_who_may_not(world, healthy) -> None:
+    """E1593: the SDK's refusal was a 500 there. The login was asked for all the time."""
+    w, who = world, []
+    archive = _archive("1.0.0", after=INSIDE, permissions=DECLARED)
+    async with await _served(w, archive, lambda: who[0]) as client:
+        who[:] = [None]
+        assert (await client.get("/in/devices")).status_code == 401
+        who[:] = [_person(w)]
+        assert (await client.get("/in/devices")).status_code == 403
 
 
 # ── E422 ─────────────────────────────────────────────────────────────────────
@@ -2187,6 +2406,19 @@ async def test_one_failed_start_does_not_fail_the_next_when_the_api_starts(
     assert _runs_for(w) == orgs[1:]
 
 
+def test_routes_that_cannot_be_mounted_are_said_and_do_not_raise(monkeypatch) -> None:
+    """At a start of the API the fault of one plugin ended the step that starts all of them."""
+
+    class _Loader:
+        def register_plugin_routes(self, _app: Any, plugin_id: str) -> None:
+            if plugin_id == "faulty":
+                raise NameError("Later")
+
+    monkeypatch.setattr(main, "plugin_loader", _Loader())
+    loaded = ["faulty", "sound"]
+    assert [p for p in loaded if main._mount_plugin(FastAPI(), p)] == ["sound"]
+
+
 async def test_an_on_stop_that_hangs_does_not_hold_the_end_of_the_api(world, monkeypatch) -> None:
     """One that hung kept every later step of the stop from running, until the process was
     killed."""
@@ -2684,6 +2916,204 @@ async def test_routes_run_the_version_installed_again_on_another_worker(world) -
     await reconcile_plugins(w.db, app, w.loader)
     assert await _answer() == "2.0.0"
     assert not w.loader.restart_required(PLUGIN)
+
+
+# ── E1620 ────────────────────────────────────────────────────────────────────
+
+IN_ANOTHER_METHOD = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        self.more_routes(router)
+        return router
+    def more_routes(self, router):
+        @router.get('/version')
+        async def version():
+            return '{version}'
+"""
+ANOTHER_PATH = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        self.more_routes(router)
+        return router
+    def more_routes(self, router):
+        for path in ('/version', '/only-{version}'):
+            router.add_api_route(path, self.version)
+    async def version(self):
+        return self.answer()
+    def answer(self):
+        return '{version}'
+"""
+A_METHOD_ITSELF = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        router.add_api_route('/version', self.version)
+        return router
+    async def version(self):
+        return '{version}'
+"""
+IN_A_ROUTER_INSIDE = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        router.include_router(self.inside())
+        return router
+    def inside(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        @router.get('/version', tags=['{version}'])
+        async def version():
+            return self.answer()
+        return router
+    def answer(self):
+        return '{version}'
+"""
+THE_PREFIX_INSIDE = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        self.put_inside(router)
+        return router
+    def put_inside(self, router):
+        from fastapi import APIRouter
+        inside = APIRouter()
+        inside.add_api_route('/version', self.version)
+        router.include_router(inside)
+        router.include_router(inside, prefix='/in-{version}')
+    async def version(self):
+        return self.answer()
+    def answer(self):
+        return '{version}'
+"""
+WHAT_A_ROUTE_CALLS = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        self.more_routes(router)
+        return router
+    def more_routes(self, router):
+        @router.get('/version')
+        async def version():
+            return self.answer()
+    def answer(self):
+        return '{version}'
+"""
+#: E1637: what a route uses of the plugin's file goes on as it was mounted, too.
+A_ROUTE = """
+    def get_router(self):
+        from fastapi import APIRouter
+        router = APIRouter()
+        @router.get('/version')
+        async def version():
+            return {answer}
+        return router
+"""
+A_FUNCTION = A_ROUTE.replace("{answer}", "outer()") + """
+def outer():
+    return inner()
+def inner():
+    return '{version}'
+"""
+A_VALUE = A_ROUTE.replace("{answer}", "ANSWER") + """
+ANSWER = '{version}'
+"""
+A_CLASS = A_ROUTE.replace("{answer}", "Answer().text()") + """
+class Answer:
+    def text(self):
+        return '{version}'
+"""
+UNUSED = A_ROUTE.replace("{answer}", "'1.0.0'") + """
+def nobody():
+    return '{version}'
+"""
+A_CLASS_FURTHER_DOWN = A_ROUTE.replace("{answer}", "Answer().text()") + """
+{lines}class Answer:
+    def text(self):
+        return 'the same'
+"""
+A_DATACLASS = A_ROUTE.replace("{answer}", "Answer().said") + """
+from dataclasses import dataclass
+@dataclass
+class Answer:
+    said: str = '{said}'
+"""
+A_TYPE_NOT_IMPORTED = A_ROUTE.replace("{answer}", "Answer().text()") + """
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from datetime import datetime
+class Answer:
+    asked: datetime{of}
+    def text(self):
+        return 'the same'
+"""
+
+
+@pytest.mark.parametrize(
+    ("code", "answers", "restart"),
+    [
+        pytest.param(A_FUNCTION, "1.0.0", True, id="a function of the file"),
+        pytest.param(A_VALUE, "1.0.0", True, id="a value of the file"),
+        pytest.param(A_CLASS, "1.0.0", True, id="a class of the file"),
+        pytest.param(UNUSED, "1.0.0", False, id="what no route uses"),
+        pytest.param(A_CLASS_FURTHER_DOWN, "the same", False, id="a class further down"),
+        pytest.param(
+            A_DATACLASS.replace("{said}", "the same"), "the same", False, id="the same dataclass"
+        ),
+        pytest.param(
+            A_DATACLASS.replace("{said}", "{version}"), "1.0.0", True, id="another dataclass"
+        ),
+        pytest.param(
+            A_TYPE_NOT_IMPORTED.replace("{of}", ""),
+            "the same",
+            False,
+            id="a type for the checker only",
+        ),
+        pytest.param(
+            A_TYPE_NOT_IMPORTED.replace("{of}", "['{version}']"),
+            "the same",
+            True,
+            id="another type for the checker only",
+        ),
+        pytest.param(IN_ANOTHER_METHOD, "1.0.0", True, id="another method"),
+        pytest.param(ANOTHER_PATH, "2.0.0", True, id="another path"),
+        pytest.param(A_METHOD_ITSELF, "1.0.0", True, id="a method itself"),
+        pytest.param(IN_A_ROUTER_INSIDE, "2.0.0", True, id="a router inside"),
+        pytest.param(THE_PREFIX_INSIDE, "2.0.0", True, id="its prefix"),
+        pytest.param(WHAT_A_ROUTE_CALLS, "2.0.0", False, id="what a route calls"),
+    ],
+)
+async def test_an_update_says_when_an_old_route_still_runs(
+    world, code: str, answers: str, restart: bool
+) -> None:
+    """E1620: only the text of ``get_router`` was compared, and the page said that no restart
+    was needed while routes that another method makes went on as they were."""
+    w = world
+    app = FastAPI()
+    app.dependency_overrides[get_current_user_optional] = lambda: CurrentUser(
+        w.person, permissions=[]
+    )
+    app.dependency_overrides[get_session] = lambda: w.db
+
+    async def put_in(version: str) -> tuple[Any, bool]:
+        lines = "" if version == "1.0.0" else "# one more line\n"
+        archive = _archive(version, after=code.format(version=version, lines=lines))
+        if PLUGIN not in w.loader.get_loaded():
+            await w.loader.install_plugin(archive, w.db, w.person.id)
+        else:
+            await w.loader.upgrade_plugin(PLUGIN, archive, w.db, w.person.id)
+        await w.loader.start_for_org(PLUGIN, w.org.id, w.db)
+        w.loader.register_plugin_routes(app, PLUGIN)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            answer = (await client.get(f"/api/v1/{PLUGIN}/version")).json()
+        return answer, w.loader.restart_required(PLUGIN)
+
+    first = "1.0.0" if "'the same'" not in code else "the same"
+    assert await put_in("1.0.0") == (first, False)
+    assert await put_in("2.0.0") == (answers, restart)
+    # The routes that run are still those of 1.0.0.
+    assert await put_in("1.0.0") == (first, False)
 
 
 # ── E987 ─────────────────────────────────────────────────────────────────────

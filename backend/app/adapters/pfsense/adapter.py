@@ -37,6 +37,7 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     AdapterReadOnlyError,
     CapabilityNotSupportedError,
+    connection_test_code,
 )
 from app.adapters.pfsense import gateway_reads, refs
 from app.adapters.pfsense.client import (
@@ -61,6 +62,8 @@ from app.adapters.wireguard_in_place import (
 )
 from app.adapters.wireguard_link import (
     KEY_LOST,
+    KEY_MAY_GO,
+    KEY_MAY_GO_UNDONE,
     UNSETTLED_SIDE,
     TunnelSide,
     TunnelSideError,
@@ -229,6 +232,15 @@ def _failure(exc: BaseException, message: str | None = None) -> AdapterResult:
     return AdapterResult.fail(exception_text(exc) if message is None else message, error_code=code)
 
 
+def _deleted(what: str, result: Any) -> str:
+    """``what`` deleted, and that pfSense still has the same again: a delete takes one of
+    several that are the same in every field (the client's ``_delete_one``)."""
+    left = result.get("identical_left") if isinstance(result, dict) else None
+    if not left:
+        return f"{what} deleted"
+    return f"{what} deleted; pfSense still has {left} more with exactly the same fields"
+
+
 def _row(ref: Any, table: str) -> Any:
     """The fields of a gateway page row reference (``refs.row_ref``).
 
@@ -346,6 +358,12 @@ def _removed_as_read(kind: str, answer: Any, row: dict[str, Any]) -> None:
         "more was removed; put that one back on the firewall",
         status_code=409,
     )
+
+
+def _needs_a_new_peer(change: dict[str, Any]) -> bool:
+    """Whether pfSense can make this change of a peer only with a new one: it takes the
+    endpoint away (``_peer_made_new``)."""
+    return change.get("endpoint", "") is None or change.get("port", "") is None
 
 
 def _side_peer_body(side: TunnelSide, device: str) -> dict[str, Any]:
@@ -549,9 +567,11 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                 message="Connection successful",
             )
         except AdapterAuthenticationError as exc:
-            return _failure(exc)
+            return AdapterResult.fail(exception_text(exc), error_code=connection_test_code(exc))
         except Exception as exc:
-            return AdapterResult.fail(f"Connection failed: {exception_text(exc)}")
+            return AdapterResult.fail(
+                f"Connection failed: {exception_text(exc)}", error_code=connection_test_code(exc)
+            )
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
         try:
@@ -838,7 +858,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
             result = await self._api.delete_port_forward(
                 _row(ref, "port_forwards"), force=self._direct_write_force
             )
-            return AdapterResult.ok(data=result, message="Port forward deleted")
+            return AdapterResult.ok(data=result, message=_deleted("Port forward", result))
         except Exception as exc:
             return _failure(exc)
 
@@ -972,7 +992,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
             result = await self._api.delete_dns_domain_override(
                 _row(ref, "domain_overrides"), force=self._direct_write_force, apply=True
             )
-            return AdapterResult.ok(data=result, message="Domain override deleted")
+            return AdapterResult.ok(data=result, message=_deleted("Domain override", result))
         except Exception as exc:
             return _failure(exc)
 
@@ -1187,7 +1207,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
             result = await self._api.delete_static_route(
                 _row(ref, "routes"), force=self._direct_write_force
             )
-            return AdapterResult.ok(data=result, message="Static route deleted")
+            return AdapterResult.ok(data=result, message=_deleted("Static route", result))
         except Exception as exc:
             return _failure(exc)
 
@@ -1682,11 +1702,24 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
             await self._api.add_wireguard_peer(values, force=self._direct_write_force)
             return str(values["publickey"])
         key = {"tun": tunnel, "publickey": peer}
-        if values.get("endpoint", "") is None or values.get("port", "") is None:
+        if _needs_a_new_peer(values):
             await self._peer_made_new(key, values, lost)
         else:
             await self._wireguard_item("update", "peer", key, values)
         return str(values.get("publickey", peer))
+
+    async def lost_when_pushed(self, side: TunnelSide) -> str | None:
+        """What a push of ``side`` may lose of what was set by hand here, to be asked about
+        before it (E1574): a preshared key, when its peer has to be made new, by the push or
+        by its undo (E1619), and pfSense does not list the key."""
+        held = await self._held_side(side)
+        if held is None or held.peer is None or "presharedkey" in held.peer_row:
+            return None
+        change = self._peer_change(held, side)
+        if _needs_a_new_peer(change):
+            return KEY_MAY_GO
+        undo = self._values_before(held.peer_row, change)
+        return KEY_MAY_GO_UNDONE if _needs_a_new_peer(undo) else None
 
     async def _peer_made_new(
         self, key: dict[str, str], values: dict[str, Any], lost: list[str]
@@ -2857,6 +2890,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
         ntp_servers: list[str] | None = None,
         domain_name: str | None = None,
         lease_time: int | None = None,
+        own_range: str | None = None,
     ) -> AdapterResult:
         """
         Create/enable a DHCP scope on pfSense.
@@ -2868,6 +2902,9 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
         interface's own address. DNS servers, a domain or a lease time not given (None)
         are left as the server has them. A new one gets a lease of a day, and pfSense's
         defaults for the others. An empty list or name clears them.
+
+        ``own_range`` ("first-last"): what FreeSDN set there last, for a server it made. It
+        is changed to what is asked for now, as long as it still hands out that range.
         """
         try:
             iface, real_if, vlan_descr = await self._resolve_dhcp_target(interface)
@@ -2911,18 +2948,17 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                 lease_time=lease_time,
                 own=[gateway],
             )
-            held = self._dhcp_server_values(current or {}, [gateway])
+            now = f"{(current or {}).get('range_from')}-{(current or {}).get('range_to')}"
+            held = {"range": now, **self._dhcp_server_values(current or {}, [gateway])}
             differs = dhcp_scope_notes.differing(held, asked)
             # A server that already hands out addresses is the firewall's: the update
             # replaced its range and options, and undoing the distribution then
             # switched it off. The same range again changes nothing; another range is
-            # refused. A server that is off is FreeSDN's to switch on, as before.
-            if current is not None and current.get("enable") is True:
-                same = (current.get("range_from"), current.get("range_to")) == (
-                    range_start,
-                    range_end,
-                )
-                if same:
+            # refused, unless the one there is what FreeSDN set (E1603). A server that is
+            # off is FreeSDN's to switch on, as before.
+            serves = current is not None and current.get("enable") is True
+            if serves and ("range" not in differs or now != own_range):
+                if "range" not in differs:
                     # Other DNS servers, another domain or lease time than asked for: the
                     # step said "already" and no more (E527). pfSense does not say who
                     # made its server, so it is left and that is said.
@@ -2949,12 +2985,19 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                         message=f"DHCP on {iface} already hands out {range_start}-{range_end}; "
                         + (left[0] if left else "nothing changed"),
                     )
+                since = (
+                    f": FreeSDN set {own_range} there, and it was changed on pfSense since. "
+                    "Set it back there, or take that range over in the VLAN"
+                    if own_range
+                    else ""
+                )
                 return AdapterResult.fail(
-                    f"pfSense already serves DHCP on {iface} "
-                    f"({current.get('range_from')}-{current.get('range_to')}); nothing was "
-                    "changed",
+                    f"pfSense already serves DHCP on {iface} ({now}); nothing was changed{since}",
                     error_code="DHCP_EXISTS",
                 )
+            changed = dhcp_scope_notes.changed_note(
+                iface, dhcp_scope_notes.changes_text(held, asked, differs)
+            )
             if exists:
                 result = await self._api.update_dhcp_server(
                     iface, config, force=self._direct_write_force
@@ -2973,6 +3016,9 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                     "vlan_descr": vlan_descr,
                     "range": f"{range_start}-{range_end}",
                     "result": result,
+                    # The run that made it is the one that removes it.
+                    **({"already_existed": True} if serves else {}),
+                    **dhcp_scope_notes.noted([changed] if serves else []),
                     **dhcp_scope_notes.cleared(
                         asked,
                         asked,
@@ -2981,7 +3027,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                         lease_time=lease_time,
                     ),
                 },
-                message=f"DHCP scope created on {iface}",
+                message=changed if serves else f"DHCP scope created on {iface}",
             )
         except Exception as exc:
             return _failure(
@@ -3126,7 +3172,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
         if current is None or current.get("enable") is not True:
             return AdapterResult.ok(message=f"No DHCP scope on {server} — already absent")
         now = f"{current.get('range_from')}-{current.get('range_to')}"
-        if now != made_range:
+        if now not in dhcp_scope_notes.ranges_set(made_range):
             return AdapterResult.fail(
                 f"DHCP on {server} hands out {now}, not {made_range} which this change set; "
                 "nothing was changed",

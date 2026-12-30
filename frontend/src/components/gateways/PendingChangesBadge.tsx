@@ -26,7 +26,6 @@ import { AlertTriangle, ClipboardList } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { cn } from '@/lib/utils';
 import {
   listChangesForGateway,
   type GatewayVendor,
@@ -74,19 +73,21 @@ export function PendingChangesBadge({
   const count = changes.filter((c) => c.status === 'pending').length;
   const reviewCount = changes.filter(needsReview).length;
 
-  // Pulse the icon briefly when count increases (operator just
-  // staged something), visual cue that there's work waiting.
-  const prevCount = useRef(count);
+  // The number pulses three times when it grows (the operator just staged something). `animate-ping` alone repeats
+  // forever, so the marker is hidden again at the end.
+  const prevCount = useRef<number | null>(null);
+  const loaded = query.data !== undefined;
   const pulseRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
-    if (count > prevCount.current && pulseRef.current) {
-      pulseRef.current.classList.remove('animate-ping');
+    if (!loaded) return; // the first count is no news
+    if (prevCount.current !== null && count > prevCount.current && pulseRef.current) {
+      pulseRef.current.classList.remove('animate-ping', 'hidden');
       // Force reflow so the same class can re-trigger.
       void pulseRef.current.offsetWidth;
       pulseRef.current.classList.add('animate-ping');
     }
     prevCount.current = count;
-  }, [count]);
+  }, [count, loaded]);
 
   // A list that never loaded is not "no pending changes": say so on the button and let the drawer show why.
   if (query.isError && !query.data) {
@@ -146,28 +147,28 @@ export function PendingChangesBadge({
           : t('PendingChangesBadge.ariaLabel.openStaged', { count })
       }
       title={titles.join(' ')}
-      className="relative"
     >
       <ClipboardList className="h-4 w-4 mr-1" />
       {t('PendingChangesBadge.label')}
       {count > 0 && (
-        <Badge variant="default" className={cn('ml-2', 'tabular-nums')}>
-          {count}
-        </Badge>
+        <span className="relative ml-2 inline-flex">
+          <span
+            ref={pulseRef}
+            aria-hidden="true"
+            data-testid="pending-pulse"
+            onAnimationEnd={(e) => e.currentTarget.classList.add('hidden')}
+            className="absolute inset-0 hidden rounded-full bg-primary opacity-75 [animation-iteration-count:3]"
+          />
+          <Badge variant="default" className="relative tabular-nums">
+            {count}
+          </Badge>
+        </span>
       )}
       {reviewCount > 0 && (
         <Badge variant="warning" className="ml-2 tabular-nums" data-testid="pending-needs-review">
           <AlertTriangle className="h-3 w-3 mr-1" aria-hidden="true" />
           {t('PendingChangesBadge.needsReview', { count: reviewCount })}
         </Badge>
-      )}
-      {/* small pulse marker, overlaps the badge corner */}
-      {count > 0 && (
-        <span
-          ref={pulseRef}
-          aria-hidden="true"
-          className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-primary opacity-75"
-        />
       )}
     </Button>
   );

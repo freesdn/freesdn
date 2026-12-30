@@ -30,7 +30,7 @@ import {
   Check,
   X as XIcon,
 } from 'lucide-react';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -62,6 +62,7 @@ import { cn } from '@/lib/utils';
 import { filledColumns } from '@/lib/filledColumns';
 import { devicesApi, enterpriseApi, type LifecycleLogEntry } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { failureText } from '@/hooks/useBulkRun';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
 
@@ -156,6 +157,7 @@ export default function LifecyclePage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   // The server's own rule for a transition (enterprise.py).
   const mayWrite = useMayWrite('device:write');
+  const mayWriteAt = useMayWriteAt();
 
   const { data: deviceList, isLoading, error: failure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ['devices', 'list', 'lifecycle', { siteId: selectedSiteId }],
@@ -202,6 +204,9 @@ export default function LifecyclePage() {
     },
   });
 
+  // The server refuses a device of a site this account only reads.
+  const mayChangeChosen = selectedDevices.every((d) => mayWriteAt('device:write', d.site_id));
+
   // Bulk transition runner: drives every selected device to ``toState`` in
   // parallel and emits exactly ONE summary toast (applied / skipped / failed)
   // instead of N per-call destructive toasts. Devices whose current state has
@@ -246,7 +251,8 @@ export default function LifecyclePage() {
     toast({
       variant: failed > 0 ? 'destructive' : undefined,
       title: failed > 0 ? t('LifecyclePage.toast.transitionFailedTitle') : t('common:success'),
-      description: parts.join(' · '),
+      // Which devices, and why: a count alone sends the reader back through the list.
+      description: [parts.join(' · '), failureText(eligible, results, (d) => d.name || t('LifecyclePage.unnamed'))].filter(Boolean).join('\n'),
     });
   };
 
@@ -298,21 +304,22 @@ export default function LifecyclePage() {
     {
       id: 'error', header: t('LifecyclePage.columns.error'), accessorKey: 'lifecycle_error',
       cell: (r) => r.lifecycle_error
-        ? <span title={r.lifecycle_error} className="text-sm text-destructive truncate max-w-xs">{r.lifecycle_error}</span>
+        ? <span title={r.lifecycle_error} className="block max-w-xs truncate text-sm text-destructive">{r.lifecycle_error}</span>
         : <span className="text-muted-foreground">-</span>,
     },
     {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="sm" onClick={() => setHistoryDevice(r)}>
+          <Button variant="ghost" size="sm" aria-label={t('LifecyclePage.actions.historyNamed', { name: r.name || t('LifecyclePage.unnamed') })} onClick={() => setHistoryDevice(r)}>
             <Clock className="h-4 w-4 mr-1" /> {t('LifecyclePage.actions.history')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
+            aria-label={t('LifecyclePage.actions.transitionNamed', { name: r.name || t('LifecyclePage.unnamed') })}
             onClick={() => { setSelectedDevice(r); setShowTransition(true); setTransitionTarget(''); }}
-            disabled={!mayWrite || VALID_TRANSITIONS[r.lifecycle_state || 'discovered']?.length === 0}
+            disabled={!mayWriteAt('device:write', r.site_id) || VALID_TRANSITIONS[r.lifecycle_state || 'discovered']?.length === 0}
           >
             <ArrowRight className="h-4 w-4 mr-1" /> {t('LifecyclePage.actions.transition')}
           </Button>
@@ -450,6 +457,8 @@ export default function LifecyclePage() {
         isLoading={isLoading}
         selectable={mayWrite}
         onSelectionChange={setSelectedDevices}
+        selectedRows={selectedDevices}
+        getRowLabel={(r) => r.name || t('LifecyclePage.unnamed')}
         searchable={false}
         getRowId={r => r.id}
         itemName={t('LifecyclePage.itemName.devices')}
@@ -463,17 +472,20 @@ export default function LifecyclePage() {
           {
             label: t('LifecyclePage.bulkActions.approve'),
             icon: Check,
+            disabled: !mayChangeChosen,
             onClick: () => { void runBulkTransition('adopting'); },
           },
           {
             label: t('LifecyclePage.bulkActions.reject'),
             icon: XIcon,
+            disabled: !mayChangeChosen,
             onClick: () => { void runBulkTransition('ignored'); },
           },
           {
             label: t('LifecyclePage.bulkActions.decommission'),
             icon: Trash2,
             variant: 'destructive',
+            disabled: !mayChangeChosen,
             onClick: () => { void runBulkTransition('decommissioned'); },
           },
         ]}

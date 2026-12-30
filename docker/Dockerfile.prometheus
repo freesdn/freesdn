@@ -31,8 +31,13 @@ COPY --from=ui /source/web/ui/static /source/web/ui/static
 COPY --from=ui /source/web/ui/embed.go /source/web/ui/embed.go
 # Only redirect the verified root source to the copy containing generated UI
 # assets. The external dependency graph remains locked and readonly at build.
+# Of its ways to find targets it keeps static lists, files, HTTP and DNS. Those for clouds and
+# clusters are left out: FreeSDN uses none, and the largest of their libraries took the compiler
+# 2 GB of memory each (E1782).
+ARG GOFLAGS
 RUN go mod edit -replace=github.com/prometheus/prometheus=/source \
-    && go build -mod=readonly -trimpath -tags=netgo,builtinassets \
+    && go build -mod=readonly -trimpath \
+       -tags=netgo,builtinassets,remove_all_sd,enable_dns_sd \
        -ldflags="-s -w -X github.com/prometheus/common/version.Version=3.16.0-freesdn -X github.com/prometheus/common/version.Revision=e2e28adeee2c5883d000fc82aca6008cfbf7e96d" \
        -o /out/ github.com/prometheus/prometheus/cmd/prometheus github.com/prometheus/prometheus/cmd/promtool
 

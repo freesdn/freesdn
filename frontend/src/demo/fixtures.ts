@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { APP_VERSION } from '@/lib/build-info';
+import { moduleDeclarations } from './moduleDeclarations';
 import { demoCameraId, demoIds, demoUser } from './identity';
 import { OPENWRT_DEMO_GATEWAY_ID, openwrtDemoAliases } from './openwrtFixtures';
 export { demoIds, demoUser } from './identity';
@@ -172,10 +173,13 @@ export const controllers = [
   sync_enabled: true,
   sync_interval_seconds: 600,
   last_sync: c.last_sync_at,
-  // The Omada controller reports one offline AP (see the metadata route).
-  online_device_count: c.id === demoIds.omada ? c.device_count - 1 : c.device_count,
+  // Both counts are set from the devices below ("one fleet, one set of numbers").
+  online_device_count: c.device_count,
   ...c,
 }));
+
+/** Those the server counts: the row of a PBX is no controller (`Controller.no_pbx_pair`). */
+export const countedControllers = controllers.filter((c) => (c.config as { paired_from?: string }).paired_from !== 'voip.pbx');
 
 export const cameras = [
   { id: demoCameraId('cam-front-door'), name: 'Front Door Camera', status: 'online', ip_address: '10.10.40.21', vendor: 'hikvision', model: 'DS-2CD2387G2', site_id: demoIds.hq, site_name: 'HQ Campus', nvr_id: demoIds.hikvision, channel_id: 1, location: 'HQ entrance', camera_type: 'fixed', stream_status: 'demo_unavailable', snapshot_url: '/demo/camera-front-door.jpg', last_snapshot_at: iso(5), created_at: iso(6000), updated_at: iso(5) },
@@ -208,11 +212,7 @@ export const modules = [
   is_beta: id === 'access_control' || id === 'ai',
   is_premium: false,
   coming_soon: id === 'access_control',
-  capabilities: [],
-  device_types: [],
-  dependencies: [],
-  permissions: [],
-  nav_items: [],
+  ...moduleDeclarations[id],
   widgets: [],
   author: 'FreeSDN',
   license: 'AGPL-3.0-only',
@@ -353,14 +353,15 @@ export const networkDevices = [
   room: d.rm,
   vlan_id: d.vl,
   connection_type: 'wired',
-  uptime: d.up,
-  uptime_seconds: d.up,
-  cpu_usage: d.cpu,
-  cpu_usage_percent: d.cpu,
-  memory_usage: d.mem,
-  memory_usage_percent: d.mem,
+  // Nobody knows these of a device that does not answer.
+  uptime: d.st === 'offline' ? null : d.up,
+  uptime_seconds: d.st === 'offline' ? null : d.up,
+  cpu_usage: d.st === 'offline' ? null : d.cpu,
+  cpu_usage_percent: d.st === 'offline' ? null : d.cpu,
+  memory_usage: d.st === 'offline' ? null : d.mem,
+  memory_usage_percent: d.st === 'offline' ? null : d.mem,
   fan_status: d.fan,
-  temperature: d.st === 'offline' ? 0 : d.st === 'degraded' ? 71 : 38 + (d.cpu % 14),
+  temperature: d.st === 'offline' ? null : d.st === 'degraded' ? 71 : 38 + (d.cpu % 14),
   total_ports: d.tp,
   port_count: d.tp,
   ports_up: d.pu,
@@ -2489,6 +2490,39 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
         },
       ],
     },
+    'dns/unbound-status': { status: { status: 'running' } },
+    'dns/overrides': {
+      overrides: [
+        { uuid: 'd1e2f3a4-1a2b-4c3d-8e4f-5a6b7c8d9e01', hostname: 'pbx', domain: 'hq.example.test', server: '10.10.30.10', description: 'Phones register here', enabled: '1' },
+        { uuid: 'd1e2f3a4-1a2b-4c3d-8e4f-5a6b7c8d9e02', hostname: 'nvr', domain: 'hq.example.test', server: '10.10.40.10', description: 'Camera recorder', enabled: '1' },
+        { uuid: 'd1e2f3a4-1a2b-4c3d-8e4f-5a6b7c8d9e03', hostname: 'printer-l2', domain: 'hq.example.test', server: '10.10.10.64', description: '', enabled: '1' },
+      ],
+      count: 3,
+    },
+    'dns/domain-overrides': {
+      domain_overrides: [
+        { uuid: 'd1e2f3a4-1a2b-4c3d-8e4f-5a6b7c8d9e11', domain: 'branch.example.test', server: '10.30.0.1', description: 'Answered by the branch firewall', enabled: '1' },
+      ],
+      count: 1,
+    },
+    // The configurations OPNsense keeps itself, newest first.
+    backups: {
+      backups: [
+        { filename: 'config-1.xml', timestamp: iso(60 * 19), size_bytes: 418332, description: 'Firewall: rule 12 changed' },
+        { filename: 'config-2.xml', timestamp: iso(60 * 71), size_bytes: 417906, description: 'WireGuard: peer added' },
+        { filename: 'config-3.xml', timestamp: iso(60 * 24 * 9), size_bytes: 416220, description: 'Firmware update' },
+      ],
+      count: 3,
+    },
+    'config/diff': {
+      comparison_available: true,
+      has_changes: false,
+      diff_lines: [],
+      current_size: 418332,
+      backup_size: 418332,
+      compared_with: { filename: 'config-1.xml', timestamp: iso(60 * 19), description: 'Firewall: rule 12 changed' },
+      truncated: false,
+    },
     // get_firmware_changelog: the `changelog` rows of /api/core/firmware/info (419459b89), fetched from the mirror.
     'firmware/changelog': {
       changelog: {
@@ -3176,56 +3210,6 @@ export const firewallVpnTunnels = [
 
 export const firewallVpnStats = { total: 4, up: 3, down: 1, error: 0, connecting: 0 };
 
-export const firewallIdsAlerts = [
-  { id: 'ids-0001', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2034647', signature_name: 'ET EXPLOIT Apache log4j RCE Attempt (JNDI LDAP)', category: 'attempted-admin', severity: 'critical', source_ip: '198.51.100.203', dest_ip: '10.10.20.15', source_port: 33110, dest_port: 8080, protocol: 'tcp', action_taken: 'blocked', timestamp: iso(38), is_acknowledged: false },
-  { id: 'ids-0002', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2006446', signature_name: 'ET WEB_SERVER Possible SQL Injection Attempt in URI', category: 'web-application-attack', severity: 'high', source_ip: '198.51.100.77', dest_ip: '203.0.113.10', source_port: 51344, dest_port: 443, protocol: 'tcp', action_taken: 'blocked', timestamp: iso(7), is_acknowledged: false },
-  { id: 'ids-0003', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2013028', signature_name: 'ET MALWARE Suspicious User-Agent (empty)', category: 'trojan-activity', severity: 'high', source_ip: '198.51.100.14', dest_ip: '203.0.113.10', source_port: 44300, dest_port: 443, protocol: 'tcp', action_taken: 'blocked', timestamp: iso(201), is_acknowledged: false },
-  { id: 'ids-0004', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2001219', signature_name: 'ET SCAN Potential SSH Scan', category: 'attempted-recon', severity: 'medium', source_ip: '198.51.100.41', dest_ip: '203.0.113.10', source_port: 40122, dest_port: 22, protocol: 'tcp', action_taken: 'alerted', timestamp: iso(23), is_acknowledged: false },
-  { id: 'ids-0005', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2009582', signature_name: 'ET SCAN NMAP -sS window 1024', category: 'attempted-recon', severity: 'medium', source_ip: '198.51.100.150', dest_ip: '203.0.113.10', source_port: 60011, dest_port: 3389, protocol: 'tcp', action_taken: 'blocked', timestamp: iso(96), is_acknowledged: true, acknowledged_by: 'Marcus Hale', acknowledged_at: iso(90) },
-  { id: 'ids-0006', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2012811', signature_name: 'ET DNS Query for a Suspicious Dynamic DNS Domain', category: 'bad-unknown', severity: 'medium', source_ip: '198.51.100.98', dest_ip: '203.0.113.10', source_port: 12400, dest_port: 53, protocol: 'udp', action_taken: 'alerted', timestamp: iso(268), is_acknowledged: false },
-  { id: 'ids-0007', site_id: demoIds.branch, device_id: 'dev-fw-branch', signature_id: '2027759', signature_name: 'ET SCAN Potential OpenVPN Enumeration', category: 'attempted-recon', severity: 'medium', source_ip: '198.51.100.66', dest_ip: '198.51.100.20', source_port: 39221, dest_port: 1194, protocol: 'udp', action_taken: 'alerted', timestamp: iso(52), is_acknowledged: false },
-  { id: 'ids-0008', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2027863', signature_name: 'ET POLICY IoT Device Firmware Check-in over cleartext HTTP', category: 'policy-violation', severity: 'low', source_ip: '10.10.40.21', dest_ip: '198.51.100.9', source_port: 49220, dest_port: 80, protocol: 'tcp', action_taken: 'blocked', timestamp: iso(64), is_acknowledged: true, acknowledged_by: 'Priya Raman', acknowledged_at: iso(60) },
-  { id: 'ids-0009', site_id: demoIds.hq, device_id: 'dev-fw-hq', signature_id: '2008581', signature_name: 'ET P2P BitTorrent DHT ping request', category: 'policy-violation', severity: 'low', source_ip: '10.10.10.88', dest_ip: '198.51.100.60', source_port: 51120, dest_port: 6881, protocol: 'udp', action_taken: 'alerted', timestamp: iso(142), is_acknowledged: false },
-  { id: 'ids-0010', site_id: demoIds.branch, device_id: 'dev-fw-branch', signature_id: '2014169', signature_name: 'ET POLICY External NTP Server Use', category: 'policy-violation', severity: 'low', source_ip: '10.30.50.31', dest_ip: '198.51.100.9', source_port: 55010, dest_port: 123, protocol: 'udp', action_taken: 'alerted', timestamp: iso(180), is_acknowledged: true, acknowledged_by: 'Dana Okafor', acknowledged_at: iso(170) },
-];
-
-export const firewallIdsAlertStats = {
-  total: 10,
-  critical: 1,
-  high: 2,
-  medium: 4,
-  low: 3,
-  unacknowledged: 7,
-  acknowledged: 3,
-  by_category: {
-    'attempted-admin': 1,
-    'web-application-attack': 1,
-    'trojan-activity': 1,
-    'attempted-recon': 3,
-    'bad-unknown': 1,
-    'policy-violation': 3,
-  },
-};
-
-export const firewallLogs = [
-  { id: 'fwl-0001', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0008', timestamp: iso(1), source_ip: '198.51.100.77', source_port: 51344, dest_ip: '203.0.113.10', dest_port: 443, source_zone: 'wan', dest_zone: 'self', protocol: 'tcp', action: 'deny', bytes_sent: 0, bytes_received: 60, application: 'https' },
-  { id: 'fwl-0002', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0001', timestamp: iso(2), source_ip: '10.10.10.44', source_port: 53122, dest_ip: '203.0.113.53', dest_port: 443, source_zone: 'corporate', dest_zone: 'wan', protocol: 'tcp', action: 'allow', bytes_sent: 184_220, bytes_received: 1_842_004, application: 'https' },
-  { id: 'fwl-0003', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0004', timestamp: iso(4), source_ip: '10.10.40.21', source_port: 49220, dest_ip: '198.51.100.9', dest_port: 80, source_zone: 'cameras', dest_zone: 'wan', protocol: 'tcp', action: 'deny', bytes_sent: 0, bytes_received: 60, application: 'http' },
-  { id: 'fwl-0004', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0006', timestamp: iso(6), source_ip: '10.10.10.61', source_port: 51999, dest_ip: '10.10.20.40', dest_port: 445, source_zone: 'corporate', dest_zone: 'dmz', protocol: 'tcp', action: 'reject', bytes_sent: 0, bytes_received: 60, application: 'smb' },
-  { id: 'fwl-0005', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0002', timestamp: iso(9), source_ip: '10.10.30.101', source_port: 5060, dest_ip: '10.10.0.20', dest_port: 5060, source_zone: 'voice', dest_zone: 'lan', protocol: 'udp', action: 'allow', bytes_sent: 12_880, bytes_received: 14_202, application: 'sip' },
-  { id: 'fwl-0006', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0008', timestamp: iso(13), source_ip: '198.51.100.150', source_port: 60011, dest_ip: '203.0.113.10', dest_port: 3389, source_zone: 'wan', dest_zone: 'self', protocol: 'tcp', action: 'deny', bytes_sent: 0, bytes_received: 60, application: 'rdp' },
-  { id: 'fwl-0007', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0003', timestamp: iso(16), source_ip: '10.10.40.22', source_port: 47110, dest_ip: '10.10.40.10', dest_port: 8000, source_zone: 'cameras', dest_zone: 'cameras', protocol: 'tcp', action: 'allow', bytes_sent: 902_118, bytes_received: 4_118, application: 'hikvision-isapi' },
-  { id: 'fwl-0008', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0005', timestamp: iso(21), source_ip: '10.10.99.5', source_port: 55210, dest_ip: '10.10.0.2', dest_port: 22, source_zone: 'mgmt', dest_zone: 'lan', protocol: 'tcp', action: 'allow', bytes_sent: 44_112, bytes_received: 88_204, application: 'ssh' },
-  { id: 'fwl-0009', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0008', timestamp: iso(24), source_ip: '169.254.14.9', source_port: 1024, dest_ip: '203.0.113.10', dest_port: 80, source_zone: 'wan', dest_zone: 'self', protocol: 'tcp', action: 'deny', bytes_sent: 0, bytes_received: 60, application: 'http' },
-  { id: 'fwl-0010', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0007', timestamp: iso(29), source_ip: '10.10.80.31', source_port: 52001, dest_ip: '198.51.100.30', dest_port: 443, source_zone: 'guest', dest_zone: 'wan', protocol: 'tcp', action: 'allow', bytes_sent: 220_411, bytes_received: 3_918_224, application: 'https' },
-  { id: 'fwl-0011', site_id: demoIds.branch, device_id: 'dev-fw-branch', rule_id: 'fwr-0009', timestamp: iso(31), source_ip: '10.30.10.55', source_port: 50122, dest_ip: '10.10.20.22', dest_port: 993, source_zone: 'users', dest_zone: 'ipsec', protocol: 'tcp', action: 'allow', bytes_sent: 61_002, bytes_received: 402_118, application: 'imaps' },
-  { id: 'fwl-0012', site_id: demoIds.branch, device_id: 'dev-fw-branch', rule_id: 'fwr-0010', timestamp: iso(35), source_ip: '10.30.50.31', source_port: 55010, dest_ip: '10.30.10.240', dest_port: 9100, source_zone: 'guest', dest_zone: 'users', protocol: 'tcp', action: 'deny', bytes_sent: 0, bytes_received: 60, application: 'jetdirect' },
-  { id: 'fwl-0013', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0001', timestamp: iso(41), source_ip: '10.10.10.19', source_port: 49881, dest_ip: '198.51.100.14', dest_port: 443, source_zone: 'corporate', dest_zone: 'wan', protocol: 'tcp', action: 'allow', bytes_sent: 88_112, bytes_received: 1_140_882, application: 'https' },
-  { id: 'fwl-0014', site_id: demoIds.dc, device_id: 'dev-fw-dc', rule_id: null, timestamp: iso(47), source_ip: '10.20.90.14', source_port: 44120, dest_ip: '10.20.0.30', dest_port: 445, source_zone: 'lab', dest_zone: 'prod', protocol: 'tcp', action: 'allow', bytes_sent: 1_204_118, bytes_received: 88_402, application: 'smb' },
-  { id: 'fwl-0015', site_id: demoIds.hq, device_id: 'dev-fw-hq', rule_id: 'fwr-0008', timestamp: iso(58), source_ip: '198.51.100.203', source_port: 33110, dest_ip: '10.10.20.15', dest_port: 8080, source_zone: 'wan', dest_zone: 'dmz', protocol: 'tcp', action: 'deny', bytes_sent: 0, bytes_received: 512, application: 'http-alt' },
-  { id: 'fwl-0016', site_id: demoIds.dc, device_id: 'dev-fw-dc', rule_id: null, timestamp: iso(66), source_ip: '10.20.0.11', source_port: 39112, dest_ip: '10.20.0.30', dest_port: 3260, source_zone: 'prod', dest_zone: 'storage', protocol: 'tcp', action: 'allow', bytes_sent: 8_204_118_002, bytes_received: 14_882_004_119, application: 'iscsi' },
-];
-
 // ==== demo fleet: cameras and VoIP ====
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3255,6 +3239,7 @@ export const demoNvrs = [
     firmware_version: 'V4.62.005 build 230412',
     serial_number: 'DEMO-NVR-HQ-7716-0001',
     device_type: 'hikvision',
+    reports_camera_status: true,
     channel_count: 11,
     storage_total_gb: 32000,
     storage_used_gb: 32000,
@@ -3279,6 +3264,7 @@ export const demoNvrs = [
     firmware_version: 'V4.61.025 build 220315',
     serial_number: 'DEMO-NVR-BR-7608-0002',
     device_type: 'hikvision',
+    reports_camera_status: true,
     channel_count: 5,
     storage_total_gb: 16000,
     storage_used_gb: 9420,
@@ -3303,6 +3289,7 @@ export const demoNvrs = [
     firmware_version: 'V4.61.025 build 220315',
     serial_number: 'DEMO-NVR-DC-7608-0003',
     device_type: 'hikvision',
+    reports_camera_status: true,
     channel_count: 5,
     storage_total_gb: 8000,
     storage_used_gb: 6120,
@@ -3381,7 +3368,8 @@ export const demoCameras = [
     nvr_id: nvrId,
     // Reached through its NVR, so no web port of its own.
     web_port: null,
-    nvr: { id: nvrId, name: nvrName },
+    // All three are Hikvision recorders, which FreeSDN asks for the state of their cameras.
+    nvr: { id: nvrId, name: nvrName, reports_camera_status: true },
     site_id: siteId,
     site_name: siteName,
     location: c.loc,
@@ -3722,12 +3710,12 @@ export const demoVoipPhones = [
     last_provisioned_at: provision === 'pending' ? null : iso(1440 + index * 3),
     config_checksum: provision === 'applied' ? `sha256:${mac.replace(/:/g, '')}0demo` : null,
     firmware_target: target,
-    uptime_seconds: offline ? 0 : 240_000 + index * 9_400,
+    uptime_seconds: offline ? null : 240_000 + index * 9_400,
     sip_registered: !offline && !discovered,
     sip_server: discovered ? null : hq ? '10.10.30.10' : '10.30.30.10',
     last_reboot: offline ? iso(p.seen) : iso(4320 + index * 11),
-    cpu_usage: offline ? 0 : 6 + (index % 7),
-    memory_usage: offline ? 0 : 28 + (index % 11),
+    cpu_usage: offline ? null : 6 + (index % 7),
+    memory_usage: offline ? null : 28 + (index % 11),
     subnet: hq ? '10.10.30.0/24' : '10.30.30.0/24',
     vlan_id: 30,
     lldp_switch_port: p.model.startsWith('WP') ? 'wifi' : `Gi1/0/${6 + (index % 40)}`,
@@ -3906,42 +3894,17 @@ export const demoCallStats = {
   avg_duration: demoCallLogs.reduce((sum, c) => sum + c.duration_seconds, 0) / demoCallLogs.length,
 };
 
-// ── Voicemail (voip.voicemail_messages columns) ────────────────────────────
-// Nothing imports voicemail messages yet (the backend never writes a voicemail row, and the Voicemail page says
-// so), so the demo inbox is empty like a real one; showing messages would claim more than the product does.
-interface DemoVoicemail {
-  id: string;
-  pbx_id: string;
-  extension_id: string;
-  extension_number: string;
-  caller_id: string;
-  caller_name: string | null;
-  duration: number;
-  message_date: string;
-  is_read: boolean;
-  is_urgent: boolean;
-  transcription: string | null;
-  file_path: string;
-  folder: string;
-}
-export const demoVoicemails: DemoVoicemail[] = [];
-
-export const demoVoicemailStats = {
-  total: demoVoicemails.length,
-  unread: demoVoicemails.filter((v) => !v.is_read).length,
-  urgent: demoVoicemails.filter((v) => v.is_urgent).length,
-};
-
+// ── Voicemail: the boxes of each PBX with their counts, as its sync read them ──
 export const demoVoicemailBoxes = demoVoipExtensions
   .filter((e) => e.voicemail_enabled)
-  .map((e) => ({
+  .map((e, i) => ({
     pbx_id: e.pbx_id,
     mailbox: e.extension_number,
     context: 'default',
     name: e.display_name,
     email: `${e.extension_number}@example.com`,
-    new_messages: demoVoicemails.filter((v) => v.extension_number === e.extension_number && !v.is_read).length,
-    old_messages: demoVoicemails.filter((v) => v.extension_number === e.extension_number && v.is_read).length,
+    new_messages: [2, 0, 1, 0, 0, 3][i % 6],
+    old_messages: [4, 1, 0, 2, 6, 0][i % 6],
     settings: { attach: 'yes', delete: 'no', tz: 'central' },
   }));
 
@@ -4255,7 +4218,7 @@ export const demoHypervisorTaskLog = [
 
 export const demoHypervisorBackupJobs = [
   { id: 'backup-nightly-critical', schedule: '02:00', storage: 'pbs-dc', vmid: '101,102,110,111,310,311', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@example.test', node: null },
-  { id: 'backup-weekly-all', schedule: 'sun 03:30', storage: 'truenas-nfs', vmid: 'all', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@example.test', node: null },
+  { id: 'backup-weekly-all', schedule: 'sun 03:30', storage: 'truenas-nfs', vmid: '', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: 'ops@example.test', node: null },
   { id: 'backup-lab-monthly', schedule: 'sat 05:00', storage: 'local', vmid: '150', mode: 'stop', compress: 'lzo', enabled: false, mailto: '', node: 'pve-node-03' },
 ];
 
@@ -4544,11 +4507,22 @@ export const demoHypervisorCephDetail = {
   crush_rules: [{ rule_id: 0, rule_name: 'replicated_rule', type: 1, min_size: 1, max_size: 10 }],
 };
 
-/** 48 five-minute RRD points. `time` is epoch SECONDS, `cpu` a 0-1 fraction. */
-export const demoHypervisorNodeRrd = Array.from({ length: 48 }, (_, i) => {
+/** Seconds between two points, as Proxmox keeps them for each time frame. */
+const RRD_STEP: Record<string, number> = { hour: 60, day: 1800, week: 10_800, month: 43_200, year: 604_800 };
+const RRD_SPAN: Record<string, number> = { hour: 3600, day: 86_400, week: 604_800, month: 2_592_000, year: 31_536_000 };
+/** The times of the points of a time frame, oldest first, in epoch SECONDS. */
+const rrdTimes = (timeframe = 'hour') => {
+  const step = RRD_STEP[timeframe] ?? RRD_STEP.hour;
+  const count = Math.round((RRD_SPAN[timeframe] ?? RRD_SPAN.hour) / step);
+  const now = Math.floor(Date.now() / 1000);
+  return Array.from({ length: count }, (_, i) => now - (count - 1 - i) * step);
+};
+
+/** `cpu` is a 0-1 fraction. */
+export const demoHypervisorNodeRrd = (timeframe?: string) => rrdTimes(timeframe).map((time, i) => {
   const wave = Math.sin(i / 5.5);
   return {
-    time: Math.floor(Date.now() / 1000) - (47 - i) * 300,
+    time,
     cpu: Number((0.34 + wave * 0.11).toFixed(4)),
     maxcpu: 32,
     mem: Math.round(93_000_000_000 + wave * 6_400_000_000),
@@ -4561,10 +4535,10 @@ export const demoHypervisorNodeRrd = Array.from({ length: 48 }, (_, i) => {
   };
 });
 
-export const demoHypervisorGuestRrd = Array.from({ length: 48 }, (_, i) => {
+export const demoHypervisorGuestRrd = (timeframe?: string) => rrdTimes(timeframe).map((time, i) => {
   const wave = Math.sin(i / 4.2);
   return {
-    time: Math.floor(Date.now() / 1000) - (47 - i) * 300,
+    time,
     cpu: Number((0.44 + wave * 0.14).toFixed(4)),
     maxcpu: 8,
     mem: Math.round(27_000_000_000 + wave * 2_100_000_000),
@@ -4851,6 +4825,7 @@ export const demoBackupSchedules = [
   { id: 'b5000000-0000-4000-8000-000000000004', name: 'Branch device configs', description: 'Paused while the branch is being re-cabled; resume after the cutover.', cron_expression: '0 4 * * *', timezone: 'America/Denver', backup_type: 'site_config', site_id: demoIds.branch, storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', is_encrypted: true, retention_days: 30, max_backups: 30, is_enabled: false, last_run_at: iso(2870), next_run_at: null, created_at: iso(60 * 24 * 18), device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false },
 ];
 
+/** A vault holds the credentials, a snapshot does not. */
 export const demoBackups = [
   { id: 'b0000000-0000-4000-8000-000000000001', name: `Nightly config snapshot ${day(750)}`, description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(750), completed_at: iso(748), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: `freesdn/${month(750)}/nightly-${day(750)}.fsdn`, file_size: 231_735_296, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-43_200), error_message: null, created_at: iso(750), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
   { id: 'b0000000-0000-4000-8000-000000000002', name: `Nightly config snapshot ${day(2190)}`, description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'completed', progress: 100, started_at: iso(2190), completed_at: iso(2188), storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: `freesdn/${month(2190)}/nightly-${day(2190)}.fsdn`, file_size: 229_638_144, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: iso(-41_760), error_message: null, created_at: iso(2190), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
@@ -4870,7 +4845,7 @@ export const demoBackups = [
   { id: 'b0000000-0000-4000-8000-000000000016', name: `Branch site config ${day(2_870)}`, description: 'Last successful run of the now-paused branch schedule', backup_type: 'site_config', status: 'completed', progress: 100, started_at: iso(2_870), completed_at: iso(2_868), storage_type: 'sftp', storage_location_id: 'c0000000-0000-4000-8000-000000000004', storage_path: `/srv/backups/freesdn/branch-${day(2_870)}.fsdn`, file_size: 38_797_312, site_id: demoIds.branch, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: true, retention_days: 30, expires_at: iso(-40_330), error_message: null, created_at: iso(2_870), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000004' },
   { id: 'b0000000-0000-4000-8000-000000000017', name: `Nightly config snapshot ${day(3)}`, description: 'Scheduled .fsdn snapshot, all sites', backup_type: 'full', status: 'in_progress', progress: 62, started_at: iso(3), completed_at: null, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: null, file_size: null, site_id: null, device_ids: [], include_devices: true, include_vlans: true, include_ssids: true, include_users: true, include_automation: true, is_encrypted: true, retention_days: 30, expires_at: null, error_message: null, created_at: iso(3), created_by_id: demoUser.id, schedule_id: 'b5000000-0000-4000-8000-000000000001' },
   { id: 'b0000000-0000-4000-8000-000000000018', name: 'Queued: HQ device configs 18:00', description: 'Waiting on the running nightly job to release the export lock', backup_type: 'device_config', status: 'pending', progress: 0, started_at: null, completed_at: null, storage_type: 'local', storage_location_id: 'c0000000-0000-4000-8000-000000000001', storage_path: null, file_size: null, site_id: demoIds.hq, device_ids: ['dev-sw-core', 'dev-ap-lobby', 'dev-fw-hq'], include_devices: true, include_vlans: true, include_ssids: true, include_users: false, include_automation: false, is_encrypted: false, retention_days: 14, expires_at: null, error_message: null, created_at: iso(1), created_by_id: null, schedule_id: 'b5000000-0000-4000-8000-000000000003' },
-];
+].map((b) => ({ ...b, include_secrets: b.name.includes('vault') }));
 
 export const demoBackupStats = {
   total_backups: demoBackups.length,
@@ -5130,19 +5105,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000001',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000001',
-    title: 'Access point unreachable',
-    message:
-      'HQ-Floor2-AP-03 missed 6 consecutive reachability polls. Last successful poll was 34 minutes ago.',
-    alert_type: 'network.device.offline',
+    title: '[CRITICAL] Device offline',
+    message: 'HQ-Loading-AP-01: device.status is 0 (threshold: < 1)',
+    alert_type: 'threshold',
     severity: 'critical',
     status: 'active',
     site_id: demoIds.hq,
-    device_id: null as string | null,
-    source: 'HQ-Floor2-AP-03',
-    metric_name: 'device.reachability.consecutive_failures',
-    metric_value: { value: 6, threshold: 5, unit: 'polls' },
-    details: { ip_address: '10.10.12.43', last_seen: demoIso(34), switch_port: 'HQ-IDF2-SW-02 · Port 14', poe_state: 'delivering' },
-    tags: ['wireless', 'hq'],
+    device_id: 'dev-ap-hq-14' as string | null,
+    source: 'HQ-Loading-AP-01',
+    metric_name: 'device.status',
+    metric_value: { value: 0, threshold: 1 },
+    details: { metric: 'device.status', value: 0, threshold: 1, operator: '<', device: 'HQ-Loading-AP-01' },
+    tags: ['availability'],
     occurrence_count: 3,
     notifications_sent: 2,
     suppressed: false,
@@ -5160,19 +5134,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000002',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000002',
-    title: 'WAN latency above SLA on the Branch uplink',
-    message:
-      'Five-minute average round-trip time on the Branch Office WAN is 168 ms against a 60 ms objective.',
-    alert_type: 'network.wan.latency',
+    title: '[WARNING] Memory above 80%',
+    message: 'HQ-IDF2-SW-02: device.memory_usage is 81 (threshold: > 80)',
+    alert_type: 'threshold',
     severity: 'warning',
     status: 'active',
-    site_id: demoIds.branch,
-    device_id: null,
-    source: 'Branch Office WAN',
-    metric_name: 'wan.latency.rtt_ms',
-    metric_value: { value: 168, threshold: 60, unit: 'ms' },
-    details: { probe_target: 'site-probe.example.com', samples: 60, jitter_ms: 22, packet_loss_percent: 0.9 },
-    tags: ['wan', 'branch', 'sla'],
+    site_id: demoIds.hq,
+    device_id: 'dev-sw-hq-idf2-02',
+    source: 'HQ-IDF2-SW-02',
+    metric_name: 'device.memory_usage',
+    metric_value: { value: 81, threshold: 80 },
+    details: { metric: 'device.memory_usage', value: 81, threshold: 80, operator: '>', device: 'HQ-IDF2-SW-02' },
+    tags: ['capacity'],
     occurrence_count: 5,
     notifications_sent: 1,
     suppressed: false,
@@ -5189,20 +5162,19 @@ export const alerts = [
   },
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000003',
-    title: 'Backup pool nearing capacity',
+    title: '[WARNING] Temperature above 70 °C',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000003',
-    message:
-      'tank-backup is 88% full (11.3 TB free of 96 TB). At the current retention rate free space runs out in about 9 days.',
-    alert_type: 'storage.pool.capacity',
+    message: 'DC-R2-TOR-B: device.temperature is 71 (threshold: > 70)',
+    alert_type: 'threshold',
     severity: 'warning',
     status: 'active',
     site_id: demoIds.dc,
-    device_id: null,
-    source: 'TrueNAS-Backup-01',
-    metric_name: 'storage.pool.usage_percent',
-    metric_value: { value: 88, threshold: 85, unit: '%' },
-    details: { pool: 'tank-backup', free_bytes: 11_300_000_000_000, size_bytes: 96_000_000_000_000, snapshots: 420 },
-    tags: ['storage', 'capacity'],
+    device_id: 'dev-sw-dc-r2-tor-b',
+    source: 'DC-R2-TOR-B',
+    metric_name: 'device.temperature',
+    metric_value: { value: 71, threshold: 70 },
+    details: { metric: 'device.temperature', value: 71, threshold: 70, operator: '>', device: 'DC-R2-TOR-B' },
+    tags: ['environment'],
     occurrence_count: 1,
     notifications_sent: 1,
     suppressed: false,
@@ -5220,19 +5192,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000004',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000004',
-    title: 'Nightly configuration backup failed',
-    message:
-      'The Branch Office device-config backup failed after 3 retries: the SFTP target refused the connection.',
-    alert_type: 'backup.job.failed',
+    title: '[WARNING] Camera tampering',
+    message: "Branch Office: 1 events matching 'camera.alert.tamper' (threshold: 1)",
+    alert_type: 'pattern',
     severity: 'warning',
     status: 'acknowledged',
     site_id: demoIds.branch,
     device_id: null,
-    source: 'Branch nightly config backup',
-    metric_name: 'backup.job.result',
-    metric_value: { value: 'failed', attempts: 3 },
-    details: { job: 'branch-config-nightly', target: 'sftp://backup.example.com/branch', error: 'connection refused', devices_covered: 19 },
-    tags: ['backup', 'branch'],
+    source: 'Branch Office',
+    metric_name: 'camera.alert.tamper',
+    metric_value: { value: 1, threshold: 1 },
+    details: { event_type: 'camera.alert.tamper', event_count: 1, min_count: 1, site: 'Branch Office' },
+    tags: ['cameras', 'physical-security'],
     occurrence_count: 1,
     notifications_sent: 2,
     suppressed: false,
@@ -5250,24 +5221,23 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000005',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000005',
-    title: '5 GHz channel utilization high',
-    message:
-      'HQ-Floor2-AP-11 held 78% channel utilization on 5 GHz for 15 minutes against a 70% threshold.',
-    alert_type: 'network.rf.utilization',
+    title: '[WARNING] Access point full',
+    message: 'HQ-Conf-AP-01: device.clients is 64 (threshold: > 60)',
+    alert_type: 'threshold',
     severity: 'warning',
     status: 'acknowledged',
     site_id: demoIds.hq,
-    device_id: null,
-    source: 'HQ-Floor2-AP-11',
-    metric_name: 'wifi.radio.channel_utilization_percent',
-    metric_value: { value: 78, threshold: 70, unit: '%', band: '5ghz' },
-    details: { radio: '5ghz', channel: 44, width_mhz: 80, clients: 41, retries_percent: 12 },
-    tags: ['wireless', 'rf', 'hq'],
+    device_id: 'dev-ap-hq-10',
+    source: 'HQ-Conf-AP-01',
+    metric_name: 'device.clients',
+    metric_value: { value: 64, threshold: 60 },
+    details: { metric: 'device.clients', value: 64, threshold: 60, operator: '>', device: 'HQ-Conf-AP-01' },
+    tags: ['wireless'],
     occurrence_count: 4,
     notifications_sent: 1,
     suppressed: true,
     suppressed_until: demoIso(-120),
-    suppression_reason: 'Suppressed for 2h while the all-hands is running in the Floor 2 auditorium.',
+    suppression_reason: 'Suppressed for 2h while the all-hands is in the conference rooms.',
     triggered_at: demoIso(305),
     last_occurrence_at: demoIso(64),
     last_notified_at: demoIso(300),
@@ -5280,18 +5250,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000006',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000006',
-    title: 'Motion detected at the front door',
-    message: 'Front Door Camera recorded a 12 s motion event in the entrance zone.',
-    alert_type: 'camera.motion.detected',
+    title: '[INFO] Line crossed at an entrance',
+    message: "HQ Campus: 1 events matching 'camera.alert.line_cross' (threshold: 1)",
+    alert_type: 'pattern',
     severity: 'info',
     status: 'acknowledged',
     site_id: demoIds.hq,
-    device_id: 'cam-front-door',
-    source: 'Front Door Camera',
-    metric_name: 'camera.motion.duration_seconds',
-    metric_value: { value: 12, unit: 's', zone: 'entrance' },
-    details: { camera_id: demoCameraId('cam-front-door'), zone: 'entrance', duration_seconds: 12, clip_available: true },
-    tags: ['cameras', 'hq'],
+    device_id: null,
+    source: 'HQ Campus',
+    metric_name: 'camera.alert.line_cross',
+    metric_value: { value: 1, threshold: 1 },
+    details: { event_type: 'camera.alert.line_cross', event_count: 1, min_count: 1, site: 'HQ Campus' },
+    tags: ['cameras', 'physical-security'],
     occurrence_count: 1,
     notifications_sent: 1,
     suppressed: false,
@@ -5309,18 +5279,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000007',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000009',
-    title: 'Extension 204 lost SIP registration',
-    message: 'Support Queue (extension 204) has been unregistered from the PBX for 9 minutes.',
-    alert_type: 'voip.registration.lost',
+    title: '[WARNING] Intrusion on camera',
+    message: "HQ Campus: 2 events matching 'camera.alert.intrusion' (threshold: 2)",
+    alert_type: 'pattern',
     severity: 'warning',
     status: 'acknowledged',
     site_id: demoIds.hq,
     device_id: null,
-    source: 'FreePBX Voice',
-    metric_name: 'voip.extension.registered',
-    metric_value: { value: 0, threshold: 1, extension: '204' },
-    details: { extension: '204', display_name: 'Support Queue', transport: 'TLS', last_registered_at: demoIso(411) },
-    tags: ['voip', 'hq'],
+    source: 'HQ Campus',
+    metric_name: 'camera.alert.intrusion',
+    metric_value: { value: 2, threshold: 2 },
+    details: { event_type: 'camera.alert.intrusion', event_count: 2, min_count: 2, site: 'HQ Campus' },
+    tags: ['cameras', 'physical-security'],
     occurrence_count: 2,
     notifications_sent: 1,
     suppressed: false,
@@ -5338,18 +5308,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000008',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000007',
-    title: 'PoE budget exhausted on HQ-Core-SW-01',
-    message: 'PoE draw reached 372 W of a 384 W budget; port 22 was denied power until load dropped.',
-    alert_type: 'power.poe.budget',
+    title: '[CRITICAL] Core switch too hot',
+    message: 'HQ-Core-SW-01: device.temperature is 84 (threshold: > 80)',
+    alert_type: 'threshold',
     severity: 'critical',
     status: 'resolved',
     site_id: demoIds.hq,
     device_id: 'dev-sw-core',
     source: 'HQ-Core-SW-01',
-    metric_name: 'switch.poe.utilization_percent',
-    metric_value: { value: 97, threshold: 95, unit: '%' },
-    details: { budget_watts: 384, peak_watts: 372, denied_ports: ['22'], resolution: 'Port 14 camera moved to HQ-IDF2-SW-02.' },
-    tags: ['power', 'switching', 'hq'],
+    metric_name: 'device.temperature',
+    metric_value: { value: 84, threshold: 80 },
+    details: { metric: 'device.temperature', value: 84, threshold: 80, operator: '>', device: 'HQ-Core-SW-01' },
+    tags: ['environment', 'switching'],
     occurrence_count: 2,
     notifications_sent: 3,
     suppressed: false,
@@ -5367,18 +5337,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000009',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000008',
-    title: 'Uplink flapping on HQ-IDF2-SW-02',
-    message: 'Port 25 (uplink to HQ-Core-SW-01) changed link state 7 times in 10 minutes.',
-    alert_type: 'network.uplink.flap',
+    title: '[WARNING] Device goes on and off',
+    message: "HQ Campus: 7 events matching 'device.status.changed' (threshold: 6)",
+    alert_type: 'pattern',
     severity: 'warning',
     status: 'resolved',
     site_id: demoIds.hq,
     device_id: null,
-    source: 'HQ-IDF2-SW-02',
-    metric_name: 'port.link.state_changes',
-    metric_value: { value: 7, threshold: 6, window_seconds: 600 },
-    details: { port: '25', peer: 'HQ-Core-SW-01 · Port 27', media: 'DAC', resolution: 'Reseated the DAC; link stable since.' },
-    tags: ['switching', 'hq'],
+    source: 'HQ Campus',
+    metric_name: 'device.status.changed',
+    metric_value: { value: 7, threshold: 6 },
+    details: { event_type: 'device.status.changed', event_count: 7, min_count: 6, site: 'HQ Campus' },
+    tags: ['availability'],
     occurrence_count: 1,
     notifications_sent: 1,
     suppressed: false,
@@ -5396,18 +5366,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000010',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000012',
-    title: 'Firmware update available for 6 access points',
-    message: 'EAP670 firmware 1.0.15 is published; 6 HQ access points are still on 1.0.13.',
-    alert_type: 'firmware.update.available',
+    title: '[INFO] Device restarted',
+    message: 'HQ-Lobby-AP-01: device.uptime is 214 (threshold: < 600)',
+    alert_type: 'threshold',
     severity: 'info',
     status: 'resolved',
     site_id: demoIds.hq,
-    device_id: null,
-    source: 'Omada OC300 - HQ',
-    metric_name: 'device.firmware.behind_count',
-    metric_value: { value: 6, threshold: 1 },
-    details: { model: 'EAP670', current: '1.0.13', available: '1.0.15', devices: 6, resolution: 'Staged and applied in the Tuesday 02:00 window.' },
-    tags: ['firmware', 'hq'],
+    device_id: 'dev-ap-lobby',
+    source: 'HQ-Lobby-AP-01',
+    metric_name: 'device.uptime',
+    metric_value: { value: 214, threshold: 600 },
+    details: { metric: 'device.uptime', value: 214, threshold: 600, operator: '<', device: 'HQ-Lobby-AP-01' },
+    tags: ['availability'],
     occurrence_count: 1,
     notifications_sent: 1,
     suppressed: false,
@@ -5425,18 +5395,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000011',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000010',
-    title: 'PVE-Node-01 memory pressure',
-    message: 'Memory use held above 88% for 20 minutes against an 85% threshold.',
-    alert_type: 'hypervisor.node.memory',
+    title: '[WARNING] CPU above 90%',
+    message: 'DC-R2-TOR-B: device.cpu_usage is 93 (threshold: > 90)',
+    alert_type: 'threshold',
     severity: 'warning',
     status: 'resolved',
     site_id: demoIds.dc,
-    device_id: 'dev-pve-01',
-    source: 'PVE-Node-01',
-    metric_name: 'hypervisor.node.memory_percent',
-    metric_value: { value: 88, threshold: 85, unit: '%' },
-    details: { node: 'pve-node-01', ballooning: true, resolution: 'nms-worker-01 reduced from 12 GB to 8 GB.' },
-    tags: ['hypervisor', 'datacenter'],
+    device_id: 'dev-sw-dc-r2-tor-b',
+    source: 'DC-R2-TOR-B',
+    metric_name: 'device.cpu_usage',
+    metric_value: { value: 93, threshold: 90 },
+    details: { metric: 'device.cpu_usage', value: 93, threshold: 90, operator: '>', device: 'DC-R2-TOR-B' },
+    tags: ['capacity'],
     occurrence_count: 3,
     notifications_sent: 1,
     suppressed: false,
@@ -5454,18 +5424,18 @@ export const alerts = [
   {
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000012',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000001',
-    title: 'Access point unreachable',
-    message: 'Branch-U6-Pro-04 dropped off after a PoE injector reset and re-registered 36 minutes later.',
-    alert_type: 'network.device.offline',
+    title: '[CRITICAL] Device offline',
+    message: 'Branch-U7-Pro-01: device.status is 0 (threshold: < 1)',
+    alert_type: 'threshold',
     severity: 'critical',
     status: 'resolved',
     site_id: demoIds.branch,
-    device_id: null,
-    source: 'Branch-U6-Pro-04',
-    metric_name: 'device.reachability.consecutive_failures',
-    metric_value: { value: 9, threshold: 5, unit: 'polls' },
-    details: { ip_address: '10.30.12.11', downtime_seconds: 2_160, resolution: 'Injector replaced; device stable.' },
-    tags: ['wireless', 'branch'],
+    device_id: 'dev-ap-br-04',
+    source: 'Branch-U7-Pro-01',
+    metric_name: 'device.status',
+    metric_value: { value: 0, threshold: 1 },
+    details: { metric: 'device.status', value: 0, threshold: 1, operator: '<', device: 'Branch-U7-Pro-01' },
+    tags: ['availability'],
     occurrence_count: 1,
     notifications_sent: 2,
     suppressed: false,
@@ -5520,7 +5490,10 @@ export const alertInstances = alerts.map((a) => ({
   updated_at: a.updated_at,
 }));
 
-// ─── Alert rules that plausibly produced those alerts ──────────────────────
+// ─── Alert rules that produced those alerts ────────────────────────────────
+// Only metrics that FreeSDN records itself (backend services/analytics.py, tasks/analytics.py) and events that it stores
+// (recorded_event_types in services/alert_rules.py): the server marks a rule on any other event as one that never fires.
+// Titles and messages of the alerts are worded as the server does it.
 
 export const demoRuleChannels = {
   emailInApp: { email: { enabled: true, recipients: ['netops@example.com'] }, in_app: { enabled: true } },
@@ -5533,18 +5506,18 @@ export const demoRuleChannels = {
 };
 
 export const alertRules = [
-  ['000000000001', 'Device offline', 'Fires when a managed device misses five consecutive reachability polls.', 'threshold', 'critical', 'organization', { metric: 'device.reachability.consecutive_failures', operator: '>=', value: 5 }, 'active', 23, 34, demoRuleChannels.emailSlackInApp, ['availability'], true],
-  ['000000000002', 'WAN latency above SLA', 'Round-trip time on a site uplink over the 60 ms service objective.', 'threshold', 'warning', 'site', { metric: 'wan.latency.rtt_ms', operator: '>', value: 60 }, 'active', 14, 12, demoRuleChannels.emailInApp, ['wan', 'sla'], false],
-  ['000000000003', 'Storage pool capacity', 'Any pool crossing 85% used, so retention can be trimmed before writes fail.', 'threshold', 'warning', 'organization', { metric: 'storage.pool.usage_percent', operator: '>=', value: 85 }, 'active', 6, 96, demoRuleChannels.emailInApp, ['storage'], false],
-  ['000000000004', 'Backup job failure', 'Any backup job that finishes in a failed state.', 'pattern', 'warning', 'organization', { event_type: 'backup.job.failed', min_count: 1, time_window_seconds: 3600 }, 'active', 4, 218, demoRuleChannels.emailSlackInApp, ['backup'], false],
-  ['000000000005', 'Wi-Fi channel utilization', 'A radio holding above 70% channel utilization for 15 minutes.', 'threshold', 'warning', 'site', { metric: 'wifi.radio.channel_utilization_percent', operator: '>', value: 70 }, 'active', 31, 305, demoRuleChannels.inAppOnly, ['wireless', 'rf'], false],
-  ['000000000006', 'Camera motion (entrance zones)', 'Motion in a zone tagged as an entrance, outside business hours.', 'pattern', 'info', 'device_group', { event_type: 'camera.motion.detected', min_count: 1, time_window_seconds: 60 }, 'active', 148, 61, demoRuleChannels.inAppOnly, ['cameras', 'physical-security'], false],
-  ['000000000007', 'PoE budget headroom', 'A switch drawing 95% or more of its PoE budget.', 'threshold', 'critical', 'organization', { metric: 'switch.poe.utilization_percent', operator: '>=', value: 95 }, 'active', 5, 186, demoRuleChannels.emailSlackInApp, ['power', 'switching'], false],
-  ['000000000008', 'Uplink flap detection', 'Six or more link-state changes on one port inside ten minutes.', 'pattern', 'warning', 'organization', { event_type: 'port.link.state_changed', min_count: 6, time_window_seconds: 600 }, 'active', 9, 372, demoRuleChannels.emailInApp, ['switching'], false],
-  ['000000000009', 'SIP registration lost', 'An extension that drops its registration and does not come back inside 5 minutes.', 'pattern', 'warning', 'site', { event_type: 'voip.extension.unregistered', min_count: 1, time_window_seconds: 300 }, 'active', 11, 402, demoRuleChannels.emailInApp, ['voip'], false],
-  ['000000000010', 'Hypervisor memory pressure', 'A node above 85% memory for more than fifteen minutes.', 'threshold', 'warning', 'organization', { metric: 'hypervisor.node.memory_percent', operator: '>', value: 85 }, 'active', 7, 545, demoRuleChannels.emailInApp, ['hypervisor'], false],
-  ['000000000011', 'Anomalous WAN throughput', 'Z-scores WAN receive throughput against its own 14-day baseline.', 'anomaly', 'warning', 'site', { metric: 'wan.throughput.rx_mbps', std_dev_threshold: 3 }, 'disabled', 2, 4_320, demoRuleChannels.inAppOnly, ['wan', 'anomaly'], false],
-  ['000000000012', 'Firmware drift', 'Managed devices behind the release their controller advertises.', 'threshold', 'info', 'organization', { metric: 'device.firmware.behind_count', operator: '>=', value: 1 }, 'active', 18, 640, demoRuleChannels.inAppOnly, ['firmware', 'compliance'], true],
+  ['000000000001', 'Device offline', 'A managed device does not answer.', 'threshold', 'critical', 'organization', { metric: 'device.status', operator: '<', value: 1 }, 'active', 23, 34, demoRuleChannels.emailSlackInApp, ['availability'], true],
+  ['000000000002', 'Memory above 80%', 'A device that uses more than 80% of its memory.', 'threshold', 'warning', 'site', { metric: 'device.memory_usage', operator: '>', value: 80 }, 'active', 14, 12, demoRuleChannels.emailInApp, ['capacity'], false],
+  ['000000000003', 'Temperature above 70 °C', 'A device that reports more than 70 °C.', 'threshold', 'warning', 'organization', { metric: 'device.temperature', operator: '>', value: 70 }, 'active', 6, 96, demoRuleChannels.emailInApp, ['environment'], false],
+  ['000000000004', 'Camera tampering', 'A recorder reports that a camera was covered or moved.', 'pattern', 'warning', 'organization', { event_type: 'camera.alert.tamper', min_count: 1, time_window_seconds: 300 }, 'active', 4, 218, demoRuleChannels.emailSlackInApp, ['cameras', 'physical-security'], false],
+  ['000000000005', 'Access point full', 'More than 60 clients on one access point.', 'threshold', 'warning', 'site', { metric: 'device.clients', operator: '>', value: 60 }, 'active', 31, 305, demoRuleChannels.inAppOnly, ['wireless'], false],
+  ['000000000006', 'Line crossed at an entrance', 'A recorder reports that somebody crossed a line that is set on a camera.', 'pattern', 'info', 'site', { event_type: 'camera.alert.line_cross', min_count: 1, time_window_seconds: 300 }, 'active', 148, 61, demoRuleChannels.inAppOnly, ['cameras', 'physical-security'], false],
+  ['000000000007', 'Core switch too hot', 'More than 80 °C: look at the fans and at the air in the rack at once.', 'threshold', 'critical', 'organization', { metric: 'device.temperature', operator: '>', value: 80 }, 'active', 5, 186, demoRuleChannels.emailSlackInApp, ['environment', 'switching'], false],
+  ['000000000008', 'Device goes on and off', 'Six or more status changes at one site inside ten minutes.', 'pattern', 'warning', 'organization', { event_type: 'device.status.changed', min_count: 6, time_window_seconds: 600 }, 'active', 9, 372, demoRuleChannels.emailInApp, ['availability'], false],
+  ['000000000009', 'Intrusion on camera', 'Two or more intrusion alarms of a recorder inside five minutes.', 'pattern', 'warning', 'site', { event_type: 'camera.alert.intrusion', min_count: 2, time_window_seconds: 300 }, 'active', 11, 402, demoRuleChannels.emailInApp, ['cameras', 'physical-security'], false],
+  ['000000000010', 'CPU above 90%', 'A device whose processor is almost fully used.', 'threshold', 'warning', 'organization', { metric: 'device.cpu_usage', operator: '>', value: 90 }, 'active', 7, 545, demoRuleChannels.emailInApp, ['capacity'], false],
+  ['000000000011', 'Unusual number of clients', 'Compares the clients of a device with what is usual for it.', 'anomaly', 'warning', 'site', { metric: 'device.clients', std_dev_threshold: 3 }, 'disabled', 2, 4_320, demoRuleChannels.inAppOnly, ['wireless', 'anomaly'], false],
+  ['000000000012', 'Device restarted', 'A device that has been up for less than ten minutes.', 'threshold', 'info', 'organization', { metric: 'device.uptime', operator: '<', value: 600 }, 'active', 18, 640, demoRuleChannels.inAppOnly, ['availability'], true],
 ].map((row) => {
   const [suffix, name, description, ruleType, severity, scope, conditions, status, fireCount, lastFiredMinutes, channels, tags, isSystem] = row as [
     string, string, string, string, string, string, Record<string, unknown>, string, number, number, Record<string, unknown>, string[], boolean,
@@ -5743,7 +5716,7 @@ export const correlationStats = {
 
 export const securityEvents = [
   ['000000000001', 4, 'login_success', 'low', 'success', true, 3, demoUser.email, '10.10.20.31', 'session', 'authenticate', { method: 'password', mfa: false, user_agent: 'Firefox 141 / Linux' }],
-  ['000000000002', 9, 'permission_denied', 'medium', 'blocked', false, 55, 'priya@example.com', '10.10.20.58', 'firewall_rule', 'delete', { path: '/api/v1/firewall/rules/3f2a', required_role: 'org_admin', held_role: 'operator' }],
+  ['000000000002', 9, 'permission_denied', 'medium', 'blocked', false, 48, 'priya@example.com', '10.10.20.58', 'firewall_rule', 'delete', { path: '/api/v1/firewall/rules/3f2a', required_role: 'org_admin', held_role: 'operator' }],
   ['000000000003', 22, 'api_access', 'low', 'success', true, 8, 'automation@example.com', '10.20.10.44', 'api_key', 'read', { scope: 'devices:read', calls: 42, key_label: 'nms-worker' }],
   ['000000000004', 46, 'account_locked', 'high', 'blocked', false, 78, 'riley@example.com', '198.51.100.42', 'user', 'lock', { reason: 'five failed attempts in six minutes', unlock_after_minutes: 30 }],
   ['000000000005', 49, 'brute_force_attempt', 'critical', 'blocked', false, 88, 'riley@example.com', '198.51.100.42', 'session', 'authenticate', { attempts: 14, accounts_targeted: 3, blocked: true }],
@@ -5923,17 +5896,18 @@ export const demoSystemLogs = Array.from({ length: 72 }, (_, i) => {
 // The bell reads `body` / `read` (BE names), not `message` / `is_read`.
 
 export const inAppNotifications = [
-  // [id suffix, title, body, category, severity, action_url, read, dismissed, minutesAgo]
-  ['0000000001', 'Access point unreachable', 'HQ-Floor2-AP-03 has missed 6 reachability polls. Investigate before the Floor 2 stand-up.', 'alerts', 'critical', '/alerts', false, false, 34],
-  ['0000000002', 'WAN latency above SLA', 'Branch Office uplink RTT is 168 ms against a 60 ms objective.', 'alerts', 'warning', '/alerts', false, false, 12],
-  ['0000000003', 'Backup pool nearing capacity', 'tank-backup is 88% full; about 9 days of retention left.', 'storage', 'warning', '/storage', false, false, 96],
-  ['0000000004', 'Staged change applied', 'VLAN 60 "Guest-IoT" reached 4 devices on Omada OC300 - HQ.', 'changes', 'info', '/pending-changes', true, false, 6],
-  ['0000000005', 'Staged change needs review', 'Firewall rule "Allow-RDP-Any" was rejected and is waiting on a source restriction.', 'changes', 'warning', '/pending-changes', true, false, 61],
-  ['0000000006', 'Nightly backup failed', 'The Branch Office config backup failed after 3 retries.', 'backup', 'warning', '/backups', true, false, 218],
+  // [id suffix, title, body, category, severity, action_url, read, dismissed, minutesAgo], with the categories and
+  // severities of the server (services/notification.py): others have no translation.
+  ['0000000001', '[CRITICAL] Device offline', 'HQ-Loading-AP-01: device.status is 0 (threshold: < 1)', 'alert', 'critical', '/alerts', false, false, 34],
+  ['0000000002', '[WARNING] Memory above 80%', 'HQ-IDF2-SW-02: device.memory_usage is 81 (threshold: > 80)', 'alert', 'warning', '/alerts', false, false, 12],
+  ['0000000003', '[WARNING] Temperature above 70 °C', 'DC-R2-TOR-B: device.temperature is 71 (threshold: > 70)', 'alert', 'warning', '/alerts', false, false, 96],
+  ['0000000004', 'Staged change applied', 'VLAN 60 "Guest-IoT" reached 4 devices on Omada OC300 - HQ.', 'network', 'info', '/pending-changes', true, false, 6],
+  ['0000000005', 'Staged change needs review', 'Firewall rule "Allow-RDP-Any" was rejected and is waiting on a source restriction.', 'network', 'warning', '/pending-changes', true, false, 61],
+  ['0000000006', 'Nightly backup failed', 'The Branch Office config backup failed after 3 retries.', 'system', 'warning', '/backups', true, false, 218],
   // Dismissed rows are what the bell's Archive tab shows; with none the tab
   // rendered permanently empty.
-  ['0000000007', 'Address blocked', '198.51.100.42 was blocked for 60 minutes after 14 failed sign-ins.', 'security', 'high', '/security', true, true, 49],
-  ['0000000008', 'Firmware applied', '6 access points moved from 1.0.13 to 1.0.15 in the Tuesday window.', 'firmware', 'info', '/firmware', true, true, 602],
+  ['0000000007', 'Address blocked', '198.51.100.42 was blocked for 60 minutes after 14 failed sign-ins.', 'security', 'error', '/security', true, true, 49],
+  ['0000000008', 'Firmware applied', '6 access points moved from 1.0.13 to 1.0.15 in the Tuesday window.', 'device', 'info', '/firmware', true, true, 602],
 ].map((row) => {
   const [suffix, title, body, category, severity, actionUrl, read, dismissed, minutesAgo] = row as [
     string, string, string, string, string, string, boolean, boolean, number,
@@ -6134,7 +6108,7 @@ export const dashboardSummary = {
     })),
   timestamp: demoIso(),
   // Extra keys the demo's own mock handlers read (/devices/stats/summary).
-  total_controllers: controllers.length,
+  total_controllers: countedControllers.length,
   cameras_online: cameras.filter((c) => c.status === 'online').length,
   switches_online: demoOnlineDevices.filter((d) => d.type === 'switch').length,
 };
@@ -6203,7 +6177,7 @@ export const enterpriseAnalytics = {
     offline: Math.max(0, site.device_count - site.online_device_count - devices.filter((d) => d.site_id === site.id && d.status !== 'online' && d.status !== 'offline').length),
     health: site.status === 'healthy' ? 96 : 82,
   })),
-  controllers: controllers.map((c) => ({
+  controllers: countedControllers.map((c) => ({
     id: c.id,
     name: c.name,
     type: c.vendor,
@@ -6293,12 +6267,22 @@ export const logsHealth = {
 // Every count is DERIVED from that one list rather than asserted alongside it,
 // so the three can no longer drift apart.
 
+// The list of controllers said 28 devices where the page of the same controller counted 35.
+for (const c of controllers) {
+  const own = devices.filter((d) => d.controller_id === c.id);
+  c.device_count = own.length;
+  c.online_device_count = own.filter((d) => d.status === 'online').length;
+  if (c.id === demoIds.omada) demoOmadaRuntime.device_count = own.length;
+  const row = enterpriseAnalytics.controllers.find((r) => r.id === c.id);
+  if (row) row.device_count = own.length;
+}
+
 for (const site of sites) {
   const own = devices.filter((d) => d.site_id === site.id);
   site.device_count = own.length;
   site.online_device_count = own.filter((d) => d.status === 'online').length;
   site.unknown_device_count = own.filter((d) => d.status === 'unknown').length;
-  site.controller_count = controllers.filter((c) => c.site_id === site.id).length;
+  site.controller_count = countedControllers.filter((c) => c.site_id === site.id).length;
 
   const row = enterpriseAnalytics.sites.find((s) => s.id === site.id);
   if (row) {

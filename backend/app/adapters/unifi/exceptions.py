@@ -11,12 +11,15 @@ with Omada / Proxmox / OPNsense / pfSense / MikroTik / Hikvision.
 
 from __future__ import annotations
 
+import re
+
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
     AdapterOutcomeUnknownError,
     AdapterRateLimitError,
+    CapabilityNotSupportedError,
 )
 from app.adapters.exceptions import (
     AdapterReadOnlyError as _BaseAdapterReadOnlyError,
@@ -57,6 +60,24 @@ class UniFiAPIError(AdapterError):
         self.meta_rc = meta_rc
         self.meta_msg = meta_msg
 
+    @property
+    def refusal_words(self) -> str | None:
+        """Why the console said no, for the page: its error code, never its free text, which
+        may repeat a value that was sent (E1631)."""
+        for said in (self.meta_msg, self.meta_rc):
+            if said and re.fullmatch(r"api\.err\.[A-Za-z0-9]{1,60}", said):
+                if said == "api.err.InvalidObject":  # Network 11, of a kind it no longer has
+                    return f"this version of UniFi Network does not take it: {said}"
+                return f"the console's answer: {said}"
+        return None
+
+
+class UniFiNotOfferedError(UniFiAPIError, CapabilityNotSupportedError):
+    """HTTP 501: this console has the path and does not offer the function (Network 11.1.61
+    to a new traffic rule). Nothing was done, so it is no write whose outcome is open."""
+
+    refusal_words = "this version of UniFi Network does not offer it; nothing was changed"
+
 
 class UniFiRateLimitError(UniFiAPIError, AdapterRateLimitError):
     """The console took a login as one too many (HTTP 429), or FreeSDN still waits after
@@ -66,6 +87,14 @@ class UniFiRateLimitError(UniFiAPIError, AdapterRateLimitError):
     def __init__(self, message: str, *, retry_after: float | None = None) -> None:
         super().__init__(message, status_code=429)
         self.retry_after = retry_after
+
+    @property
+    def refusal_words(self) -> str | None:
+        """The fixed sentence, for the page: a write held back by it showed only this
+        class's name (E1692)."""
+        from app.core.login_backoff import login_limit_words_in
+
+        return login_limit_words_in(self)
 
 
 class UniFiInputError(AdapterError):

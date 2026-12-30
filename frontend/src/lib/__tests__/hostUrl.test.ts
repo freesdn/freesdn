@@ -8,8 +8,8 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
-import { hostPort, hostUrl, isBareIpv6 } from '../hostUrl';
+import { describe, expect, it } from 'vitest';
+import { deviceHostValid, hostPort, hostUrl, isBareIpv6 } from '../hostUrl';
 
 it('brackets a bare IPv6 address', () => {
   expect(hostUrl('https', '2001:db8::5', 8443)).toBe('https://[2001:db8::5]:8443');
@@ -63,4 +63,9 @@ it('no page joins a host and port by hand again', () => {
   };
   walk(root);
   expect(hits).toEqual([]);
+});
+
+describe('an address that cannot be one', () => {
+  it.each(['10.10.40.300', '10.10.40', '10.10.40.30.1', '10.10.40.', '1234'])('refuses %s', (host) => expect(deviceHostValid(host)).toBe(false));
+  it.each(['10.10.40.30', '0.0.0.0', '10gbe.example.test', '198.51.100.7.example.test'])('takes %s', (host) => expect(deviceHostValid(host)).toBe(true));
 });

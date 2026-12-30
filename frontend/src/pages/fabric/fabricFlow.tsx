@@ -34,9 +34,10 @@ import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 // ── shared atoms ────────────────────────────────────────────────────────────
 
 export function TierBadge({ tier }: { tier: string }) {
+  const { t } = useTranslation('fabric');
   return (
     <Badge variant={tier === 'plugin' ? 'warning' : 'secondary'} className="text-[10px]">
-      {tier}
+      {t(`FabricPage.tiers.${tier}`, { defaultValue: tier })}
     </Badge>
   );
 }
@@ -393,7 +394,7 @@ export function TargetPicker({ targets, value, onPick }: TargetPickerProps) {
                   ) : (
                     <Zap className="h-3 w-3 text-muted-foreground" />
                   )}
-                  <code title={t.id} className="truncate text-[11px] font-medium">{t.id}</code>
+                  <code title={t.id} className="min-w-0 truncate text-[11px] font-medium">{t.id}</code>
                   <TierBadge tier={t.tier} />
                   {t.write && (
                     <Badge variant="destructive" className="text-[10px]">
@@ -403,7 +404,7 @@ export function TargetPicker({ targets, value, onPick }: TargetPickerProps) {
                   {t.live_action && <LiveActionBadge />}
                   {!t.allowed && <Lock className="ml-auto h-3 w-3 text-destructive" />}
                 </div>
-                <span title={t.title} className="truncate text-[10px] text-muted-foreground">{t.title}</span>
+                <span title={t.title} className="w-full truncate text-[10px] text-muted-foreground">{t.title}</span>
                 {!t.allowed && t.permission && (
                   <span className="text-[10px] text-destructive">
                     {tr('FabricPage.flow.needsPlain', { permission: t.permission })}

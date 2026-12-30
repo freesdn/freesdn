@@ -48,7 +48,13 @@ it('keeps the rules on screen while they are read again after a switch', async (
   await waitFor(() => expect(writes).toHaveLength(1));
   await waitFor(() => expect(reads).toBe(2));
   expect(screen.getByText(RULE)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Refresh' })).toHaveAttribute('aria-busy', 'true');
   release();
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).not.toHaveAttribute('aria-busy'));
+});
+
+it('has its refresh in the header, there for the run history as well', async () => {
+  renderWithProviders(<AutomationPage />, { initialPath: '/automation/history', routePath: '/automation/:tab?' });
+  expect(await screen.findByRole('tab', { name: /history/i, selected: true })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
 });

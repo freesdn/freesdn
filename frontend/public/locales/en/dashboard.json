@@ -55,7 +55,9 @@
       "customizeTooltip": "Add or remove dashboard widgets"
     },
     "customize": {
-      "allWidgetsAdded": "All widgets are already on your dashboard."
+      "allWidgetsAdded": "All widgets are already on your dashboard.",
+      "added": "{{widget}} was added at the end of the page.",
+      "removed": "{{widget}} was removed."
     },
     "error": {
       "partialLoad": "Some data failed to load. Results may be incomplete."
@@ -89,7 +91,8 @@
     "empty": {
       "title": "Your dashboard is empty",
       "description": "Click Customize above to add widgets, or restore the default layout.",
-      "restoreButton": "Restore default layout"
+      "restoreButton": "Restore default layout",
+      "descriptionEditing": "Click Add widget above to choose widgets, or restore the default layout."
     },
     "traffic": {
       "downloadMbps": "Download (mbps)",

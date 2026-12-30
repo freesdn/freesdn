@@ -9,6 +9,7 @@ import type {
   InternalAxiosRequestConfig,
 } from 'axios';
 import { APP_VERSION } from '@/lib/build-info';
+import i18n from '@/lib/i18n';
 import { demoWriteMessage } from './mode';
 import { getDemoHypervisorDashboard, getDemoHypervisorFleetDashboard } from './hypervisorDashboard';
 import { demoCapabilityMaturity } from './capabilityMaturity';
@@ -24,6 +25,7 @@ import * as entFx from './enterpriseFixtures';
 import { orchestrationRoutes } from './gatewayOrchFixtures';
 import { demoGatewayDiagnostic } from './diagnosticsFixtures';
 import * as agentFx from './agentFixtures';
+import { discoveredHosts } from './discoveredHosts';
 import { pluginRead } from './pluginFixtures';
 import { wifiRead } from './wifiFixtures';
 import { demoScanRead, demoScanWrite } from './discoveryScan';
@@ -46,6 +48,7 @@ import {
   auditRollup,
   cameras,
   controllers,
+  countedControllers,
   correlationRules,
   correlationStats,
   dashboardSummary,
@@ -131,8 +134,6 @@ import {
   demoTxBytes24h,
   demoUser,
   demoVoicemailBoxes,
-  demoVoicemailStats,
-  demoVoicemails,
   demoVoipDiscoveryScans,
   demoVoipExtensions,
   demoVoipFirmwareTracks,
@@ -143,9 +144,6 @@ import {
   filterPendingChanges,
   firewallGatewaySummary,
   firewallGateways,
-  firewallIdsAlertStats,
-  firewallIdsAlerts,
-  firewallLogs,
   firewallNatRules,
   firewallRules,
   firewallVpnStats,
@@ -256,11 +254,19 @@ function response<T>(
   };
 }
 
+/** A connection or a message to be tested: nothing is asked here, so none of them passed. A Fabric test runs its steps. */
+const DEMO_TESTS = /^\/(?!fabric\/).*\/(test|test-connection|test-credentials|verify)\/?$/;
+
 function demoWriteResponse(config: InternalAxiosRequestConfig) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('freesdn-demo-write-blocked', {
       detail: { method: (config.method || 'post').toUpperCase(), path: toPath(config) },
     }));
+  }
+
+  if (DEMO_TESTS.test(toPath(config))) {
+    const message = i18n.t('common:DemoBanner.notHere');
+    return response(config, { success: false, status: 'failed', demo: true, read_only: true, checked: false, message, error: message });
   }
 
   return response(config, {
@@ -324,6 +330,9 @@ function health() {
     timestamp: new Date().toISOString(),
   };
 }
+
+/** One moment for all of them, set once: "Enabled at" moved with every read. */
+const MODULES_ENABLED_AT = new Date(Date.now() - 90 * 86_400_000).toISOString();
 
 function modulesEnvelope() {
   return { modules, total: modules.length };
@@ -922,6 +931,44 @@ const demoConfirmedFeatures = new Set([
   'firmware.upgrade', 'pfsense.system.firmware_update', 'proxmox.backup.prune', 'proxmox.backup.restore',
 ]);
 
+/** A delete the server looks up on the router before it asks (E1571): the question says what it may cut off. */
+const demoRouterDelete = {
+  id: 'e0000004-0000-4000-8000-000000000071',
+  organization_id: demoIds.org,
+  controller_id: firewallDemoIds.gwMikrotik,
+  site_id: demoIds.dc,
+  omada_site_id: null,
+  feature: 'mikrotik.routing.static_route',
+  operation: 'delete',
+  target_id: '*1A',
+  payload: { 'dst-address': '10.10.0.0/16', gateway: '10.20.0.254' },
+  status: 'pending',
+  applied_at: null,
+  applied_response: null,
+  failure_reason: null,
+  notes: 'Marcus Hale - old route to HQ, before the VPN',
+  created_by: '10000000-0000-4000-8000-000000000003',
+  created_at: iso(31),
+};
+const demoRouterQuestion = 'mikrotik.routing.static_route (delete) could cut FreeSDN off from this router: the router answers FreeSDN at '
+  + '10.10.0.12 by the route to 10.10.0.0/16 by 10.20.0.254, and has no other one for it, and FreeSDN could not tell which of the '
+  + 'addresses its login comes from is its own. Nothing was changed; re-apply the change with confirmed=true to proceed';
+
+/** The question to an apply without ``confirmed``; with it, the demo refuses the write like every other. */
+function askedByTheRouter(path: string, config: InternalAxiosRequestConfig): void {
+  if (path !== `/gateway-vpn/changes/${demoRouterDelete.id}/apply`) return;
+  const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+  if (body?.confirmed) return;
+  const res = response(config, {
+    error: { code: 409, type: 'confirmation_required', confirm_with: 'confirmed', message: demoRouterQuestion },
+  }, 409, {});
+  throw new AxiosError('Request failed with status code 409', AxiosError.ERR_BAD_REQUEST, config, {}, {
+    ...res,
+    statusText: 'Conflict',
+    headers: new AxiosHeaders({ 'content-type': 'application/json' }),
+  });
+}
+
 async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   const q = params(config);
 
@@ -1016,7 +1063,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   // IGMP reads, and a switch without ACL rules has none. Without these the pages got the list of all switches.
   if (/^\/switches\/[^/]+\/(stp|igmp)$/.test(path)) notSupported(config, 'This controller does not serve this read');
   if (/^\/switches\/[^/]+\/acl$/.test(path)) return [];
-  if (/^\/switches\/[^/]+\/(qos|dhcp\/snooping)$/.test(path)) return {};
+  if (/^\/switches\/[^/]+\/(qos|dhcp|dhcp\/snooping)$/.test(path)) return {};
   if (path === '/switches') {
     const rows = fleetDevices(q).filter((d) => d.device_type === 'switch').map(switchSummary);
     return paginated(rows, Number(q.page || 1), Number(q.per_page || 200));
@@ -1191,7 +1238,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   // serves a real queue. Applying/discarding are POSTs and hit the demo
   // read-only guard, which is the same wall an operator meets with
   // ADAPTER_READ_ONLY=true.
-  const stagedChanges = [...pendingChanges, ...demoStagedChanges].map((change) => ({
+  const stagedChanges = [...pendingChanges, ...demoStagedChanges, demoRouterDelete].map((change) => ({
     ...change,
     requires_confirmation: change.operation === 'delete' || demoConfirmedFeatures.has(change.feature),
   }));
@@ -1219,6 +1266,10 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       featurePrefixes: pendingChangeDomainPrefixes[changesByDomain[1]],
       status: typeof q.status === 'string' ? q.status : 'pending',
     });
+  }
+
+  if (OMADA_NOT_OFFERED.test(path)) {
+    notSupported(config, 'This version of the Omada controller does not offer this function');
   }
 
   // Historical per-vendor fanout (the fallback listChangesForGateway uses
@@ -1314,21 +1365,10 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   }
   const oneVpn = path.match(/^\/firewall\/vpn\/([^/]+)$/);
   if (oneVpn) return firewallVpnTunnels.find((t) => t.id === oneVpn[1]) ?? null;
-  if (path === '/firewall/ids/alerts/stats') return firewallIdsAlertStats;
-  if (path === '/firewall/ids/alerts') {
-    return paginated(
-      firewallIdsAlerts
-        .filter((a) => !q.site_id || a.site_id === q.site_id)
-        .filter((a) => !q.severity || a.severity === q.severity),
-    );
-  }
-  if (path === '/firewall/logs') {
-    return paginated(
-      firewallLogs
-        .filter((l) => !q.site_id || l.site_id === q.site_id)
-        .filter((l) => !q.action || l.action === q.action),
-    );
-  }
+  // Nothing fills FreeSDN's own lists of IDS alerts and log entries (the server says so of both routes), so they are
+  // empty here as on every install. The pages of a gateway read the device itself.
+  if (path === '/firewall/ids/alerts/stats') return { total: 0, critical: 0, high: 0, medium: 0, low: 0, unacknowledged: 0, acknowledged: 0, by_category: {} };
+  if (path === '/firewall/ids/alerts' || path === '/firewall/logs') return paginated([]);
 
   /* ==== demo: cameras and VoIP ==== */
   if (path === '/cameras' || path === '/cameras/') {
@@ -1652,18 +1692,9 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const limit = Number(q.limit || 100);
     return { items: rows.slice(0, limit), total: rows.length };
   }
-  if (path === '/voip/voicemails/stats') return demoVoicemailStats;
-  if (path === '/voip/voicemails' || path === '/voip/voicemails/') {
-    const sitePbxIds = demoPbxSystems.filter((p) => !q.site_id || p.site_id === q.site_id).map((p) => p.id);
-    let rows = demoVoicemails.filter((v) => sitePbxIds.includes(v.pbx_id));
-    if (q.extension_number) rows = rows.filter((v) => v.extension_number === q.extension_number);
-    if (q.folder) rows = rows.filter((v) => v.folder === q.folder);
-    if (q.is_read !== undefined && q.is_read !== null) rows = rows.filter((v) => v.is_read === (q.is_read === true || q.is_read === 'true'));
-    const limit = Number(q.limit || 100);
-    const offset = Number(q.offset || 0);
-    return { items: rows.slice(offset, offset + limit), total: rows.length };
-  }
-  if (/^\/voip\/voicemails\/[^/]+$/.test(path)) return demoVoicemails.find((v) => v.id === path.split('/')[3]) ?? null;
+  // Nothing brings messages from a PBX into FreeSDN's own list, so it is empty here too. The Voicemail page reads the boxes.
+  if (path === '/voip/voicemails/stats') return { total: 0, unread: 0, urgent: 0 };
+  if (path === '/voip/voicemails' || path === '/voip/voicemails/') return { items: [], total: 0 };
 
   if (path === '/voip/templates' || path === '/voip/templates/') {
     const rows = q.site_id ? demoVoipTemplates.filter((t) => t.site_id === q.site_id) : demoVoipTemplates;
@@ -1726,7 +1757,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       active_calls: demoActiveCalls.filter((c) => c.pbx_id === pbx.id).length,
       calls_today: demoCallLogs.filter((c) => c.pbx_id === pbx.id).length,
       voicemail_boxes: boxes.length,
-      unread_voicemails: demoVoicemails.filter((v) => v.pbx_id === pbx.id && !v.is_read).length,
+      unread_voicemails: boxes.reduce((sum, b) => sum + b.new_messages, 0),
       ring_groups: demoRingGroups.filter((g) => g.pbx_id === pbx.id).length,
       queues: demoCallQueues.filter((qq) => qq.pbx_id === pbx.id).length,
       ivrs: demoIvrs.filter((i) => i.pbx_id === pbx.id).length,
@@ -1736,6 +1767,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       rest_available: true,
       asterisk_version: String(pbx.settings.asterisk_version),
       last_sync: pbx.last_seen,
+      last_seen: pbx.last_seen,
       needs_reload: Boolean(pbx.settings.needs_reload),
     };
   }
@@ -1793,7 +1825,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   }
   if (/^\/voip\/pbx\/[^/]+\/voicemail-boxes$/.test(path)) {
     const rows = demoVoicemailBoxes.filter((b) => b.pbx_id === path.split('/')[3]);
-    return { items: rows, total: rows.length };
+    return { items: rows, total: rows.length, read_at: demoPbxSystems.find((p) => p.id === path.split('/')[3])?.last_seen ?? null, read_error: null };
   }
   if (/^\/voip\/pbx\/[^/]+\/ring-groups$/.test(path)) {
     const rows = demoRingGroups.filter((g) => g.pbx_id === path.split('/')[3]);
@@ -1857,7 +1889,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
         const leaf = guestPath[2] || '';
         const guest = demoHypervisorGuests.find((g) => g.vmid === vmid) || null;
         if (leaf === '/snapshots') return demoHypervisorSnapshots.filter((s) => s.vmid === vmid);
-        if (leaf === '/rrd') return demoHypervisorGuestRrd;
+        if (leaf === '/rrd') return demoHypervisorGuestRrd(q.timeframe as string | undefined);
         if (leaf === '/agent/info') return demoHypervisorGuestAgent;
         if (leaf === '/firewall/rules') return demoHypervisorFirewallRules.slice(0, 3);
         if (leaf === '/firewall/options') {
@@ -1871,6 +1903,25 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
         }
         if (leaf === '/config') {
           if (!guest) return {};
+          const lastPair = String(guest.vmid % 100).padStart(2, '0');
+          // A container has its own keys: a root disk and a named interface, no boot order and no SCSI controller.
+          if (guest.vm_type === 'lxc') {
+            return {
+              hostname: guest.name,
+              arch: 'amd64',
+              cores: guest.cpu_cores,
+              memory: guest.memory_mb,
+              swap: 512,
+              ostype: guest.os_type,
+              onboot: 1,
+              unprivileged: 1,
+              rootfs: `ceph-vm:vm-${guest.vmid}-disk-0,size=${guest.disk_gb}G`,
+              net0: `name=eth0,bridge=vmbr0,hwaddr=02:00:00:20:10:${lastPair},ip=dhcp,tag=10,type=veth`,
+              tags: guest.tags.join(';'),
+              description: `Demo guest ${guest.name} on ${guest.node}`,
+              digest: guest.vmid.toString(16).padStart(8, '0').repeat(5),
+            };
+          }
           return {
             name: guest.name,
             cores: guest.cpu_cores,
@@ -1882,9 +1933,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
             boot: 'order=scsi0;ide2;net0',
             scsihw: 'virtio-scsi-single',
             scsi0: `ceph-vm:vm-${guest.vmid}-disk-0,size=${guest.disk_gb}G,discard=on`,
-            net0: `virtio=02:00:00:20:10:${String(guest.vmid % 100).padStart(2, '0')},bridge=vmbr0,tag=10`,
+            net0: `virtio=02:00:00:20:10:${lastPair},bridge=vmbr0,tag=10`,
             tags: guest.tags.join(';'),
             description: `Demo guest ${guest.name} on ${guest.node}`,
+            // Proxmox's fingerprint of the file; the dialogs that change a guest wait for it.
+            digest: guest.vmid.toString(16).padStart(8, '0').repeat(5),
           };
         }
         return guest;
@@ -1906,7 +1959,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       if (sub === '/ceph/status') return demoHypervisorCephStatus;
       if (sub === '/ceph/detail') return demoHypervisorCephDetail;
       if (sub === '/firewall/rules') return demoHypervisorFirewallRules;
-      if (sub === '/rrd') return demoHypervisorNodeRrd;
+      if (sub === '/rrd') return demoHypervisorNodeRrd(q.timeframe as string | undefined);
       if (sub === '/syslog') return demoHypervisorClusterLog.map((e, i) => ({ n: i + 1, t: `${new Date(e.time * 1000).toISOString()} ${e.node} ${e.tag}: ${e.msg}` }));
       if (sub === '/tasks') return demoHypervisorTasks.filter((t) => t.node === node).slice(0, Number(q.limit || 50));
       if (/^\/tasks\/[^/]+\/status$/.test(sub)) {
@@ -1945,6 +1998,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     if (rest === '/ha/groups') return demoHypervisorHaGroups;
     // The demo cluster runs VE 8.3: HA groups, and the rules read answers as the API does on a VE before 9.
     if (rest === '/ha/rules') badGateway(config, 'This Proxmox VE has HA groups, not HA rules (rules came with VE 9)');
+    if (rest === '/cluster-operations/review') return demoClusterReview(String(q.action), String(q.target), String(q.group ?? ''));
     if (rest === '/pools') return demoHypervisorPools;
     if (rest === '/nextid') return { vmid: 171 };
     if (rest === '/backup/jobs') return demoHypervisorBackupJobs;
@@ -2033,15 +2087,9 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path.startsWith('/backups')) return emptyList();
 
   /* ==== demo: Dashboard, alerts, analytics, security audit, notifications (the first screens a visitor sees) ==== */
-  if (path === '/analytics/alerts' || path === '/analytics/alerts/') {
-    const filtered = alerts.filter((a) => (
-      (!q.status || a.status === q.status)
-      && (!q.severity || a.severity === q.severity)
-      && (!q.site_id || a.site_id === q.site_id)
-    ));
-    return filtered.slice(0, Number(q.limit || 50));
-  }
-  if (/^\/analytics\/alerts\/[^/]+$/.test(path)) return findById(alerts, path.split('/')[3]);
+  // Not the alerts of the rules: readings above a limit that somebody set on a metric itself, and nobody did. With the
+  // rules' alerts here as well, the dashboard listed each of them twice.
+  if (path === '/analytics/alerts' || path === '/analytics/alerts/') return [];
   if (path === '/analytics/metrics/definitions') {
     return metricDefinitions.filter((m) => !q.category || m.category === q.category);
   }
@@ -2324,7 +2372,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
 
   // Same counts the organization dashboard reports below.
   if (path === '/organizations' || path === '/organizations/') {
-    return paginated(organizations.map((o) => ({ ...o, user_count: 12, site_count: sites.length })));
+    return paginated(organizations.map((o) => ({ ...o, user_count: adminFx.demoUsers.length, site_count: sites.length })));
   }
   if (/^\/organizations\/[^/]+\/dashboard$/.test(path)) {
     const org = findById(organizations, path.split('/')[2]) as AnyRecord | null;
@@ -2335,8 +2383,8 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       contact_phone: null,
       settings: {},
       site_count: sites.length,
-      user_count: 12,
-      controller_count: controllers.length,
+      user_count: adminFx.demoUsers.length,
+      controller_count: countedControllers.length,
       device_count: devices.length,
       online_device_count: devices.filter((d) => d.status === 'online').length,
       unknown_device_count: devices.filter((d) => d.status === 'unknown').length,
@@ -2377,7 +2425,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       adapter_name: String(controller?.vendor || 'demo'),
       vendor: controller?.vendor,
       // The Omada adapter has the three hotspot parts, which decide the tabs of /gateway/hotspot.
-      capabilities: ['read', 'stage_write', 'health', 'inventory', ...(controller?.vendor === 'omada' ? ['hotspot.operators', 'hotspot.sms_gateway', 'hotspot.free_auth'] : [])],
+      capabilities: ['read', 'stage_write', 'health', 'inventory', ...(controller?.vendor === 'omada' ? ['hotspot.operators', 'hotspot.free_auth'] : [])],
       by_device_type: { switch: ['ports', 'vlans', 'poe'], camera: ['snapshot'], firewall: ['rules', 'vpn'] },
       supports_bulk_operations: true,
     };
@@ -2406,7 +2454,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const poeBudget = poeSwitches.reduce((n, d) => n + Number(d.poe_budget), 0);
     const poeUsed = poeSwitches.reduce((n, d) => n + Number(d.poe_used || 0), 0);
     const ownedClients = owned.reduce((n, d) => n + Number(d.connected_clients || 0), 0);
-    const ownedOffline = owned.filter((d) => d.status === 'offline').length;
+    const ownedOnline = owned.filter((d) => d.status === 'online').length;
     const needsUpgrade = owned.filter((d) => d.update_available).length;
     return {
       controller_id: controller?.id,
@@ -2415,7 +2463,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       status: controller?.status,
       runtime_status: (controller?.config as AnyRecord | undefined)?.runtime_status
         ?? { cpu_util: 42, mem_util: 58, disk_util: 65, uptime: 18_800_000, model: String(controller?.vendor || 'demo'), device_count: owned.length, site_count: 1 },
-      device_counts: { total: owned.length, online: owned.length - ownedOffline, offline: ownedOffline, switches: owned.filter((d) => d.device_type === 'switch').length, access_points: owned.filter((d) => d.device_type === 'access_point').length, gateways: owned.filter((d) => d.device_type === 'firewall').length },
+      device_counts: { total: owned.length, online: ownedOnline, offline: owned.length - ownedOnline, switches: owned.filter((d) => d.device_type === 'switch').length, access_points: owned.filter((d) => d.device_type === 'access_point').length, gateways: owned.filter((d) => d.device_type === 'firewall').length },
       client_count: ownedClients,
       poe_budget: { total_budget_watts: poeBudget, total_consumed_watts: poeUsed, total_remaining_watts: poeBudget - poeUsed, switches_with_poe: poeSwitches.length },
       firmware: { total_devices: owned.length, up_to_date: owned.length - needsUpgrade, needs_upgrade: needsUpgrade, devices: owned.map((d) => ({ mac: d.mac_address, name: d.name, current: d.firmware_version || null, latest: d.update_available ? null : d.firmware_version || null, needs_upgrade: Boolean(d.update_available) })) },
@@ -2468,7 +2516,6 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
 
   if (path === '/analytics/dashboard/summary') return demoSummaryReply(q);
   if (path === '/analytics/dashboard/enterprise') return demoEnterpriseReply(q);
-  if (path === '/analytics/alerts') return alerts.filter((a) => !q.status || a.status === q.status);
   if (path === '/analytics/sites/comparison') return demoComparisonReply();
   if (path.startsWith('/analytics/')) return emptyList();
 
@@ -2491,7 +2538,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path === '/modules' || path === '/modules/') return modulesEnvelope();
   if (path === '/modules/states') return { states: modules.map((m) => ({ module_id: m.id, state: 'running', started_orgs: [demoIds.org] })) };
   if (path.includes('/modules/org/') && path.endsWith('/navigation')) return { items: moduleNavItems };
-  if (path.includes('/modules/org/')) return { modules: modules.map((m) => ({ module_id: m.id, is_enabled: !m.coming_soon, enabled_at: m.coming_soon ? null : new Date().toISOString(), settings: {}, manifest: m })) };
+  if (path.includes('/modules/org/')) return { modules: modules.map((m) => ({ module_id: m.id, is_enabled: !m.coming_soon, enabled_at: m.coming_soon ? null : MODULES_ENABLED_AT, settings: {}, manifest: m })) };
 
   if (path === '/notifications/in-app') return { ...paginated(alerts.map((a) => ({ id: a.id, title: a.title, body: a.message, category: a.alert_type, severity: a.severity, action_url: null, read: a.status !== 'active', created_at: a.triggered_at }))), unread_count: 2 };
   if (path === '/notifications/unread-count') return { total: 2 };
@@ -2728,6 +2775,10 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (/^\/sla\/reports\/[^/]+\/deliveries$/.test(path)) return [];
   if (path.startsWith('/enterprise') || path.startsWith('/sla') || path.startsWith('/alert-rules') || path.startsWith('/topology') || path.startsWith('/correlation')) return emptyList();
 
+  if (path === '/discovery/discovered-hosts') {
+    const { limit = 200, offset = 0 } = q as { limit?: number; offset?: number };
+    return discoveredHosts.filter((h) => !q.site_id || h.site_id === q.site_id).slice(Number(offset), Number(offset) + Number(limit));
+  }
   if (path === '/discovery/topology') return discoveryTopology(config.params?.site_id);
   if (path.startsWith('/discovery/scan')) {
     const scan = demoScanRead(path);
@@ -2791,12 +2842,13 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const agentId = path.split('/')[2];
     // The site page lists agent-hq too; its detail page showed the branch agent's name and site.
     const hq = agentId === 'agent-hq';
-    return { id: agentId, name: hq ? 'HQ Scanner' : 'Branch scanner', status: 'online', site_id: hq ? demoIds.hq : demoIds.branch, site_name: hq ? 'HQ Campus' : 'Branch Office', last_seen: new Date().toISOString(), agent_type: 'scanner', version: agentFx.AGENT_LATEST, is_approved: true, is_enabled: true, last_ip: hq ? '10.10.0.40' : '10.30.10.20', last_heartbeat: iso(2), description: hq ? 'Demo agent at the HQ campus' : 'Demo agent at the branch office', capabilities: { scan_types: ['network', 'devices'] }, notification_channels: {}, offline_threshold_seconds: 180, created_at: iso(10080), updated_at: iso(2) };
+    return { id: agentId, name: hq ? 'HQ Scanner' : 'Branch scanner', status: 'online', site_id: hq ? demoIds.hq : demoIds.branch, site_name: hq ? 'HQ Campus' : 'Branch Office', last_seen: new Date().toISOString(), agent_type: 'scanner', version: agentFx.AGENT_LATEST, is_approved: true, is_enabled: true, last_ip: hq ? '10.10.0.40' : '10.30.10.20', last_heartbeat: iso(2), description: hq ? 'Demo agent at the HQ campus' : 'Demo agent at the branch office', capabilities: { scan_types: ['quick', 'camera', 'voip', 'iot', 'port', 'windows', 'full'] }, notification_channels: {}, offline_threshold_seconds: 180, created_at: iso(10080), updated_at: iso(2) };
   }
   if (path.startsWith('/agents')) return paginated([{ id: 'agent-branch', name: 'Branch scanner', agent_type: 'scanner', status: 'online', site_id: demoIds.branch, site_name: 'Branch Office', last_ip: '10.30.10.20', last_heartbeat: iso(2), is_approved: true, is_enabled: true }]);
   if (path.startsWith('/plugins') || path.startsWith('/marketplace')) {
     const reply = pluginRead(path, q);
     if (reply !== undefined) return reply;
+    if (/^\/(plugins|marketplace\/plugins)\/[^/]+/.test(path)) notFound(config, 'Plugin not found');
   }
   if (path === '/firmware' || path.startsWith('/firmware/')) {
     if (path === '/firmware') return fwFx.firmwareList(q);
@@ -2841,16 +2893,18 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   }
 
   if (path === '/fabric/catalog' || path === '/fabric/connections/suggest') {
+    // Names, schemas and rights as the product declares them (core/fabric/builtin_ops.py and the modules' module.py).
+    const text = { type: 'string' }; const uuidField = { type: 'string', format: 'uuid' };
     const operations = [
-      { id: 'network.device.reboot', title: 'Reboot Device', description: 'Restart a network device.', input_schema: { type: 'object', properties: { device_id: { type: 'string' } } }, produces: [], accepts: [], permission: 'device.reboot', write: true, feature: 'device_action_reboot', tier: 'native', provider_id: 'network' },
-      { id: 'storage.backup.snapshot', title: 'Create Snapshot', description: 'Back up to TrueNAS.', input_schema: { type: 'object', properties: { pool_id: { type: 'string' } } }, produces: [], accepts: [], permission: 'backup.write', write: true, feature: 'backup_snapshot', tier: 'native', provider_id: 'storage' },
-      { id: 'cameras.snapshot.capture', title: 'Capture Snapshot', description: 'Get the latest frame from a camera.', input_schema: { type: 'object', properties: { camera_id: { type: 'string' } } }, produces: ['image/jpeg'], accepts: [], permission: null, write: false, feature: null, tier: 'native', provider_id: 'cameras' },
-      { id: 'notifications.send', title: 'Send Notification', description: 'Dispatch an in-app notification.', input_schema: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } } }, produces: [], accepts: [], permission: null, write: false, feature: null, tier: 'native', provider_id: 'notifications' },
+      { id: 'network.device.reboot', title: 'Reboot network device(s) (staged)', description: 'Stage a reboot of one or more Omada-managed devices (APs/switches) by MAC.', input_schema: { type: 'object', properties: { controller_id: text, site_id: uuidField, macs: { type: 'array', items: text } }, required: ['controller_id', 'site_id', 'macs'] }, produces: ['application/json'], accepts: [], permission: 'network:write', write: true, feature: 'bulk.device.reboot', tier: 'native', provider_id: 'network' },
+      { id: 'storage.store_blob', title: 'Store blob to a TrueNAS dataset', description: 'Stage an upload of a blob (e.g. a camera snapshot) into a TrueNAS dataset.', input_schema: { type: 'object', properties: { controller_id: uuidField, site_id: uuidField, dataset_path: text, filename: text }, required: ['controller_id', 'dataset_path', 'filename'] }, produces: [], accepts: ['image/jpeg'], permission: 'storage.write', write: true, feature: 'storage.store_blob', tier: 'native', provider_id: 'storage' },
+      { id: 'cameras.snapshot', title: 'Capture camera snapshot', description: 'Grab a still JPEG frame from a camera channel.', input_schema: { type: 'object', properties: { camera_id: uuidField }, required: ['camera_id'] }, produces: ['image/jpeg'], accepts: [], permission: 'cameras.view', write: false, feature: null, tier: 'native', provider_id: 'cameras' },
+      { id: 'fabric.notify', title: 'Send notification', description: 'Dispatch a multi-channel notification (email/Slack/in-app/webhook).', input_schema: { type: 'object', properties: { channels: { type: 'object' }, title: text, body: text }, required: ['channels'] }, produces: [], accepts: [], permission: null, write: false, feature: null, tier: 'native', provider_id: 'fabric' },
     ];
     const events = [
-      { event_type: 'camera.motion.detected', title: 'Camera Motion Detected', description: 'Motion event from a camera.', payload_schema: { type: 'object', properties: { camera_id: { type: 'string' } } }, produces: ['image/jpeg'], tier: 'native', provider_id: 'cameras' },
-      { event_type: 'device.offline', title: 'Device Went Offline', description: 'Device lost connection.', payload_schema: { type: 'object', properties: { device_id: { type: 'string' } } }, produces: [], tier: 'native', provider_id: 'network' },
-      { event_type: 'storage.alert.capacity', title: 'Storage Capacity Warning', description: 'Pool usage exceeded threshold.', payload_schema: { type: 'object', properties: { pool_id: { type: 'string' }, usage_percent: { type: 'number' } } }, produces: [], tier: 'native', provider_id: 'storage' },
+      { event_type: 'camera.alert.intrusion', title: 'Intrusion detected', description: "A camera's intrusion / field-detection rule fired — an object entered a guarded zone.", payload_schema: { type: 'object', properties: { camera_id: text, camera_name: text, nvr_id: text, nvr_name: text, site_id: text, event_type: text, timestamp: text } }, produces: [], tier: 'native', provider_id: 'cameras' },
+      { event_type: 'device.status.changed', title: 'Device status changed', description: 'A managed device went online/offline (data.old_status → data.new_status).', payload_schema: { type: 'object', properties: { device_id: text, site_id: text, data: { type: 'object', properties: { name: text, old_status: text, new_status: text, reason: text } } } }, produces: [], tier: 'native', provider_id: 'fabric' },
+      { event_type: 'storage.capacity.warning', title: 'Pool capacity warning', description: 'A pool crossed its capacity warn threshold.', payload_schema: { type: 'object', properties: { controller_id: text, controller_name: text, pool: text, pool_status: text, capacity_pct: { type: 'number' }, critical_alerts: { type: 'integer' }, detail: text } }, produces: [], tier: 'native', provider_id: 'storage' },
     ];
     if (path === '/fabric/connections/suggest') {
       // The backend's matchmaking (fabric.py suggest_targets) over the demo catalog: "artifact" only when the event
@@ -2858,7 +2912,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       // generic list fallback had no `counts` and the connection dialog crashed on picking an event.
       const event = events.find((e) => e.event_type === q.source_event) ?? null;
       const targets = operations
-        .map((op) => ({ ...op, match: event && op.accepts.some((a) => event.produces.includes(a)) ? 'artifact' : 'data', allowed: true }))
+        .map((op) => ({ ...op, match: event && op.accepts.some((a) => (event.produces as string[]).includes(a)) ? 'artifact' : 'data', allowed: true }))
         .sort((a, b) => Number(a.match !== 'artifact') - Number(b.match !== 'artifact') || a.id.localeCompare(b.id));
       return { source_event: q.source_event, event, targets, counts: { total: targets.length, allowed: targets.length } };
     }
@@ -2913,6 +2967,10 @@ const vpnProviders = [
 function routeVpn(path: string, q: AnyRecord): unknown {
   const seg = path.split('/');
   const id = seg[3] ? decodeURIComponent(seg[3]) : '';
+  if (seg[2] === 'brain' && seg[4] === 'servers') {
+    const gateway = controllers.find((c) => c.id === id);
+    return gateway && vpnFx.brainVpnServers(gateway);
+  }
   switch (path) {
     case '/vpn/providers': return { providers: vpnProviders };
     case '/vpn/status': return vpnFx.vpnStatusSummary;
@@ -3009,6 +3067,19 @@ function unmatched(path: string) {
 }
 
 /**
+ * What the Omada controllers 5.15, 6.2 and 6.3 refuse (measured by the main agent, 2026-12-29). They get the same 501
+ * here: an empty list would say "No anomalies" about something that nobody looked at.
+ */
+const OMADA_NOT_OFFERED = new RegExp(`^/gateway-(?:${[
+  'insights/[^/]+/sites/[^/]+/(?:anomalies|app-traffic|mesh-topology)',
+  'routing/[^/]+/sites/[^/]+/vrrp',
+  'system/[^/]+/configs/(?:notifications|cloud_access)',
+  'hotspot/[^/]+/sites/[^/]+/free-auth-policies',
+  'firmware/[^/]+/sites/[^/]+/(?:available|schedules|history)',
+  'vpn/[^/]+/sites/[^/]+/(?:[^/]+/status|(?:ipsec|openvpn|l2tp|pptp)/(?:config|users|policies)|gre/tunnels)',
+].join('|')})$`);
+
+/**
  * Gateway live reads a real pfSense cannot answer: they get a 501 (13ae890a). Measured on the lab pfSense CE 2.8.1
  * by the main agent as of af8862e6 (57 of 86 GET routes; 53 since 96608d9a added the certificate reads, 50 since a2109420/474223f6 added disk usage, pf-info and connections, 51 with the firmware upgrade status of 8e7b0bf6, 46 since 541aefc5 added OpenVPN, IPsec and 1:1 NAT, 44 since c1847e055 added WireGuard; paths after /firewall/gateways/{id}). The demo pfSense
  * answers these the same way, so it never shows pfSense reading what it cannot. Shrink it as pfSense reads
@@ -3037,11 +3108,36 @@ export const MIKROTIK_UNSUPPORTED_READS: ReadonlySet<string> = new Set(['/device
 const MIKROTIK_GATEWAY_PATH = `/firewall/gateways/${firewallDemoIds.gwMikrotik}`;
 
 /** A 502 as the API sends one (FastAPI `detail`): the device answered, but not with what was asked. */
+/** What a node or HA operation would touch, in the shape of review_state (services/hypervisor_cluster_operations.py). */
+function demoClusterReview(action: string, target: string, group: string) {
+  return {
+    expected_digest: 'c5'.repeat(32),
+    snapshot: {
+      action, target, selected_group: group,
+      cluster: { name: demoHypervisorClusterStatus.name, quorate: 1 },
+      nodes: demoHypervisorNodes.map((n) => ({ name: n.node, online: n.status === 'online' ? 1 : 0 })),
+      guests: demoHypervisorGuests
+        .map((g) => ({ vmid: g.vmid, type: g.vm_type, node: g.node, status: g.status, name: g.name, template: 0 }))
+        .sort((a, b) => a.vmid - b.vmid),
+      resources: demoHypervisorHaResources.map(({ sid, state, group: of, max_relocate, max_restart, comment }) => ({ sid, state, group: of, max_relocate, max_restart, comment })),
+      groups: action.startsWith('ha.group.') || group ? demoHypervisorHaGroups : [],
+    },
+  };
+}
+
 function badGateway(config: InternalAxiosRequestConfig, detail: string): never {
   const res = response(config, { detail }, 502, {});
   throw new AxiosError('Request failed with status code 502', AxiosError.ERR_BAD_RESPONSE, config, {}, {
     ...res,
     statusText: 'Bad Gateway',
+    headers: new AxiosHeaders({ 'content-type': 'application/json' }),
+  });
+}
+
+function notFound(config: InternalAxiosRequestConfig, detail: string): never {
+  throw new AxiosError('Request failed with status code 404', AxiosError.ERR_BAD_REQUEST, config, {}, {
+    ...response(config, { detail }, 404, {}),
+    statusText: 'Not Found',
     headers: new AxiosHeaders({ 'content-type': 'application/json' }),
   });
 }
@@ -3060,12 +3156,14 @@ function notSupported(config: InternalAxiosRequestConfig, message = 'This gatewa
 /**
  * Sweep hooks (scripts/ui-sweep-a11y.mjs states): a reads-failing or slow server, to see each page's error and
  * loading states. `window.__demoFail` (a regex source) answers matching GETs with a 503; `window.__demoDelay` (ms)
- * holds matching GETs that long. Sign-in, the user, modules and sites still answer, so the app shell loads.
+ * holds matching GETs that long. Sign-in, the user, modules and sites still answer, so the app shell loads;
+ * `window.__demoShell`, set once it has loaded, makes them fail or wait as well, for the pages that show them.
  */
 const SWEEP_SHELL = /^\/(auth|users\/me|modules|organizations|sites|preferences|branding|setup|system\/version|health)/;
 function sweepHook(path: string, method: string): { fail: boolean; delay: number } {
-  if (typeof window === 'undefined' || method !== 'get' || SWEEP_SHELL.test(path)) return { fail: false, delay: 0 };
-  const w = window as unknown as { __demoFail?: string; __demoDelay?: number };
+  if (typeof window === 'undefined' || method !== 'get') return { fail: false, delay: 0 };
+  const w = window as unknown as { __demoFail?: string; __demoDelay?: number; __demoShell?: boolean };
+  if (SWEEP_SHELL.test(path) && !w.__demoShell) return { fail: false, delay: 0 };
   return { fail: !!w.__demoFail && new RegExp(w.__demoFail).test(path), delay: w.__demoDelay ?? 0 };
 }
 
@@ -3094,6 +3192,7 @@ export const demoAxiosAdapter: AxiosAdapter = async (config) => {
   }
 
   if (method === 'post') {
+    askedByTheRouter(path, config);
     const diagnostic = demoGatewayDiagnostic(path, config.data);
     if (diagnostic) return response(config, diagnostic);
     // A reachability check, not a write: answered from the site's VPN configuration.

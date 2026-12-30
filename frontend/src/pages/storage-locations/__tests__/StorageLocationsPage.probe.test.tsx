@@ -65,7 +65,8 @@ function mount() {
 async function action(id = first) {
   const title = await screen.findByRole('heading', { name: 'Owned location ' + id });
   const card = title.closest('.bg-card'); expect(card).not.toBeNull();
-  const trigger = card!.querySelector('button[aria-haspopup="menu"]'); expect(trigger).not.toBeNull();
+  // The menu of every location had the same name, "More actions".
+  const trigger = within(card as HTMLElement).getByRole('button', { name: 'Actions for Owned location ' + id });
   fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false, pointerType: 'mouse' });
   const menu = await screen.findByRole('menu');
   return within(menu).getByRole('menuitem', { name: 'Test connection' });

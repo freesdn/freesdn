@@ -40,13 +40,15 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, ClassVar, NoReturn
+from itertools import takewhile
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn
 
 import httpx
 
 from app.adapters import io_policy
 from app.adapters.apply_context import (
     FORCE_DOES_NOT_LIFT_READ_ONLY,
+    answered_as_refused,
     count_device_read,
     count_device_write,
     read_only_refuses_write,
@@ -76,6 +78,9 @@ from app.core.task_time_limit import soft_limit_waits
 from app.core.transaction_keepalive import keep_alive
 from app.core.url_host import url_host
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
+
+if TYPE_CHECKING:
+    from app.adapters.opnsense.saved_aliases import AliasScan
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +114,24 @@ _LATE_LOAD_SECONDS = 20.0
 # So often the tables are looked at after a load, with a new load and this pause in between.
 _FILL_LOOKS = 5
 _FILL_PAUSE_SECONDS = 3.0
+# How many tables are read before a load to compare them with what is saved: each is a request
+# of its own, one after another.
+_TABLES_MAX = 20
+# What a load of the aliases says when it is not known to have filled them.
+_TABLES_LEFT_OUT = (
+    "OPNsense was busy with its alias tables and left FreeSDN's load of them out. The change is "
+    "saved, and OPNsense loads it by itself within minutes. FreeSDN puts nothing back if it cuts "
+    "FreeSDN off then. Check it under Firewall > Aliases in OPNsense."
+)
+_TABLES_NOT_READ = (
+    "FreeSDN could not read whether OPNsense filled its alias tables with this load. The change "
+    "is saved, and FreeSDN still gets in. FreeSDN puts nothing back if a table that is filled "
+    "later cuts FreeSDN off. Check it under Firewall > Aliases in OPNsense."
+)
+# How long OPNsense may search its log (a month of it, line by line) before FreeSDN goes on
+# without, and how many lines it is asked for.
+_LOG_SECONDS = 15.0
+_LOG_LINES = 5
 # How long a load may run: OPNsense's API waits 120 s for its own backend, then answers.
 # The guard waits as long for that answer, and without one looks again until then: a
 # load that ends after FreeSDN looked cuts it off all the same.
@@ -259,6 +282,9 @@ class ConfigHistoryEntry:
     backup_id: str
     username: str
     description: str
+    # The same time as the box's clock shows it, in whole seconds and without a zone, which is
+    # how its log writes a time (``last_loads``); None when the box does not say.
+    local: datetime | None = field(default=None, compare=False)
 
     @property
     def saved_at(self) -> float | None:
@@ -282,6 +308,8 @@ class ConfigHistoryEntry:
 HISTORY_RIGHT = 'the OPNsense right "Diagnostics: Configuration History"'
 # What it needs to read which addresses an alias has in pf now.
 TABLES_RIGHT = 'the OPNsense right "Diagnostics: PF Table IP addresses"'
+# What it needs to read when rules and aliases were last loaded (``last_loads``).
+LOG_RIGHT = 'the OPNsense right "Diagnostics: Logs: System"'
 # What OPNsense's own scripts write into the history by themselves: nobody's change.
 _BOX_BOOKKEEPING = frozenset(
     {
@@ -306,6 +334,56 @@ def box_time(text: Any) -> datetime | None:
         return datetime.strptime(" ".join([*words[:4], *words[5:]]), "%a %b %d %H:%M:%S %Y")
     except ValueError:
         return None
+
+
+@dataclass(frozen=True)
+class _ToFill:
+    """The alias tables a load is to change. ``scan``: what was found before it, None when that
+    could not be read. ``entries``: the saves that can have changed an alias since the tables
+    were filled, with ``since_a_load`` when OPNsense's log says when that was."""
+
+    scan: "AliasScan | None"
+    entries: list[ConfigHistoryEntry]
+    since_a_load: bool
+
+
+@dataclass(frozen=True)
+class LastLoads:
+    """When OPNsense last began to load its rules, and when it last wrote out what its alias
+    tables are filled from, as its log says: by the box's clock, in whole seconds and without a
+    zone. None: its log shows none."""
+
+    rules: datetime | None
+    aliases: datetime | None
+
+
+# OPNsense's own backend writes these two lines (its log "configd"), whoever asked for the load:
+# a page of OPNsense, its API or one of its scripts (26.7.11, lab). With the first it loads what
+# is saved as rules, with ``skip_alias`` or without. The second is in front of every filling of
+# the alias tables.
+_LOADS_THE_RULES = ("Reloading filter", re.compile(r"\s*(?:\[[^\]]*\] )?Reloading filter"))
+_FILLS_FROM = (
+    "OPNsense/Filter generated filter_tables.conf",
+    re.compile(r".*OPNsense/Filter generated \S*/filter_tables\.conf"),
+)
+
+
+def _without_zone(text: Any) -> datetime | None:
+    """A time as ISO 8601 writes it, by the clock it was written by; None when it is none."""
+    try:
+        return datetime.fromisoformat(str(text)).replace(tzinfo=None, microsecond=0)
+    except ValueError:
+        return None
+
+
+def saved_after_a_load(
+    entries: list[ConfigHistoryEntry], at: datetime | None
+) -> list[ConfigHistoryEntry] | None:
+    """Those of ``entries`` (newest first) a load ``at`` that time (``LastLoads``) may have
+    missed: all but the ones saved in an earlier second. None when nothing says so."""
+    if at is None or not entries or entries[0].local is None:
+        return None
+    return list(takewhile(lambda entry: entry.local is None or entry.local >= at, entries))
 
 
 def saves_by_people(entries: list[ConfigHistoryEntry]) -> list[ConfigHistoryEntry]:
@@ -473,6 +551,8 @@ _PING_JOB_POST = re.compile(
 )
 
 
+#: The log of OPNsense's own backend, which says when it loaded what (``last_loads``).
+_BACKEND_LOG = "/api/diagnostics/log/core/configd"
 #: Their last segment is a service's name, which may begin with a read verb ("statsd").
 _SERVICE_POST = re.compile(r"/api/core/service/(?:start|stop|restart)/", re.IGNORECASE)
 
@@ -486,7 +566,11 @@ def _is_read_only_post(path: str) -> bool:
     # LogController reads are POSTs to exactly these resource paths. Never
     # allow /clear or arbitrary suffixes via this exception.
     if path.startswith("/api/diagnostics/log/"):
-        return path in {"/api/diagnostics/log/core/system", "/api/diagnostics/log/core/filter"}
+        return path in {
+            "/api/diagnostics/log/core/system",
+            "/api/diagnostics/log/core/filter",
+            _BACKEND_LOG,
+        }
     seg = path.rstrip("/").rsplit("/", 1)[-1].split("?", 1)[0].lower()
     return seg.startswith(_READ_POST_VERBS)
 
@@ -582,6 +666,35 @@ class OPNsenseAPIError(AdapterError):
         super().__init__(message, adapter_id="opnsense")
         self.status_code = status_code
         self.response = response
+
+    @property
+    def refusal_words(self) -> str | None:
+        """Why a staged change failed, for the page (E1723): FreeSDN's own sentence, or
+        OPNsense's HTTP status. Never the body of its answer, which may repeat what was
+        sent; the refusals OPNsense words for its user are ``OPNsenseRefusedError``."""
+        if self.says_it_itself or self.status_code == 403:  # ``_no_privilege``
+            return str(self)
+        if self.status_code == 200:  # result=failed, and nothing beside it
+            return "OPNsense refused the change without saying why; nothing was changed"
+        if self.status_code is not None and 400 <= self.status_code < 500:
+            return f"OPNsense refused it with HTTP {self.status_code}"
+        return None
+
+    #: The message is FreeSDN's own sentence for the person who asked.
+    says_it_itself: ClassVar[bool] = False
+
+
+def _no_privilege(path: str) -> str:
+    """What a 403 means here: OPNsense says "Forbidden" and no more (E1635)."""
+    area = "/".join(path.split("?")[0].split("/")[:4])
+    if area == "/api/ipsec/tunnel":
+        missing = (
+            'only the privilege "All pages" covers its old IPsec tunnel table, and the user of '
+            "this API key does not have it"
+        )
+    else:
+        missing = f"the user of this API key has no privilege for {area}"
+    return f"OPNsense refused it: {missing}. Privileges are set under System > Access > Users"
 
 
 class OPNsenseRefusedError(OPNsenseAPIError, AdapterRefusedError):
@@ -817,11 +930,15 @@ def _refusal(response: httpx.Response) -> OPNsenseRefusedError | None:
 class FirewallSavepointError(OPNsenseAPIError):
     """No savepoint, so the rules were not loaded. The message is safe to show."""
 
+    says_it_itself = True
+
 
 class NotInEffectError(OPNsenseAPIError):
     """OPNsense would save the change, answer "saved" and never use it, so
     nothing was written. The message says what to change on the box first;
     safe to show (a 409)."""
+
+    says_it_itself = True
 
 
 class IdsOffError(NotInEffectError):
@@ -841,6 +958,8 @@ class NotAppliedError(OPNsenseAPIError):
     """OPNsense took the change but its apply step failed, or the service it
     applies to is not running afterwards; the message is OPNsense's own result
     or the service's state, safe to show (a 502)."""
+
+    says_it_itself = True
 
 
 _IDS_ALERT_LOG = re.compile(r"eve\.json(?:\.\d{1,6})?")
@@ -873,6 +992,8 @@ class StaticMapNotFoundError(OPNsenseAPIError, AdapterNotFoundError):
     without ISC DHCP). Safe to show. A 404 wherever it surfaces: the gateway page
     and the staged path say so themselves, and the central handler (which takes
     the first registered class in the MRO) now does too instead of a 502."""
+
+    says_it_itself = True
 
 
 # OPNsense uses manual source NAT rules in these modes only (26.7
@@ -1387,6 +1508,8 @@ class OPNsenseClient:
                             msg = body.get("message", msg)
                     except (ValueError, KeyError):
                         msg = response.text or msg
+                    if response.status_code == 403:
+                        msg = _no_privilege(path)
                     # 4xx errors are not retryable, but they ARE
                     # application-level errors — count toward metrics
                     # so dashboards see them; don't trip the breaker
@@ -1841,11 +1964,28 @@ class OPNsenseClient:
     async def get_interfaces(self) -> dict[str, Any]:
         return await self.get("/api/interfaces/overview/export")
 
+    async def _get_by_right(self, path: str, former: str) -> dict[str, Any]:
+        """A read under the name OPNsense's rights list. They match the address letter by
+        letter, so a user with the right "Diagnostics: ARP Table" (``get_arp``) was refused
+        when asked as ``getArp``; only "All pages" passed (E1634). A version whose rights
+        list the former name still gets it."""
+        try:
+            return await self.get(path)
+        except OPNsenseAPIError as exc:
+            if exc.status_code not in (403, 404):
+                raise
+        return await self.get(former)
+
     async def get_interface_statistics(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/interface/getInterfaceStatistics")
+        return await self._get_by_right(
+            "/api/diagnostics/interface/get_interface_statistics",
+            "/api/diagnostics/interface/getInterfaceStatistics",
+        )
 
     async def get_arp_table(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/interface/getArp")
+        return await self._get_by_right(
+            "/api/diagnostics/interface/get_arp", "/api/diagnostics/interface/getArp"
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Configuration Backup / Download
@@ -1895,10 +2035,20 @@ class OPNsenseClient:
     async def toggle_firewall_rule(
         self, uuid: str, enabled: bool, *, force: bool = False
     ) -> dict[str, Any]:
-        return await self.post(
-            f"/api/firewall/filter/toggleRule/{uuid}/{1 if enabled else 0}",
-            force=force,
-        )
+        try:
+            return await self.post(
+                f"/api/firewall/filter/toggleRule/{uuid}/{1 if enabled else 0}",
+                force=force,
+            )
+        except OPNsenseRefusedError:
+            raise
+        except OPNsenseAPIError as exc:
+            if exc.status_code != 200:
+                raise
+            # Its toggle answers ``result: failed`` and no more for an id it does not have.
+            raise OPNsenseNotFoundError(
+                f"OPNsense has no rule with the id {uuid}, so nothing was changed."
+            ) from exc
 
     async def config_restore_point(self) -> ConfigRestorePoint:
         """The newest entry of OPNsense's configuration history: config.xml as
@@ -1931,6 +2081,7 @@ class OPNsenseClient:
                 backup_id=str(item["id"]),
                 username=str(item.get("username") or ""),
                 description=str(item.get("description") or ""),
+                local=_without_zone(item.get("time_iso")),
             )
             for item in (items if isinstance(items, list) else [])
             if isinstance(item, dict) and item.get("id")
@@ -1938,6 +2089,38 @@ class OPNsenseClient:
         if entries:
             self._saves_at.setdefault(entries[0].backup_id, len(self._saves))
         return entries
+
+    async def last_loads(self) -> LastLoads | None:
+        """When OPNsense last loaded its rules and its aliases, whoever made it do so: nothing
+        else it shows an API key says that (E1277). None when its log does not say, or not in
+        time. The API key needs a right of its own for this (``LOG_RIGHT``): refused (403)
+        without it. A load at the start of the firewall is not in that log."""
+        try:
+            async with asyncio.timeout(_LOG_SECONDS):
+                return LastLoads(
+                    await self._last_logged(*_LOADS_THE_RULES),
+                    await self._last_logged(*_FILLS_FROM),
+                )
+        except (TimeoutError, AdapterTimeoutError, httpx.TimeoutException, ValueError) as exc:
+            logger.info("OPNsense: its log was not read (%s)", type(exc).__name__)
+            return None
+
+    async def _last_logged(self, words: str, line: re.Pattern[str]) -> datetime | None:
+        """When the newest ``line`` was logged; None without one. ``words``: all of them are in
+        that line. A ValueError when the answer is no log, or tells no time."""
+        raw = await self.post(
+            _BACKEND_LOG, {"current": 1, "rowCount": _LOG_LINES, "searchPhrase": words}
+        )
+        rows = raw.get("rows") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("no log")
+        for row in rows:
+            if isinstance(row, dict) and line.fullmatch(str(row.get("line") or "").rstrip()):
+                at = _without_zone(row.get("timestamp"))
+                if at is None:
+                    raise ValueError("no time")
+                return at
+        return None
 
     async def running_rule_ids(self) -> set[str]:
         """The labels of the rules pf runs now: a rule made through the API has its uuid
@@ -2301,6 +2484,8 @@ class OPNsenseClient:
             for _ in range(3)
         )
         tables = load.aliases
+        # Before the connections are opened that must not wait idle for it.
+        before = await self._what_to_fill() if load.aliases else None
         unanswered = False  # a load got no answer: it may still run
         not_confirmed: Exception | None = None
         applied: dict[str, Any] = {}
@@ -2311,7 +2496,6 @@ class OPNsenseClient:
                 client._answered_before = spare._answered
             known = await reader._history_or_none()
             restore_to = replace(restore_to, saved_since=self._saved_meanwhile(restore_to, known))
-            to_fill = (await self._still_to_fill(known) or []) if load.aliases else []
             way_back = guard
             asked_at = time.monotonic()
             try:
@@ -2355,19 +2539,12 @@ class OPNsenseClient:
                         ended = time.monotonic() - asked_at >= _LOAD_ENDS_SECONDS
                         if not reachable or not unanswered or ended:
                             break
-                    if reachable and tables and to_fill and not_confirmed is None:
-                        filled = await self._fill_what_was_left_out(
-                            spare, to_fill, known, force=force, deadline=deadline
+                    if reachable and tables and before and not_confirmed is None:
+                        reachable, unclear = await self._fill_what_was_left_out(
+                            spare, before, force=force, deadline=deadline
                         )
-                        reachable = filled is not False
-                        if filled is None:
-                            not_confirmed = FirewallLoadUnclear(
-                                "OPNsense was busy with its alias tables and left FreeSDN's load "
-                                "of them out. The change is saved, and OPNsense loads it by itself "
-                                "within minutes. FreeSDN puts nothing back if it cuts FreeSDN off "
-                                "then. Check it under Firewall > Aliases in OPNsense.",
-                                adapter_id="opnsense",
-                            )
+                        if unclear:
+                            not_confirmed = FirewallLoadUnclear(unclear, adapter_id="opnsense")
                 if not reachable:
                     saved_since = await reader._saved_by_others_now(restore_to, known)
                     restore_to = replace(restore_to, saved_since=saved_since)
@@ -2382,13 +2559,29 @@ class OPNsenseClient:
             raise not_confirmed
         return applied
 
-    async def _still_to_fill(self, entries: list[ConfigHistoryEntry]) -> list[str] | None:
+    async def _what_to_fill(self) -> _ToFill:
+        """Which alias tables a load is to change (:class:`_ToFill`), as far as OPNsense says."""
+        entries = await self._history_or_none()
+        loads = None
+        try:
+            loads = await self.last_loads()
+        except (AdapterError, httpx.HTTPError) as exc:
+            logger.info("OPNsense %s: its log not read (%s)", self.host, type(exc).__name__)
+        since = saved_after_a_load(entries, loads.aliases if loads else None)
+        about = _ToFill(None, entries if since is None else since, since is not None)
+        return replace(about, scan=await self._still_to_fill(about))
+
+    async def _still_to_fill(
+        self, about: _ToFill, only: set[str] | None = None, *, most: int | None = _TABLES_MAX
+    ) -> "AliasScan | None":
         """The aliases whose tables are not what is saved (``saved_and_not_loaded``); None
-        when that could not be read."""
+        when that could not be read. ``only``: of these names; ``most``: tables read."""
         from app.adapters.opnsense.saved_aliases import saved_and_not_loaded
 
         try:
-            return await saved_and_not_loaded(self, entries, set())
+            return await saved_and_not_loaded(
+                self, about.entries, set(), only=only, most=most, since_a_load=about.since_a_load
+            )
         except (AdapterError, httpx.HTTPError) as exc:
             logger.info("OPNsense %s: alias tables not read (%s)", self.host, type(exc).__name__)
             return None
@@ -2396,16 +2589,26 @@ class OPNsenseClient:
     async def _fill_what_was_left_out(
         self,
         loader: "OPNsenseClient",
-        names: list[str],
-        entries: list[ConfigHistoryEntry],
+        before: _ToFill,
         *,
         force: bool,
         deadline: float | None,
-    ) -> bool | None:
-        """Whether the tables of ``names`` are filled and FreeSDN still gets in; None when
-        they are still not filled. FreeSDN looked before they were, and kept the load: when
-        OPNsense's own job filled them up to a minute later, nothing put a lockout back
-        (E1029). ``loader`` loads them again until they are."""
+    ) -> tuple[bool, str]:
+        """Whether FreeSDN still gets in once the tables are filled that were not what is saved
+        ``before`` the load, and what to say when that did not become clear. FreeSDN looked
+        before they were, and kept the load: when OPNsense's own job filled them up to a minute
+        later, nothing put a lockout back (E1029). ``loader`` loads them again until they are.
+
+        A table that was not looked at before the load, as there were too many or it could not
+        be read, counts as one to fill: it was taken for one that needed nothing (E1037). With
+        a key that may read none, the list says that one was filled when its entries changed.
+        Else FreeSDN loads and looks as often as it would for one that stays empty."""
+        scan = before.scan
+        watched = None if scan is None else {*scan, *scan.unread}
+        if watched is not None and not watched:
+            return True, ""
+        was = {} if scan is None else scan.listed
+        unclear = _TABLES_NOT_READ
         for look in range(_FILL_LOOKS):
             if look:
                 await asyncio.sleep(_FILL_PAUSE_SECONDS)
@@ -2416,13 +2619,29 @@ class OPNsenseClient:
                     logger.warning(
                         "OPNsense %s: aliases not loaded again (%s)", self.host, type(exc).__name__
                     )
-            left = await self._still_to_fill(entries)
+            left = await self._still_to_fill(before, watched, most=None)
             # After the tables were read: the job may have filled them since the last look.
             if not await self._answers_on_a_new_connection(deadline=deadline):
-                return False
-            if left is not None and not set(names).intersection(left):
-                return True
-        return None
+                return False, ""
+            unclear = _TABLES_NOT_READ
+            if left is None:
+                continue
+            unread = {name for name in left.unread if was.get(name) in (None, left.listed[name])}
+            if not left and not unread:
+                return True, ""
+            watched = {*left, *unread}
+            if left:
+                unclear = _TABLES_LEFT_OUT
+            elif left.refused:
+                unclear = ""  # nothing says more than the looks did
+        if not unclear:
+            logger.warning(
+                "OPNsense %s: %d alias tables may not be read; FreeSDN got in after %d loads",
+                self.host,
+                len(watched or ()),
+                _FILL_LOOKS,
+            )
+        return True, unclear
 
     async def _history_or_none(self) -> list[ConfigHistoryEntry]:
         """The configuration history; [] when it cannot be read (this key may not)."""
@@ -2670,7 +2889,7 @@ class OPNsenseClient:
         )
         if not kept:
             raise FirewallNewerNotSaved(
-                f"{ran}Changes made outside FreeSDN since then are not in the firewall's saved "
+                f"{ran}Other changes made since then are not in the firewall's saved "
                 f"configuration now, and FreeSDN could not put them back: restore configuration "
                 f"history entry {newest} in the OPNsense GUI (System > Configuration > History). "
                 "That entry also holds the change that cuts FreeSDN off: undo it there before "
@@ -2678,7 +2897,7 @@ class OPNsenseClient:
                 adapter_id="opnsense",
             )
         raise FirewallRunsPreviousRules(
-            f"{ran}Changes made outside FreeSDN were saved since then, so FreeSDN left the saved "
+            f"{ran}Other changes were saved since then, so FreeSDN left the saved "
             "configuration as it is, with the change that cuts FreeSDN off still in it. For as "
             "long as that is there, the firewall's next reload or restart starts it: load again "
             "only once it is gone or corrected.",
@@ -3854,14 +4073,18 @@ class OPNsenseClient:
         )
 
     async def get_routing_table(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/interface/getRoutes")
+        return await self._get_by_right(
+            "/api/diagnostics/interface/get_routes", "/api/diagnostics/interface/getRoutes"
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Interfaces — extended
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_ndp_table(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/interface/getNdp")
+        return await self._get_by_right(
+            "/api/diagnostics/interface/get_ndp", "/api/diagnostics/interface/getNdp"
+        )
 
     async def flush_arp(self, *, force: bool = False) -> dict[str, Any]:
         """Empty the ARP cache. OPNsense answers configd's text, one line per
@@ -3912,7 +4135,11 @@ class OPNsenseClient:
         result = await self.post(f"/api/ids/settings/toggleRule/{sid}{suffix}", force=force)
         if not result:
             # A SID no installed rule has: OPNsense changes nothing and answers
-            # an empty list (the lab's 26.7), which passed as a changed rule.
+            # an empty list (the lab's 26.7), which passed as a changed rule. That
+            # answer is its refusal: counted as a write it took, the change was kept as
+            # one whose outcome is unknown (E1724). An answer that is no list stays one.
+            if isinstance(result, list):
+                answered_as_refused()
             raise OPNsenseNotFoundError(
                 f"OPNsense has no installed IDS rule with SID {sid}, so nothing was changed."
             )
@@ -4229,10 +4456,15 @@ class OPNsenseClient:
         return await self.get("/api/diagnostics/cpu_usage/getCPUType")
 
     async def get_disk_usage(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/system/systemDisk")
+        return await self._get_by_right(
+            "/api/diagnostics/system/system_disk", "/api/diagnostics/system/systemDisk"
+        )
 
     async def get_temperature(self) -> dict[str, Any]:
-        return await self.get("/api/diagnostics/system/systemTemperature")
+        return await self._get_by_right(
+            "/api/diagnostics/system/system_temperature",
+            "/api/diagnostics/system/systemTemperature",
+        )
 
     # ═══════════════════════════════════════════════════════════════════════
     # Cron (scheduled tasks)
@@ -4333,6 +4565,32 @@ class OPNsenseClient:
         return _applied(
             "the VLANs", await self.post("/api/interfaces/vlan_settings/reconfigure", force=force)
         )
+
+    async def aliases_in_entry(self, backup_id: str) -> list[dict[str, Any]]:
+        """The aliases one configuration history entry holds, as ``get_aliases`` lists the saved
+        ones, but for what only runs (how many entries were loaded)."""
+        return [
+            {
+                "uuid": alias.get("uuid"),
+                **{
+                    key: alias.findtext(key) or "" for key in ("name", "type", "enabled", "content")
+                },
+            }
+            for alias in (await self._entry(backup_id)).findall(
+                "./OPNsense/Firewall/Alias/aliases/alias"
+            )
+        ]
+
+    async def assigned_devices(self, backup_id: str) -> set[str]:
+        """The devices the enabled interfaces of one configuration history entry are on. The
+        list of the interfaces lacks one whose device is not there now, as that of an OpenVPN
+        instance that is switched off (26.7, lab)."""
+        interfaces = (await self._entry(backup_id)).findall("./interfaces/*")
+        return {one.findtext("if") or "" for one in interfaces if one.find("enable") is not None}
+
+    async def _entry(self, backup_id: str) -> Any:
+        document = await self.download_backup(backup_id)
+        return parse_untrusted_xml(document["config_xml"], max_bytes=16 * 1024 * 1024)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Interface Assignment

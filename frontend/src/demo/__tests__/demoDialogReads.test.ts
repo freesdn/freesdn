@@ -15,11 +15,18 @@ async function get(url: string, params?: Record<string, unknown>) {
   return res.data;
 }
 
+it.each(['/firewall/gateways/gw/test', '/controllers/test-connection', '/backups/storage-locations/loc/test', '/notifications/providers/p/verify'])(
+  'a test that nothing was asked for has not passed (%s)', async (url) => {
+    const { data } = await demoAxiosAdapter({ method: 'post', url, headers: {} } as unknown as InternalAxiosRequestConfig);
+    expect(data).toMatchObject({ success: false, checked: false });
+    expect(data.message).not.toMatch(/changes are disabled/);
+  });
+
 describe('demo reads behind dialogs', () => {
   it('suggests targets for a fabric event with their counts', async () => {
-    const s = await get('/fabric/connections/suggest', { source_event: 'device.offline' });
-    expect(s.source_event).toBe('device.offline');
-    expect(s.event?.event_type).toBe('device.offline');
+    const s = await get('/fabric/connections/suggest', { source_event: 'device.status.changed' });
+    expect(s.source_event).toBe('device.status.changed');
+    expect(s.event?.event_type).toBe('device.status.changed');
     expect(s.counts).toEqual({ total: s.targets.length, allowed: s.targets.length });
     expect(s.targets.length).toBeGreaterThan(0);
     for (const t of s.targets) expect(['artifact', 'data']).toContain(t.match);

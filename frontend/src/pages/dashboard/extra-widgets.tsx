@@ -22,6 +22,8 @@ import type { EnterpriseAnalytics, SiteHealthSummary } from '@/lib/api';
 import { loadFailureText } from '@/lib/api/errors';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { clientsOnlineBy } from '@/lib/clientCounts';
+import { formatLocale } from '@/lib/formatLocale';
+import { makerCounts } from '@/lib/makerCounts';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -29,8 +31,12 @@ import { useAuthStore } from '@/stores/authStore';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
-  return formatByteSize(bytes, { fixed: true });
+  // Counted in 1024, and the traffic card beside it says TiB.
+  return formatByteSize(bytes, { fixed: true, iec: true });
 }
+
+/** A count in the reader's number format, as the cards at the top of the page have it. */
+const num = (value: number) => new Intl.NumberFormat(formatLocale(), { maximumFractionDigits: 1 }).format(value);
 
 function utilColor(pct: number): string {
   if (pct >= 85) return 'bg-destructive';
@@ -113,7 +119,7 @@ function StatTile({
   }[tone ?? 'default'];
   return (
     <div className="rounded-lg border bg-muted/30 px-3 py-2 text-center">
-      <div className={cn('text-2xl font-bold tabular-nums leading-tight', toneClass)}>{value}</div>
+      <div className={cn('text-2xl font-bold tabular-nums leading-tight', toneClass)}>{typeof value === 'number' ? num(value) : value}</div>
       <div className="text-[10px] uppercase tracking-wide text-muted-foreground mt-0.5">{label}</div>
     </div>
   );
@@ -182,7 +188,7 @@ export function TopMemoryWidget({ analytics }: { analytics?: EnterpriseAnalytics
 export function ManufacturerMixWidget({ analytics }: { analytics?: EnterpriseAnalytics }) {
   const { t } = useTranslation('dashboard');
   if (!analytics) return <Skeleton className="h-[200px] w-full rounded-lg" />;
-  const items = analytics.fleet?.by_manufacturer?.slice(0, 6) ?? [];
+  const items = makerCounts(analytics.fleet?.by_manufacturer).slice(0, 6);
   const listed = items.reduce((sum, m) => sum + m.count, 0);
   // Shares of the whole fleet: worked out from the listed six, they added up to 100% without the others.
   const total = Math.max(analytics.fleet?.total ?? 0, listed);
@@ -302,7 +308,7 @@ export function PoeBudgetWidget({ analytics }: { analytics?: EnterpriseAnalytics
     <div className="space-y-3">
       <div className="text-center py-2">
         <div className="text-4xl font-bold tabular-nums">
-          {watts}
+          {num(watts)}
           <span className="text-base text-muted-foreground ml-1">W</span>
         </div>
         <div className="text-xs text-muted-foreground mt-1">
@@ -388,7 +394,7 @@ export function AuditActivityWidget({ analytics }: { analytics?: EnterpriseAnaly
   return (
     <div className="space-y-2.5">
       <div className="flex items-baseline justify-between">
-        <span className="text-2xl font-bold tabular-nums">{total}</span>
+        <span className="text-2xl font-bold tabular-nums">{num(total)}</span>
         <span className="text-xs text-muted-foreground">{t('extraWidgets.audit.totalEvents')}</span>
       </div>
       <div className="space-y-1.5">
@@ -396,7 +402,7 @@ export function AuditActivityWidget({ analytics }: { analytics?: EnterpriseAnaly
           <div key={r.result}>
             <div className="flex items-baseline justify-between text-xs mb-0.5">
               <span className="text-foreground font-medium">{statusText(t, r.result)}</span>
-              <span className="tabular-nums text-muted-foreground">{r.count}</span>
+              <span className="tabular-nums text-muted-foreground">{num(r.count)}</span>
             </div>
             <div className="h-1.5 rounded-full bg-muted overflow-hidden">
               <div
@@ -469,8 +475,8 @@ export function PortStatusWidget({ analytics }: { analytics?: EnterpriseAnalytic
     <div className="space-y-3">
       <div className="text-center">
         <div className="text-3xl font-bold tabular-nums">
-          {p.up}
-          <span className="text-base text-muted-foreground">/{p.total}</span>
+          {num(p.up)}
+          <span className="text-base text-muted-foreground">{`/${num(p.total)}`}</span>
         </div>
         <div className="text-xs text-muted-foreground mt-0.5">{t('extraWidgets.ports.portsUp', { pct: upPct })}</div>
       </div>

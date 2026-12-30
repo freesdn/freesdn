@@ -107,6 +107,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
+from app.core.kept_secrets import same_receiver
 from app.core.security_utils import HostNotResolvedError, safe_http_request
 from app.core.tls_errors import tls_verify_failure
 from app.core.url_secrets import reply_text
@@ -1451,7 +1452,7 @@ class WebhookProvider(NotificationProvider):
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
         self.url = config.get("url")
-        self.headers = config.get("headers", {})
+        self.headers = config.get("headers") or {}
         self.secret = config.get("secret")
         # The two the form offers; a provider saved before it did has none (E554).
         self.method = "PUT" if str(config.get("method") or "").upper() == "PUT" else "POST"
@@ -1515,7 +1516,7 @@ class WebhookProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error="Webhook URL blocked (SSRF)",
+                error=f"Webhook URL blocked (SSRF): {_OWN_NETWORK}",
                 provider=self.provider_type,
             )
         except Exception as e:
@@ -1553,7 +1554,7 @@ class WebhookProvider(NotificationProvider):
                 "OPTIONS", self.url, timeout=15.0, allow_hosts=_notification_allowed_hosts()
             )
         except ValueError:
-            return False, "Webhook URL blocked (SSRF)"
+            return False, f"Webhook URL blocked (SSRF): {_OWN_NETWORK}"
         except Exception as e:
             return False, f"Webhook error: {_safe_provider_error(e)}"
 
@@ -1571,6 +1572,13 @@ class WebhookProvider(NotificationProvider):
         if code in (401, 403):
             return False, f"Webhook rejected the request (HTTP {code}) — check the URL secret"
         return False, f"Webhook returned HTTP {code}"
+
+
+#: There are three lists; a rule's webhook failed with the platform webhooks' one set (E1784).
+_OWN_NETWORK = (
+    "a host on your own network has to be listed in NOTIFICATION_ALLOWED_HOSTS; loopback, "
+    "link-local and cloud metadata addresses are always refused"
+)
 
 
 def _notification_allowed_hosts() -> frozenset[str]:
@@ -1656,7 +1664,7 @@ class _PushProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error="URL blocked (SSRF)",
+                error=f"URL blocked (SSRF): {_OWN_NETWORK}",
                 provider=self.provider_type,
             )
         except Exception as e:
@@ -4673,7 +4681,7 @@ class NotificationService:
             key
             for key in cls._ADDRESS_CONFIG_KEYS
             if key in sent
-            and not _same_address(
+            and not (same_receiver if key.endswith("url") else _same_address)(
                 sent[key], existing_plain.get(key, cls._ADDRESS_DEFAULTS.get(key))
             )
         ]
@@ -4748,7 +4756,7 @@ class NotificationService:
         _SECRET_KEYWORDS = ("password", "token", "secret", "auth", "api_key", "apikey")
         mask = NotificationService._CONFIG_MASK
         safe = {}
-        for key, value in config.items():
+        for key, value in (config or {}).items():  # an edit could store null (E1686)
             k = key.lower()
             if k in NotificationService._HEADER_CONFIG_KEYS:
                 # A generic webhook's headers: their names shown, every value masked

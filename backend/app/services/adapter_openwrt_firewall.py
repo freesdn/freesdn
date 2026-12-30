@@ -71,6 +71,15 @@ _LIST_FOR_VERIFY: dict[str, tuple[str, str]] = {
 }
 
 
+#: What the pages call one row of each feature, and its list, for a refusal's words: it
+#: showed ``target_id='...' not found ... for feature='...'`` (E1609).
+_ROWS: dict[str, tuple[str, str]] = {
+    "openwrt.firewall.rule": ("firewall rule", "firewall rules"),
+    "openwrt.firewall.port_forward": ("port forward", "port forwards"),
+    "openwrt.firewall.source_nat": ("source NAT rule", "source NAT rules"),
+}
+
+
 async def _verify_target_owned(
     client: Any,
     feature: str,
@@ -112,9 +121,8 @@ async def _verify_target_owned(
         raise HTTPException(
             502,
             detail=(
-                f"could not fetch live {feature} list to verify "
-                f"target_id={target_id!r}: "
-                f"{getattr(result, 'error', 'unknown error')}"
+                f"The router's list of {_ROWS[feature][1]} could not be read, so nothing was "
+                f"changed: {getattr(result, 'error', None) or 'it gave no reason'}"
             ),
         )
     data = getattr(result, "data", None) or {}
@@ -142,7 +150,10 @@ async def _verify_target_owned(
     # controller" by varying the code.
     raise HTTPException(
         404,
-        detail=(f"target_id={target_id!r} not found on this controller for feature={feature!r}"),
+        detail=(
+            f"This {_ROWS[feature][0]} was changed or deleted on the router since this change was "
+            "staged; nothing was sent. Discard the change, load the list again and make it anew"
+        ),
     )
 
 
@@ -192,8 +203,8 @@ class GatewayOpenWrtFirewallService(GatewayServiceBase):
                 raise HTTPException(
                     400,
                     detail=(
-                        f"{c.operation} on {c.feature} requires target_id "
-                        "(UCI section name or stable UUID)"
+                        f"This change does not say which {_ROWS[c.feature][0]} to {c.operation}. "
+                        "Discard it, load the list again and make it anew"
                     ),
                 )
 

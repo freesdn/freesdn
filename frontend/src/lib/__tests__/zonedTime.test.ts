@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, expect, it } from 'vitest';
 import { formatDateTime } from '@/lib/formatLocale';
-import { deviceTime, isZonedIso, zonedTime } from '../zonedTime';
+import { deviceTime, isZonedIso, ownClock, zonedTime } from '../zonedTime';
 
 describe('zonedTime', () => {
   it('shows a time that names its zone in the reader\'s time', () => {
@@ -14,6 +14,19 @@ describe('zonedTime', () => {
     expect(zonedTime('2026-12-07 00:08:40')).toBe('2026-12-07 00:08:40');
     expect(zonedTime('Dec 6 22:19:30')).toBe('Dec 6 22:19:30');
     expect(zonedTime(null)).toBe('');
+  });
+});
+
+describe('ownClock', () => {
+  it('reads as the face of the device, whatever the zone of the reader', () => {
+    expect(ownClock('2026-12-08T09:30:00+08:00')).toBe('Dec 8, 2026, 9:30:00 AM (UTC+08:00)');
+    expect(ownClock('2026-12-08T23:30:05.123-05:00')).toBe('Dec 8, 2026, 11:30:05 PM (UTC-05:00)');
+    expect(ownClock('2026-12-08T09:30Z')).toBe('Dec 8, 2026, 9:30:00 AM (UTC)');
+  });
+
+  it('keeps a time with no zone as the device gave it', () => {
+    expect(ownClock('2026-12-08 09:30:00')).toBe('2026-12-08 09:30:00');
+    expect(ownClock(undefined)).toBe('');
   });
 });
 

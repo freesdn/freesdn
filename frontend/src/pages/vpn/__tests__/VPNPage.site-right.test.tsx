@@ -45,16 +45,16 @@ it('site settings: only at a site where the account may write, and the others sa
   signIn(HQ_WRITE);
   open('sites');
   const hq = card(await screen.findByText('HQ Campus', undefined, WAIT));
-  expect(hq.getByRole('button', { name: 'Configure VPN' })).toBeEnabled();
+  expect(hq.getByRole('button', { name: /^Configure VPN: / })).toBeEnabled();
   expect(hq.queryByText(SITE_NOTE)).not.toBeInTheDocument();
   const branch = card(screen.getByText('Branch Office'));
-  expect(branch.getByRole('button', { name: 'Configure VPN' })).toBeDisabled();
+  expect(branch.getByRole('button', { name: /^Configure VPN: / })).toBeDisabled();
   expect(branch.getByText(SITE_NOTE)).toBeInTheDocument();
 });
 
 const tunnelButtons = async () => {
-  const removes = await screen.findAllByRole('button', { name: 'Tear down tunnel' }, WAIT);
-  const changes = screen.getAllByRole('button', { name: /^(Disable|Enable)$/ });
+  const removes = await screen.findAllByRole('button', { name: /^Tear down tunnel: / }, WAIT);
+  const changes = screen.getAllByRole('button', { name: /^(Disable|Enable): / });
   return [...removes, ...changes] as HTMLButtonElement[];
 };
 

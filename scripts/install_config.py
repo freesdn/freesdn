@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import string
 import subprocess
@@ -980,6 +982,202 @@ def hide_secrets(text: str, content: str) -> str:
     return _URL_PASSWORD.sub(r"\1***@", text)
 
 
+def services_to_build(config: str) -> list[str]:
+    """One service for each image to build, from ``docker compose config --format json``.
+
+    Several services run the same image, and each build of it carries its service's name: the
+    image was a new one at every run, and every container on it was made anew (E1613). Empty,
+    for all of them, when Compose gave nothing to read."""
+    try:
+        services = json.loads(config)["services"]
+        built = {
+            str(service.get("image") or name): name
+            for name, service in sorted(services.items(), reverse=True)
+            if service.get("build") is not None
+        }
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+    return sorted(built.values())
+
+
+#: The ways to find targets that our Prometheus is built with (docker/Dockerfile.prometheus).
+PROMETHEUS_FINDS_BY = frozenset({"static", "file", "http", "dns"})
+
+
+def removed_target_searches(config: str, root: Path) -> list[str]:
+    """What the operator has to change before our Prometheus reads its file again (E1782).
+
+    It no longer has the searches of clouds and clusters, and with one of them in its file it
+    does not start. Read from Compose's JSON config, as another file may be mounted; without
+    that the file of the release."""
+    try:
+        service = json.loads(config)["services"].get("prometheus") or {}
+        dockerfile = str((service.get("build") or {}).get("dockerfile"))
+        if not dockerfile.endswith("Dockerfile.prometheus"):
+            return []
+        read = ["/etc/prometheus"] + [
+            str(word).partition("=")[2] for word in service.get("command") or []
+            if str(word).startswith("--config.file=")
+        ]
+        mounted = [
+            Path(volume["source"]) for volume in service.get("volumes") or []
+            if volume.get("type") == "bind"
+            and any(
+                f"{volume['target']}/".startswith(f"{path}/")
+                or f"{path}/".startswith(f"{volume['target']}/")
+                for path in read
+            )
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        mounted = [root / "docker/prometheus/prometheus.yml"]
+    said = []
+    for source in mounted:
+        # Not Path.is_dir(): before Python 3.14 that raises where this user may not look.
+        folder = os.path.isdir(source)
+        for path in sorted(source.rglob("*.y*ml")) if folder else [source]:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                print(
+                    f"WARNING: {path} cannot be read by this user. If it finds targets through a "
+                    "cloud or a cluster, Prometheus will not start: that is no longer built in.",
+                    file=sys.stderr,
+                )
+                continue
+            text = re.sub(r"(^|\s)#.*", "", text, flags=re.MULTILINE)
+            used = set(re.findall(r"""(?:^|[\s{,"'-])(\w+)_sd_configs["']?\s*:""", text))
+            gone = ", ".join(f"{name}_sd_configs" for name in sorted(used - PROMETHEUS_FINDS_BY))
+            if gone:
+                said.append(
+                    f"{path} finds targets with {gone}, "
+                    "which the Prometheus of FreeSDN no longer has: use static_configs, "
+                    "file_sd_configs, http_sd_configs or dns_sd_configs there, or take that part "
+                    "out and run a Prometheus of your own for it, then start the installer again."
+                    + (" If nothing reads that file, move it out of the folder." if folder else "")
+                )
+    return said
+
+
+#: Free memory (MB) that building all images at once may take: about 7,000 on Pro.
+_MEMORY_TO_BUILD_AT_ONCE = 10_000
+#: The largest image alone takes about 1,800, most of it for four Go compilers side by side.
+_MEMORY_FOR_FOUR_COMPILERS = 3_000
+#: Disk (GB) that the first build of a version may take beside the images in use.
+_DISK_TO_BUILD = {"lite": 20, "pro": 25, "max": 25}
+
+
+def free_memory_mb(meminfo: str) -> int | None:
+    """What Linux can still give (``/proc/meminfo``), or None where it does not say."""
+    found = re.search(r"^MemAvailable:\s+(\d+) kB$", meminfo, re.MULTILINE)
+    return int(found[1]) // 1024 if found else None
+
+
+def room_to_build(tier: str, memory_mb: int | None, disk_gb: int | None) -> list[str]:
+    """What the operator should know before the images are built; the installer builds them one
+    after another when the first line says so (E1782)."""
+    said = []
+    if memory_mb is not None and memory_mb < _MEMORY_TO_BUILD_AT_ONCE:
+        said.append(
+            f"{memory_mb} MB of memory is free. That may not do for all images at once, so they "
+            "are built one image after another. It takes longer."
+        )
+        if memory_mb < _MEMORY_FOR_FOUR_COMPILERS:
+            said[0] += " Go programs are built with one compiler at a time."
+    needed = _DISK_TO_BUILD.get(tier, 20)
+    if disk_gb is not None and disk_gb < needed:
+        said.append(
+            f"{disk_gb} GB is free on Docker's disk. The first build of a version can take up to "
+            f"{needed} GB, and a full disk stops the databases too. 'docker system df' shows what "
+            "Docker keeps; 'docker builder prune' removes its build cache, also that of other "
+            "software built on this machine. To do that first, stop here with Ctrl+C."
+        )
+    return said
+
+
+def _measured_room(docker_folder: str) -> tuple[int | None, int | None]:
+    try:
+        memory = free_memory_mb(Path("/proc/meminfo").read_text(encoding="utf-8"))
+    except OSError:
+        memory = None
+    try:
+        disk = shutil.disk_usage(docker_folder).free // 1024**3 if docker_folder else None
+    except OSError:
+        disk = None
+    return memory, disk
+
+
+#: What the containers read of a release: the images are built from these folders, and settings
+#: are mounted from them.
+_READ_BY_CONTAINERS = ("backend", "docker", "frontend", "observability", "scripts")
+#: Never opened: the operator's certificates, and in a folder without git what may be a key.
+_CLOSED_FOLDERS = ("docker/ssl", "docker/certbot")
+_MAY_BE_A_KEY = re.compile(
+    r"\.env.*|.*\.(pem|key|keystore|p12|pfx|asc|gpg|secret)", re.IGNORECASE
+)
+
+
+def _release_files(root: Path) -> list[Path]:
+    """The files of the release in those folders, by git's list; of a downloaded archive
+    everything there that is not named like a key. Nothing when that was unpacked under an
+    ordinary umask: what is private there is so because somebody made it."""
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", *_READ_BY_CONTAINERS],
+            cwd=root, capture_output=True, check=False, timeout=60,
+        )
+        names = [os.fsdecode(name) for name in listed.stdout.split(b"\0") if name]
+        if listed.returncode != 0:
+            names = []
+    except (OSError, subprocess.SubprocessError):
+        names = []
+    if names:
+        return [root / name for name in names]
+    found: list[Path] = []
+    # An archive is unpacked in one go: this file of it has the rights that all of it got.
+    readable = (root / "scripts/install_config.py").stat().st_mode & 0o044 == 0o044
+    if readable and not (root / ".git").exists():  # there git lists nothing to another user
+        return found
+    for top in _READ_BY_CONTAINERS:
+        for folder, below, files in os.walk(root / top):
+            if "node_modules" in below:  # no part of a release, and large
+                below.remove("node_modules")
+            found += [Path(folder, name) for name in files if not _MAY_BE_A_KEY.fullmatch(name)]
+    return found
+
+
+def open_release_files(root: Path) -> tuple[int, int]:
+    """Let everybody on this host read the release's own files, as an ordinary umask does; how
+    many needed it, and how many could not be changed.
+
+    Unpacked or pulled under a strict one (077, on a hardened host) only their owner can read
+    them. The containers run as users of their own: Valkey stopped at once, because it could
+    not open its settings, and nothing said why (E1756).
+    """
+    closed = [root / name for name in _CLOSED_FOLDERS]
+    tops = [root / name for name in _READ_BY_CONTAINERS]
+    paths: set[Path] = set()
+    for path in _release_files(root):
+        if not any(folder in path.parents for folder in closed):
+            paths.add(path)
+            paths.update(f for f in path.parents if f in tops or any(t in f.parents for t in tops))
+    opened = left = 0
+    for path in sorted(paths):
+        try:
+            info = path.lstat()
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                continue
+            mode = stat.S_IMODE(info.st_mode)
+            wanted = mode | (0o555 if mode & 0o100 else 0o444)
+            if wanted != mode:
+                path.chmod(wanted)
+                opened += 1
+        except FileNotFoundError:
+            continue
+        except OSError:
+            left += 1
+    return opened, left
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tier", choices=("lite", "pro", "max"), default="lite")
@@ -1015,7 +1213,46 @@ def main() -> None:
         "--hide-secrets", action="store_true",
         help="change nothing; copy the input to the output without the file's secrets",
     )
+    parser.add_argument(
+        "--services-to-build", action="store_true",
+        help="change nothing; read Compose's JSON config, name one service for each image",
+    )
+    parser.add_argument(
+        "--removed-target-searches", action="store_true",
+        help="change nothing; read Compose's JSON config, say what our Prometheus cannot read",
+    )
+    parser.add_argument(
+        "--room-to-build", action="store_true",
+        help="change nothing; read Docker's folder, say what is short for building the images",
+    )
+    parser.add_argument(
+        "--open-release-files", action="store_true",
+        help="let the containers read the files of the release; change nothing else",
+    )
     args = parser.parse_args()
+    if args.open_release_files:
+        opened, left = open_release_files(Path.cwd())
+        if opened:
+            print(
+                f"{opened} files and folders of the release were private to one user (a strict "
+                "umask); the containers can read them now. Settings with secrets stay private."
+            )
+        if left:
+            print(
+                f"WARNING: {left} files of the release cannot be read by the containers, and "
+                "this user may not change that. Run this installer as their owner."
+            )
+        return
+    if args.services_to_build:
+        print("\n".join(services_to_build(sys.stdin.buffer.read().decode("utf-8", "replace"))))
+        return
+    if args.removed_target_searches:
+        config = sys.stdin.buffer.read().decode("utf-8", "replace")
+        print("\n".join(removed_target_searches(config, Path.cwd())))
+        return
+    if args.room_to_build:
+        print("\n".join(room_to_build(args.tier, *_measured_room(sys.stdin.read().strip()))))
+        return
     used = ".env.dev" if args.dev else ".env." + args.tier
     files = compose_files(Path.cwd(), args.dev, args.ha, args.overlay)
     for name in args.overlay:

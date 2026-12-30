@@ -54,12 +54,12 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
     onError: () => { draft.current = null; setFrozen(false); },
   });
   const reviewed = review.data?.data;
+  const valid = reviewed && /^[a-f0-9]{64}$/.test(reviewed.expected_digest)
+    && reviewed.snapshot.node === target.node && reviewed.snapshot.action === target.action;
   // A certificate on a node FreeSDN does not talk to directly: FreeSDN cannot check the result itself, so the change
   // ends "Outcome unverified" and holds later Proxmox writes until it is marked resolved (main agent, lab run
   // 2026-12-08). Proxmox's proxying node may also refuse that node's reads (596) for up to a minute afterwards.
-  const offEndpoint = !!reviewed && reviewed.snapshot.endpoint_node !== target.node;
-  const valid = reviewed && /^[a-f0-9]{64}$/.test(reviewed.expected_digest)
-    && reviewed.snapshot.node === target.node && reviewed.snapshot.action === target.action;
+  const offEndpoint = !!valid && reviewed.snapshot.endpoint_node !== target.node;
   const mutation = useMutation({
     retry: false, gcTime: 0,
     mutationFn: () => {
@@ -108,12 +108,12 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
         <p>{t('CertificateOperationDialog.endpoint')}: {reviewed.snapshot.endpoint_node}</p>
         {offEndpoint && <p className="text-warning">{t('CertificateOperationDialog.offEndpoint', { node: target.node, endpoint: reviewed.snapshot.endpoint_node })}</p>}
         <p>{t('CertificateOperationDialog.options', { overwrite: yesNo(reviewed.snapshot.overwrite), restart: yesNo(reviewed.snapshot.restart), acmeForce: yesNo(reviewed.snapshot.acme_force) })}</p>
-        {reviewed.snapshot.candidate && <div><h3 className="font-semibold">{t('CertificateOperationDialog.candidate')}</h3><p>{reviewed.snapshot.candidate.subject}</p><p>{reviewed.snapshot.candidate.san.join(', ')}</p><p>{formatDateTime(new Date(reviewed.snapshot.candidate.notafter * 1000))}</p><p className="font-mono break-all">{reviewed.snapshot.candidate.fingerprint}</p></div>}
-        <details><summary>{t('CertificateOperationDialog.current')}</summary>{Object.entries(reviewed.snapshot.inventory).map(([name, info]) => <p className="break-all font-mono text-xs" key={name}>{name} · {info.fingerprint}</p>)}</details>
+        {reviewed.snapshot.candidate && <div><h3 className="font-semibold">{t('CertificateOperationDialog.candidate')}</h3><p>{reviewed.snapshot.candidate.subject}</p><p>{reviewed.snapshot.candidate.san.join(', ')}</p><p>{formatDateTime(new Date(reviewed.snapshot.candidate.notafter * 1000))}</p><p className="font-mono wrap-anywhere">{reviewed.snapshot.candidate.fingerprint}</p></div>}
+        <details><summary>{t('CertificateOperationDialog.current')}</summary>{Object.entries(reviewed.snapshot.inventory).map(([name, info]) => <p className="wrap-anywhere font-mono text-xs" key={name}>{name} · {info.fingerprint}</p>)}</details>
         {target.action === 'renew' && <p>{t('CertificateOperationDialog.domains')}: {reviewed.snapshot.expected_domains.join(', ')}</p>}
         <div><Label htmlFor="certificate-confirm">{t('CertificateOperationDialog.confirm', { node: target.node })}</Label><Input id="certificate-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={pending || !!mutation.data} autoComplete="off" /></div>
       </div>}
-      <p className="font-mono text-xs break-all">{target.controllerId} · {target.request_id}</p>
+      <p className="font-mono text-xs wrap-anywhere">{target.controllerId} · {target.request_id}</p>
       {changed && <p role="alert">{t('CertificateOperationDialog.changed')}</p>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {mutation.isError && <p role="alert">{t('CertificateOperationDialog.retry')}</p>}

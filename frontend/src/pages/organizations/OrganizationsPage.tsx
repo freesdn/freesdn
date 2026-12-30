@@ -59,6 +59,7 @@ import {
 } from '@/components/ui/select';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useToast } from '@/hooks/use-toast';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useConfirm } from '@/hooks';
 import { useAuthStore } from '@/stores/authStore';
 import { api } from '@/lib/api';
@@ -325,6 +326,7 @@ export function OrganizationsPage() {
   const { t: tOrg } = useTranslation('organizations');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const bulkRun = useBulkRun();
   const confirm = useConfirm();
   const navigate = useNavigate();
   // The server lets only a super admin add or delete an organization.
@@ -419,7 +421,7 @@ export function OrganizationsPage() {
       contact_email: orgData.owner_email || null,
     });
     await reloadAfterChange();
-    toast({ title: t('common:success'), description: t('organizations.actions.createOrganization') });
+    toast({ title: t('common:nameCreated', { name: orgData.name ?? '' }) });
   };
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -434,7 +436,7 @@ export function OrganizationsPage() {
       contact_email: values.owner_email || null,
     });
     await reloadAfterChange();
-    toast({ title: t('common:success'), description: t('organizations.actions.editOrganization') });
+    toast({ title: t('common:changesSaved') });
   };
 
   const handleDeleteOrg = async (org: Organization) => {
@@ -450,7 +452,7 @@ export function OrganizationsPage() {
       try {
         await api.delete(`/organizations/${org.id}`);
         await reloadAfterChange();
-        toast({ title: t('common:success'), description: org.name });
+        toast({ title: t('common:nameDeleted', { name: org.name }) });
       } catch (err) {
         toast({
           title: t('common:error'),
@@ -472,21 +474,10 @@ export function OrganizationsPage() {
       destructive: true,
     });
     if (!confirmed) return;
-    void (async () => {
-      const results = await Promise.allSettled(
-        selectedRows.map((o) => api.delete(`/organizations/${o.id}`)),
-      );
-      const ok = results.filter((r) => r.status === 'fulfilled').length;
-      const failed = results.length - ok;
-      await reloadAfterChange();
+    void bulkRun(selectedRows, (o) => o.name, (o) => api.delete(`/organizations/${o.id}`), () => {
+      void reloadAfterChange();
       setSelectedRows([]);
-      toast({
-        title: failed === 0 ? t('common:success') : t('common:error'),
-        // Language-neutral numeric summary (ok / total) to avoid faking a single-status result.
-        description: `${ok} / ${results.length}`,
-        variant: failed === 0 ? 'default' : 'destructive',
-      });
-    })();
+    }, { title: t('common:success'), description: t('common:BulkDelete.allDeleted', { count: selectedRows.length }) });
   };
 
   // Client-side CSV export from already-loaded rows.
@@ -640,6 +631,7 @@ export function OrganizationsPage() {
             label: tOrg('OrganizationsPage.actions.export'),
             icon: Download,
             onClick: () => exportToCsv(filteredOrgs),
+            disabled: filteredOrgs.length === 0,
           },
         ]}
         primaryAction={{
@@ -689,6 +681,7 @@ export function OrganizationsPage() {
         <SearchBar
           value={searchQuery}
           resultCount={filteredOrgs.length}
+          resultsPending={isLoading}
           onChange={setSearchQuery}
           placeholder={t('organizations.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -723,6 +716,7 @@ export function OrganizationsPage() {
         searchable={false}
         itemName={tOrg('OrganizationsPage.itemNamePlural')}
         getRowId={(o) => o.id}
+        getRowLabel={(o) => o.name}
         onRowClick={(o) => navigate(`/organizations/${o.id}`)}
         rowHref={(o) => `/organizations/${o.id}`}
       />

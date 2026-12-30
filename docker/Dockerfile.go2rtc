@@ -4,6 +4,7 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY go2rtc-build/go.mod go2rtc-build/go.sum ./
 RUN go mod download all && go mod verify
+ARG GOFLAGS
 RUN go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/service github.com/AlexxIT/go2rtc
 
 # Use the same verified stable media recipe as the backend build context.

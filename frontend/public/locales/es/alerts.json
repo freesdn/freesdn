@@ -43,7 +43,11 @@
       "itemName": "alerta",
       "acknowledge": "Reconocer",
       "resolve": "Resolver",
-      "suppress1h": "Silenciar (1 h)"
+      "suppress1h": "Silenciar (1 h)",
+      "done": "{{done}} de {{total}} con cambios",
+      "leftOut": "Las demás no admiten esta acción en su estado actual.",
+      "noneTakes": "Ninguna de las filas seleccionadas admite algunas de estas acciones.",
+      "notAll": "Tu acceso no incluye todas las filas seleccionadas."
     },
     "tabs": {
       "all": "Todas",
@@ -79,6 +83,10 @@
     },
     "detail": {
       "stillToSettle": "Resolvió esta alerta una automatización, o alguien que no puede cambiar el firewall. FreeSDN sigue teniendo en cuenta lo que indica y puede rechazar cambios en este firewall. Cuando esté solucionado, resuelve la alerta aquí. Para ello hace falta acceso de escritura al firewall.",
+      "device": "Dispositivo",
+      "site": "Sitio",
+      "goneFromFreeSDN": "Ya no está en FreeSDN",
+      "nameUnread": "No se pudo leer el nombre",
       "status": "Estado",
       "source": "Fuente",
       "description": "Descripción",
@@ -86,7 +94,8 @@
       "investigate": "Investigar",
       "acknowledge": "Reconocer",
       "resolve": "Resolver",
-      "close": "Cerrar"
+      "close": "Cerrar",
+      "noAccess": "Tu acceso no te permite cambiar esta alerta o este incidente."
     },
     "suppress": {
       "title": "Silenciar alerta",

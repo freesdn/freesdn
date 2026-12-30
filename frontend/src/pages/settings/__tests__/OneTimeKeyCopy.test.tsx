@@ -103,6 +103,17 @@ describe('APIKeysTab one-time key copy', () => {
     expect(within(dialog).getByText(/The key could not be copied/)).toBeInTheDocument();
   }, 10_000);
 
+  it('a click beside the window does not close it: the key would be lost', async () => {
+    // Radix switches pointer events off for the page behind an open dialog.
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const dialog = await createKey(user);
+    await user.click(document.body);
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Your new API key')).toHaveValue(KEY);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('says Copied only after the clipboard accepted the key, with no warning', async () => {
     const user = userEvent.setup();
     const dialog = await createKey(user);

@@ -128,6 +128,11 @@ class ProviderTaskResponse(BaseModel):
     detail: str | None = None
 
 
+#: The changes that carry a whole stored configuration: a profile over its template. Not
+#: every payload is looked through like that: a Proxmox task id reads as a login.
+_CARRY_A_CONFIGURATION = frozenset({"direct.ztp.provision", "direct.ztp.profile_apply"})
+
+
 class PendingChangeResponse(BaseModel):
     id: UUID
     organization_id: UUID
@@ -168,9 +173,12 @@ class PendingChangeResponse(BaseModel):
         # Particularly load-bearing for ``applied_response`` because
         # RouterOS / OPNsense routinely echo the request body back
         # on write endpoints, persisting plaintext secrets in the DB.
+        from app.core.redaction import mask_shown_config
         from app.services.adapter_preflight_common import change_requires_confirmation
         from app.services.adapter_redaction import redact_secrets
 
+        # Its reads hide a login inside an address as well (E1684).
+        hide = mask_shown_config if change.feature in _CARRY_A_CONFIGURATION else redact_secrets
         return cls(
             id=change.id,
             organization_id=change.organization_id,
@@ -180,7 +188,7 @@ class PendingChangeResponse(BaseModel):
             feature=change.feature,
             operation=change.operation,
             target_id=change.target_id,
-            payload=redact_secrets(change.payload or {}),
+            payload=hide(change.payload or {}),
             requires_confirmation=change_requires_confirmation(
                 change.feature, change.operation, change.payload, change.target_id
             ),

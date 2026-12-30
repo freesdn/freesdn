@@ -285,7 +285,7 @@ function ProtocolView({
                     <TableCell className="font-medium">
                       {String(it.name ?? it.username ?? it.id ?? '-')}
                     </TableCell>
-                    <TableCell className="max-w-md truncate text-xs text-muted-foreground">
+                    <TableCell className="min-w-[16rem] max-w-md whitespace-normal break-words text-xs text-muted-foreground">
                       {summariseEntry(it, protocol, t)}
                     </TableCell>
                     <TableCell>

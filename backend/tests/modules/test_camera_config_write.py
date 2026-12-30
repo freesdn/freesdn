@@ -70,6 +70,24 @@ async def test_success_audits_before_and_after(audit_calls) -> None:
     assert meta["after"] == {"success": True, "enabled": True}
 
 
+async def test_the_record_belongs_to_the_camera_s_organization(audit_calls) -> None:
+    """The caller's is a filter for reading, None for the first administrator (E1759)."""
+    cam = SimpleNamespace(**vars(_camera()), organization_id=uuid.uuid4())
+
+    async def done():
+        return {"success": True}
+
+    async def refused():
+        raise RuntimeError("device PUT failed")
+
+    given = {"db": object(), "actor_id": cam.id, "camera": cam, "feature": "image", "capture": done}
+    for asked in (None, uuid.uuid4()):
+        await staged_camera_write(organization_id=asked, apply=done, **given)
+        with pytest.raises(RuntimeError):
+            await staged_camera_write(organization_id=asked, apply=refused, **given)
+    assert [call["organization_id"] for call in audit_calls] == [cam.organization_id] * 4
+
+
 @pytest.mark.asyncio
 async def test_failure_rolls_back_and_audits_failure(audit_calls) -> None:
     cam = _camera()

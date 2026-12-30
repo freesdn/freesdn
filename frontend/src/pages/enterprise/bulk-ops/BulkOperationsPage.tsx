@@ -54,6 +54,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type BulkOperation } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { failureText } from '@/hooks/useBulkRun';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { humanizeValue, statusText } from '@/lib/statusText';
@@ -208,7 +209,7 @@ export default function BulkOperationsPage() {
   // Fetch full job detail (including error_message + timestamps) when
   // the row dialog is open. List rows used to *be* the detail source,
   // which left the existing GET endpoint orphaned and hid error_message.
-  const { data: jobDetail, isError: detailFailed, error: detailFailure, refetch: refetchDetail } = useQuery({
+  const { data: jobDetail, isError: detailFailed, error: detailFailure, dataUpdatedAt: detailReadAt, refetch: refetchDetail } = useQuery({
     queryKey: ['enterprise', 'bulk-operations', 'detail', selectedJob?.job_id],
     queryFn: () => enterpriseApi.getBulkOperation(selectedJob!.job_id).then(r => r.data),
     enabled: !!selectedJob?.job_id,
@@ -287,19 +288,21 @@ export default function BulkOperationsPage() {
 
   const hasActiveFilters = searchQuery !== '' || filterStatus !== 'all';
 
+  const jobName = (job: BulkOperation) => `${operationLabel(job.operation)} ${job.job_id.slice(0, 8)}`;
+
   const columns: DataTableColumn<BulkOperation>[] = [
     {
       id: 'job_id', header: t('BulkOperationsPage.columns.jobId'), accessorKey: 'job_id',
       cell: (r) => <span className="font-mono text-xs" title={r.job_id}>{r.job_id.slice(0, 8)}…</span>,
     },
     {
-      id: 'operation', header: t('BulkOperationsPage.columns.operation'), accessorKey: 'operation', sortable: true,
+      id: 'operation', phoneLead: true, header: t('BulkOperationsPage.columns.operation'), accessorKey: 'operation', sortable: true,
       cell: (r) => (
         <TypeBadge type={r.operation}>{operationLabel(r.operation)}</TypeBadge>
       ),
     },
     {
-      id: 'status', header: t('BulkOperationsPage.columns.status'), accessorKey: 'status', sortable: true,
+      id: 'status', phoneLead: true, header: t('BulkOperationsPage.columns.status'), accessorKey: 'status', sortable: true,
       cell: (r) => (
         <StatusBadge variant={STATUS_VARIANT[r.status] || 'neutral'}>
           {STATUS_LABEL[r.status] || r.status}
@@ -329,16 +332,16 @@ export default function BulkOperationsPage() {
       },
     },
     {
-      id: 'created', header: t('BulkOperationsPage.columns.created'), accessorKey: 'created_at', sortable: true,
+      id: 'created', header: t('BulkOperationsPage.columns.created'), accessorKey: 'created_at', sortable: true, className: 'min-w-32',
       cell: (r) => <span className="text-sm text-muted-foreground">{formatDateTime(new Date(r.created_at))}</span>,
     },
     {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="sm" onClick={() => setSelectedJob(r)}>{t('BulkOperationsPage.actions.details')}</Button>
+          <Button variant="ghost" size="sm" aria-label={t('BulkOperationsPage.actions.named', { action: t('BulkOperationsPage.actions.details'), name: jobName(r) })} onClick={() => setSelectedJob(r)}>{t('BulkOperationsPage.actions.details')}</Button>
           {(r.status === 'pending' || r.status === 'running') && (
-            <Button disabled={!mayCancel(r) || cancelMutation.isPending} variant="ghost" size="sm" className="text-destructive" onClick={() => cancelMutation.mutate(r.job_id)}>
+            <Button disabled={!mayCancel(r) || cancelMutation.isPending} variant="ghost" size="sm" className="text-destructive" aria-label={t('BulkOperationsPage.actions.named', { action: t('BulkOperationsPage.actions.cancel'), name: jobName(r) })} onClick={() => cancelMutation.mutate(r.job_id)}>
               <StopCircle className="h-4 w-4 mr-1" /> {t('BulkOperationsPage.actions.cancel')}
             </Button>
           )}
@@ -410,6 +413,8 @@ export default function BulkOperationsPage() {
         isLoading={isLoading}
         selectable={mayRunAny}
         onSelectionChange={setSelectedOps}
+        selectedRows={selectedOps}
+        getRowLabel={jobName}
         searchable={false}
         getRowId={(r) => r.job_id}
         itemName={t('BulkOperationsPage.itemNamePlural')}
@@ -446,7 +451,7 @@ export default function BulkOperationsPage() {
               toast({
                 title: t('BulkOperationsPage.toasts.bulkCancel.title'),
                 description: failed
-                  ? t('BulkOperationsPage.toasts.bulkCancel.descriptionWithFailures', { ok, failed })
+                  ? `${t('BulkOperationsPage.toasts.bulkCancel.descriptionWithFailures', { ok, failed })}\n${failureText(cancelable, results, jobName)}`
                   : t('BulkOperationsPage.toasts.bulkCancel.description', { ok }),
                 variant: failed ? 'destructive' : 'default',
               });
@@ -634,7 +639,7 @@ export default function BulkOperationsPage() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.jobId')}</Label>
-                    <p className="font-mono text-sm break-all">{job.job_id}</p>
+                    <p className="font-mono text-sm wrap-anywhere">{job.job_id}</p>
                   </div>
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.status')}</Label>
@@ -695,6 +700,7 @@ export default function BulkOperationsPage() {
                     <p className="text-sm text-destructive whitespace-pre-wrap break-words">{job.error_message}</p>
                   </div>
                 )}
+                <StaleReadBanner show={detailFailed && !!jobDetail} updatedAt={detailReadAt} onRetry={() => void refetchDetail()} />
                 {detailFailed && !jobDetail && (
                   <ErrorState variant="compact" error={detailFailure} message={t('BulkOperationsPage.detailsDialog.loadFailed')} onRetry={() => void refetchDetail()} />
                 )}

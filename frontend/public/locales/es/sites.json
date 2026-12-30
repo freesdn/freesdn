@@ -10,7 +10,8 @@
       "saving": "Guardando…",
       "done": "Listo",
       "copied": "Copiado",
-      "clickToCopy": "Clic para copiar"
+      "clickToCopy": "Clic para copiar",
+      "actionOn": "{{action}}: {{name}}"
     },
     "actions": {
       "edit": "Editar",
@@ -128,7 +129,7 @@
     },
     "deleteDialog": {
       "title": "¿Eliminar \"{{name}}\"?",
-      "description": "El sitio desaparece de FreeSDN y no se puede restaurar desde aquí. Elimina primero sus controladores y dispositivos: lo que quede en él puede ocultarse con el sitio, y FreeSDN seguiría contactando con esos controladores.",
+      "description": "El sitio desaparece de FreeSDN y no se puede restaurar desde aquí. Un sitio que todavía tiene controladores, dispositivos u otros equipos no se elimina: quítalos primero.",
       "deleting": "Eliminando…"
     },
     "network": {
@@ -251,7 +252,8 @@
         "hint": "Se admiten certificados incrustados (<ca>, <cert>, <key>). Las directivas de script (up/down/plugin) se rechazan por seguridad.",
         "profileLabel": "Perfil manual de OpenVPN existente",
         "automaticProfile": "Automático (un perfil coincidente o crear uno nuevo)",
-        "profileHint": "Si existen varios perfiles manuales, selecciona uno explícitamente. Se conservan los demás tipos de VPN y los perfiles gestionados por el controlador."
+        "profileHint": "Si existen varios perfiles manuales, selecciona uno explícitamente. Se conservan los demás tipos de VPN y los perfiles gestionados por el controlador.",
+        "contentLabel": "Configuración de OpenVPN"
       },
       "methods": {
         "title": "Métodos de conexión",
@@ -275,7 +277,7 @@
         "notClearedDesc": "El servidor conservó el valor anterior de: {{fields}}. Todo lo demás se guardó.",
         "saveFailed": "Error al guardar la configuración de VPN",
         "testPassed": "Prueba de VPN exitosa",
-        "latency": "Latencia: {{ms}}ms",
+        "latency": "Latencia: {{ms}} ms",
         "testFailed": "Prueba de VPN fallida",
         "siteNotReachable": "Sitio inaccesible",
         "testError": "Error de prueba",
@@ -368,7 +370,7 @@
         "noConfidence": "Ningún escáner informa todavía de una confianza, así que por ahora no se adopta nada automáticamente.",
         "heading": "Adopción automática de descubrimientos",
         "toggleLabel": "Adoptar automáticamente descubrimientos de alta confianza",
-        "toggleDesc": "Omite el paso de Adopción para los hosts descubiertos que coincidan con un controlador de proveedor conocido (UniFi, MikroTik, Grandstream, Sangoma, etc.). Los hosts desconocidos aún requieren revisión manual. Desactivado de forma predeterminada.",
+        "toggleDesc": "Omite el paso de Adopción para los hosts descubiertos que coincidan con el driver de un fabricante conocido (UniFi, MikroTik, Grandstream, Sangoma, etc.). Los hosts desconocidos aún requieren revisión manual. Desactivado de forma predeterminada.",
         "minConfidence": "Confianza mínima del fabricante (0.0-1.0)",
         "minConfidenceHint": "Predeterminado 0.7. Más alto = menos adopciones falsas pero más dispositivos legítimos atascados en Descubiertos."
       }
@@ -471,14 +473,14 @@
       },
       "delete": {
         "title": "¿Eliminar \"{{name}}\"?",
-        "description": "El sitio desaparece de FreeSDN y no se puede restaurar desde aquí. Elimina primero sus controladores y dispositivos: lo que quede en él puede ocultarse con el sitio, y FreeSDN seguiría contactando con esos controladores.",
+        "description": "El sitio desaparece de FreeSDN y no se puede restaurar desde aquí. Un sitio que todavía tiene controladores, dispositivos u otros equipos no se elimina: quítalos primero.",
         "deleting": "Eliminando…",
         "confirm": "Eliminar sitio"
       },
       "bulkDelete": {
         "title_one": "¿Eliminar {{count}} sitio?",
         "title_other": "¿Eliminar {{count}} sitios?",
-        "description": "Los sitios seleccionados desaparecen de FreeSDN y no se pueden restaurar desde aquí. Elimina primero sus controladores y dispositivos: lo que quede en un sitio puede ocultarse con él, y FreeSDN seguiría contactando con esos controladores."
+        "description": "Los sitios seleccionados desaparecen de FreeSDN y no se pueden restaurar desde aquí. Un sitio que todavía tiene controladores, dispositivos u otros equipos no se elimina: quítalos primero."
       }
     },
     "onlineSplit": "{{online}} en línea, {{notOnline}} no en línea",
@@ -498,11 +500,19 @@
       "export": {
         "title": "Exportar",
         "description": "Exportación masiva: aún no implementada."
+      },
+      "bulkDelete": {
+        "done_one": "{{count}} sitio eliminado",
+        "done_other": "{{count}} sitios eliminados",
+        "failedTitle": "No se eliminó ningún sitio",
+        "partialTitle": "Algunos sitios no se eliminaron",
+        "counts": "Eliminados: {{succeeded}}. No eliminados: {{failed}}."
       }
     },
     "errors": {
       "loadFailed": "No se pudieron cargar los sitios"
     },
-    "tableItemName": "sitios"
+    "tableItemName": "sitios",
+    "bulkNotAll": "Tu acceso no te permite eliminar todos los sitios seleccionados."
   }
 }

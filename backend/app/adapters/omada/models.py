@@ -1224,19 +1224,20 @@ class NormalizedRogueAP(BaseModel):
 
 
 class NormalizedChannelUtil(BaseModel):
-    """Channel utilization data for RF planning."""
+    """Channel utilization data for RF planning. None is what the controller did not say: it
+    was shown as 0 % (E1633)."""
 
     ap_mac: str
     ap_name: str | None = None
     band: str | None = None  # "2g" | "5g" | "6g"
     channel: int | None = None
     channel_width: str | None = None
-    utilization_percent: float = 0.0
-    interference_percent: float = 0.0
+    utilization_percent: float | None = None
+    interference_percent: float | None = None
     noise_floor_dbm: int | None = None
-    client_count: int = 0
-    tx_utilization: float = 0.0
-    rx_utilization: float = 0.0
+    client_count: int | None = None
+    tx_utilization: float | None = None
+    rx_utilization: float | None = None
     timestamp: int | None = None
 
 

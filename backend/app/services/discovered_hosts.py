@@ -96,6 +96,23 @@ def stored_mac(mac: str) -> str:
     return mac.upper().replace("-", ":")
 
 
+def is_mac(mac: str) -> bool:
+    """Twelve hex digits, however they are grouped, or six groups without their leading
+    zeros, as ``arp`` of macOS writes them."""
+    return bool(
+        re.fullmatch(r"[0-9A-F]{12}", _norm_mac(mac))
+        or re.fullmatch(r"([0-9A-Fa-f]{1,2}[:-]){5}[0-9A-Fa-f]{1,2}", mac)
+    )
+
+
+def is_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _bare_mac_column() -> ColumnElement[str]:
     return func.upper(func.translate(Device.mac_address, ":-.", ""))
 
@@ -1202,7 +1219,8 @@ async def upsert_batch(
     Hosts whose IP doesn't match any site's subnets fall back to the
     request ``site_id`` (treated as the default bucket).
 
-    A row is skipped if ip_address is missing.
+    A row is skipped if ip_address is missing or is no IP address; a MAC address that is
+    none is left out.
 
     Why auto-route exists: the agent's "current site" picker in the GUI
     is a user choice, but the agent is physically on one subnet. An
@@ -1260,12 +1278,13 @@ async def upsert_batch(
         try:
             h = host_from_agent(raw)
             ip = h.get("ip_address") or h.get("ip")
-            if not ip or not isinstance(ip, str):
+            if not isinstance(ip, str) or not is_address(ip):
                 skipped += 1
                 continue
 
             # Allow either 'mac_address' or 'mac' key shape from the agent.
             mac = h.get("mac_address") or h.get("mac")
+            mac = mac if isinstance(mac, str) and is_mac(mac) else None
 
             # Resolve the target site (subnet-claim wins, else fallback)
             read.append((ip, stored_mac(mac) if mac else None, _resolve_target_site(ip), h))
@@ -1366,7 +1385,12 @@ async def upsert_batch(
     #
     # Each host in the site its row is in. With the agent's site for all of them, a host
     # that belongs to another one got a device in the wrong site, not linked to its row.
+    #
+    # An agent speaks for its own site only: what it finds in the subnet of another one waits
+    # there for a person. Its key alone was enough for a device in any site (E1551).
     for row_site, found in stored.items():
+        if discovered_by_agent_id is not None and row_site != site_id:
+            continue
         try:
             async with session.begin_nested():
                 promoted = await _maybe_auto_adopt_for_site(

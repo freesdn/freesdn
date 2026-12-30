@@ -11,10 +11,12 @@
     "itemNamePlural": "users",
     "roles": {
       "super_admin": "Super admin",
+      "admin": "Admin",
       "org_admin": "Org admin",
       "site_admin": "Site admin",
       "operator": "Operator",
       "viewer": "Viewer",
+      "guest": "Guest",
       "api_key": "API key"
     },
     "status": {

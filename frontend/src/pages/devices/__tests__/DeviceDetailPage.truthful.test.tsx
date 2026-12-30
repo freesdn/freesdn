@@ -5,7 +5,7 @@
  * answers a reboot, names the type, and offers nothing that is always off.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
@@ -28,7 +28,7 @@ beforeEach(() => {
   device = {
     id: 'd-1', name: 'sw-core', device_type: 'switch', model: 'S24', manufacturer: 'omada', mac_address: '00:11:22:33:44:55',
     ip_address: '10.0.0.2', firmware_version: '1.0', serial_number: null, status: 'online', is_active: true, is_managed: true,
-    uptime_seconds: 60, cpu_usage_percent: null, memory_usage_percent: null, controller_id: null, credential_id: null,
+    uptime_seconds: 60, cpu_usage_percent: null, memory_usage_percent: null, controller_id: 'c-1', credential_id: null,
     driver_id: null, discovery_method: null, site_id: 's-1', location: null, floor: null, room: null, notes: null,
     connection_type: 'wired', vlan_id: null, port_count: 4, active_port_count: 2, client_count: 0, last_seen: null,
     created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z', external_id: null, metadata: {}, capabilities: {},
@@ -62,6 +62,12 @@ const open = (tab = '') =>
   renderWithProviders(<DeviceDetailPage />, { initialPath: `/devices/d-1${tab}`, routePath: '/devices/:deviceId/:tab?' });
 
 describe('DeviceDetailPage', () => {
+  it('has a heading for the page when the device could not be read', async () => {
+    api.defaults.adapter = () => Promise.reject(new Error('boom'));
+    open();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Failed to load device' })).toBeInTheDocument();
+  });
+
   it('colours the ports that are up, by their own number', async () => {
     open('/ports');
     expect(await screen.findByText('9')).toHaveClass('bg-success');
@@ -78,6 +84,22 @@ describe('DeviceDetailPage', () => {
     expect((button as HTMLButtonElement).disabled).toBe(!offered);
   });
 
+  it('offers no restart without a controller, which the server always refuses, and says why', async () => {
+    device.controller_id = null;
+    open();
+    expect(await screen.findByRole('button', { name: 'Reboot' })).toBeDisabled();
+    expect(screen.getByText('Only a device on a controller can be rebooted here')).toBeInTheDocument();
+  });
+
+  it('names each port with its state, and tells a disabled one from an inactive one', async () => {
+    open('/ports');
+    expect(await screen.findByRole('img', { name: 'Port 9 · Active' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Port 10 · Disabled' })).toHaveClass('border-dashed');
+    expect(screen.getByRole('img', { name: 'Port 1 · Inactive' })).not.toHaveClass('border-dashed');
+    expect(screen.getByText('Disabled')).toBeInTheDocument();
+    expect(screen.queryByText('Unknown')).not.toBeInTheDocument();
+  });
+
   it('shows only the two counts when the ports cannot be read', async () => {
     ports = null;
     open('/ports');
@@ -90,7 +112,11 @@ describe('DeviceDetailPage', () => {
     const user = userEvent.setup();
     open();
     await user.click(await screen.findByRole('button', { name: 'Reboot' }));
-    await user.click(await screen.findByRole('button', { name: 'Confirm' }));
+    // It names the device and what its restart does, as the device list.
+    const dialog = await screen.findByRole('alertdialog', { name: 'Reboot' });
+    expect(dialog).toHaveTextContent('sw-core');
+    expect(dialog).toHaveTextContent('It drops its clients and links until it is back up.');
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
     await waitFor(() => expect(notify.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Reboot sent' })));
   });
 
@@ -200,6 +226,7 @@ describe('adoption', () => {
       open();
       expect(await screen.findByText('Not adopted')).toBeInTheDocument();
       expect(button()).toBeDisabled();
+      expect(screen.getByText('Needs an administrator')).toBeInTheDocument();
     } finally {
       act(() => useAuthStore.setState({ user: before }));
     }

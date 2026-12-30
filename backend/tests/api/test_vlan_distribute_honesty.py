@@ -41,8 +41,10 @@ def _no_other_record_holds_the_vlan(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _no_lock(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(ep, "_vlan_writer_elsewhere", _none)
+    monkeypatch.setattr(ep.vlan_records, "writer_elsewhere", _none)
     monkeypatch.setattr(ep.vlan_records, "lock_controller", _no_lock)
+    # Nor an earlier record of the VLAN: test_vlan_and_wifi_records_are_checked.py.
+    monkeypatch.setattr(ep.vlan_records, "record_on", _no_lock)
 
 
 class _Adapter:

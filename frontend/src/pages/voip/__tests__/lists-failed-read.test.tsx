@@ -10,13 +10,15 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { renderWithProviders } from '@/test-utils';
 import CallLogsPage from '../CallLogsPage';
+import FleetDashboardPage from '../FleetDashboardPage';
 import PBXPage from '../PBXPage';
+import PhonesListPage from '../PhonesListPage';
 import TemplatesPage from '../TemplatesPage';
 import VoicemailPage from '../VoicemailPage';
 import { failWith, fakeApi } from './fakeApi';
 
 const { sent } = fakeApi(({ path }) => {
-  if (['/voip/call-logs', '/voip/templates', '/voip/pbx', '/voip/voicemails'].includes(path)) throw failWith(502, 'The database did not answer.');
+  if (['/voip/call-logs', '/voip/templates', '/voip/pbx', '/voip/phones', '/voip/fleet/dashboard'].includes(path)) throw failWith(502, 'The database did not answer.');
   return undefined;
 });
 const reason = () => screen.findByText('The database did not answer.', undefined, { timeout: 8000 });
@@ -26,7 +28,9 @@ describe('a list whose read failed', () => {
     ['the call history', () => <CallLogsPage />, '/voip/calls', ['No call records found', /^0/]],
     ['the templates', () => <TemplatesPage />, '/voip/templates', ['Create first template', /^0/]],
     ['the PBX systems', () => <PBXPage />, '/voip/pbx', ['No PBX systems connected', 'Needs attention', /^0/]],
-    ['the voicemails', () => <VoicemailPage />, '/voip/voicemail', [/^No voicemail/]],
+    ['the phones', () => <PhonesListPage />, '/voip/phones', ['No phones found', /^0/]],
+    ['the phone fleet', () => <FleetDashboardPage />, '/voip', [/^0/]],
+    ['the mailboxes', () => <VoicemailPage />, '/voip/voicemail', [/^No (mailboxes|PBX)/, /^0/]],
   ] as const)('%s shows the reason with a retry, not an empty list or 0', async (_name, page, path, wrong) => {
     const user = userEvent.setup();
     renderWithProviders(page(), { initialPath: path });

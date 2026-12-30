@@ -81,25 +81,24 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
   const { idFor, reset: resetRequestIds } = useStableRequestIds();
   const cloneMutation = useMutation({
     retry: false,
-    mutationFn: () => {
-      if (!deployFrom) throw new Error('No template selected');
+    mutationFn: (template: HypervisorVM) => {
       const data = {
         newid: Number(deployId),
         name: deployName.trim() || undefined,
         target: deployNode || undefined,
         full: deployFull,
       };
-      return hypervisorApi.cloneVM(controllerId, deployFrom.node, deployFrom.vm_type, deployFrom.vmid, {
+      return hypervisorApi.cloneVM(controllerId, template.node, template.vm_type, template.vmid, {
         ...data,
-        request_id: idFor(JSON.stringify([deployFrom.node, deployFrom.vm_type, deployFrom.vmid, data])),
+        request_id: idFor(JSON.stringify([template.node, template.vm_type, template.vmid, data])),
       });
     },
     // A 202 only says FreeSDN took the request: the receipt says whether Proxmox did. Anything but "applied" has not
     // started, so the dialog stays open and says so.
-    onSuccess: (response) => {
+    onSuccess: (response, template) => {
       queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
       if (response.data.status !== 'applied') return;
-      toast({ title: t('TemplatesTab.toast.deployStarted.title'), description: t('TemplatesTab.toast.deployStarted.description', { name: deployFrom?.name }) });
+      toast({ title: t('TemplatesTab.toast.deployStarted.title'), description: t('TemplatesTab.toast.deployStarted.description', { name: template.name }) });
       setDeployFrom(null);
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -190,6 +189,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
                 disabled={!mayOperate || readOnly}
                 size="sm"
                 className="w-full"
+                aria-label={t('HypervisorPage.rowAction', { action: t('TemplatesTab.actions.deploy'), name: tpl.name || tpl.vmid })}
                 onClick={() => {
                   setDeployFrom(tpl);
                   setDeployName(`${tpl.name || 'vm'}-${Date.now().toString(36)}`);
@@ -223,7 +223,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
               })}
             </DialogDescription>
           </DialogHeader>
-          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (deployIdOk && deployNameOk) cloneMutation.mutate(); }}>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (deployFrom && deployIdOk && deployNameOk) cloneMutation.mutate(deployFrom); }}>
           <div className="space-y-4">
             <div>
               <Label>{t('TemplatesTab.dialog.newVmid')}</Label>

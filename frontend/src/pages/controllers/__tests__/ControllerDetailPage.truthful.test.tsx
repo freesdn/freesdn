@@ -5,11 +5,11 @@
  * version, a firmware version nobody compared is not "current", and a list of the first 50 devices says so.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import ControllerDetailPage from '../ControllerDetailPage';
-import { controllersApi } from '@/lib/api';
+import { controllersApi, gatewayApi } from '@/lib/api';
 import { api } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import { useModuleStore } from '@/stores/moduleStore';
@@ -82,6 +82,8 @@ describe('ControllerDetailPage of a PBX', () => {
     await waitFor(() => expect(controllersApi.getMetadata).toHaveBeenCalled());
     expect(screen.queryByText(/for this controller version/)).toBeNull();
     expect(screen.queryByText('Controller health')).toBeNull();
+    // Nothing syncs it: "Auto-sync: Enabled, 600 s" was not true.
+    expect(screen.queryByText(/^Auto-sync$/i)).toBeNull();
     // Not known is no warning, as in the list.
     expect(screen.getByText('Unknown')).not.toHaveClass('text-warning');
   });
@@ -113,6 +115,31 @@ describe('ControllerDetailPage and the UniFi page', () => {
     mount('unifi', metadata());
     await screen.findByRole('heading', { name: 'Voice' });
     expect(link()).toBeNull();
+  });
+});
+
+describe('ControllerDetailPage of a firewall without devices', () => {
+  const open = () => screen.queryByRole('button', { name: "Open the firewall's page" });
+  const gateway = (answer: () => Promise<unknown>) => vi.spyOn(gatewayApi, 'getById').mockImplementation(answer as never);
+  beforeEach(() => useModuleStore.setState({ enabledModules: ['firewall'] }));
+
+  it('leads to the page of the gateway that has the same id', async () => {
+    const get = gateway(async () => ({ data: { id: 'c-1', name: 'Voice' } }));
+    mount('opnsense', metadata({ devices: [] }), 'devices');
+    await waitFor(() => expect(open()).toBeInTheDocument());
+    expect(screen.getByText(/The firewall itself has its own page/)).toBeInTheDocument();
+    get.mockRestore();
+  });
+
+  it('names no page for one that was added as a controller: the gateway page answers 404 for it', async () => {
+    const get = gateway(() => Promise.reject(
+      Object.assign(new Error('404'), { isAxiosError: true, response: { status: 404, data: { detail: 'Gateway not found' } } }),
+    ));
+    mount('opnsense', metadata({ devices: [] }), 'devices');
+    expect(await screen.findByRole('button', { name: 'Run discovery' })).toBeInTheDocument();
+    expect(open()).toBeNull();
+    expect(screen.queryByText(/The firewall itself has its own page/)).toBeNull();
+    get.mockRestore();
   });
 });
 
@@ -307,7 +334,61 @@ it('draws no PoE bar when a switch does not say what it draws', async () => {
   const poe = { total_budget_watts: 370, total_consumed_watts: null, total_remaining_watts: null, switches_with_poe: 2 };
   const { container } = mount('omada', metadata({ poe_budget: poe, client_count: null }));
   expect(await screen.findByText('Not every PoE switch says how much it draws, so there is no total.')).toBeInTheDocument();
-  expect(screen.getByText('N/A / 370.0W')).toBeInTheDocument();
+  expect(screen.getByText('N/A / 370.0 W')).toBeInTheDocument();
   expect(container.querySelector('.bg-success[style*="width"]')).toBeNull();
   expect(statCard('Clients').textContent).not.toMatch(/0/);
+});
+
+it('reads the devices and the firmware as tables, with a head for every column', async () => {
+  const fw = { total_devices: 1, up_to_date: 1, needs_upgrade: 0, devices: [fwRow('Attic switch', false)] };
+  const { unmount } = mount('omada', metadata(), 'devices');
+  const devices = await screen.findByRole('table', { name: /Devices/ });
+  expect(within(devices).getByRole('columnheader', { name: 'IP address' })).toBeInTheDocument();
+  expect(within(devices).getByRole('cell', { name: /Device 1/ }).closest('[role="row"]')).toHaveAttribute('tabindex', '0');
+  unmount();
+  mount('omada', metadata({ firmware: fw }), 'firmware');
+  const table = await screen.findByRole('table', { name: /Firmware/ });
+  expect(within(table).getAllByRole('columnheader')).toHaveLength(4);
+  expect(within(table).getByRole('cell', { name: 'Current' })).toBeInTheDocument();
+});
+
+it('tells the result of a connection test to somebody who does not see it', async () => {
+  const user = userEvent.setup();
+  vi.mocked(controllersApi.test).mockResolvedValueOnce({ data: { success: true, message: 'ok', details: { latency_ms: 1200 } } } as never);
+  mount('omada', metadata());
+  await user.click(await screen.findByRole('button', { name: 'Test connection' }));
+  expect(await screen.findByRole('status', { name: 'Connection test' })).toHaveTextContent('1,200 ms');
+  vi.mocked(controllersApi.test).mockRejectedValueOnce(new Error('No route to the host'));
+  await user.click(screen.getByRole('button', { name: 'Test connection' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('No route to the host');
+});
+
+it('says why the delete is off for an account that may change a controller and not delete it', async () => {
+  const user = userEvent.setup();
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['controller:read', 'controller:update'] }) });
+  try {
+    mount('omada', metadata(), 'settings');
+    const off = await screen.findByRole('button', { name: /^Delete/ });
+    expect(off).toBeDisabled();
+    await user.click(off.parentElement as HTMLElement);
+    expect((await screen.findAllByText('Your role does not include deleting controllers.')).length).toBeGreaterThan(0);
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+});
+
+it('has a heading and a way back when the controller could not be read', async () => {
+  vi.mocked(controllersApi.getById).mockRejectedValue(new Error('boom'));
+  vi.mocked(controllersApi.getMetadata).mockRejectedValue(new Error('boom'));
+  renderWithProviders(<ControllerDetailPage />, { initialPath: '/controllers/c-1/overview', routePath: '/controllers/:id/:tab' });
+  expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('This page could not be loaded');
+  expect(screen.getByRole('link', { name: 'Back to controllers' })).toHaveAttribute('href', '/controllers');
+});
+
+it('keeps the main heading on the page of a controller that is gone', async () => {
+  vi.mocked(controllersApi.getById).mockRejectedValue(Object.assign(new Error('gone'), { isAxiosError: true, response: { status: 404, data: { detail: 'Controller not found' } } }));
+  vi.mocked(controllersApi.getMetadata).mockRejectedValue(new Error('404'));
+  renderWithProviders(<ControllerDetailPage />, { initialPath: '/controllers/c-1/overview', routePath: '/controllers/:id/:tab' });
+  expect(await screen.findByRole('heading', { level: 1, name: 'Controller not found' })).toBeInTheDocument();
 });

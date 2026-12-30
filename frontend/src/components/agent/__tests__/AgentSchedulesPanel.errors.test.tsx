@@ -53,7 +53,7 @@ describe('AgentSchedulesPanel failures', () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentSchedulesPanel siteId="site-1" />);
     await screen.findByText('nightly');
-    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await user.click(screen.getByRole('button', { name: /^Disable: ./ }));
     expect(await screen.findByText('Could not disable nightly')).toBeInTheDocument();
     expect(screen.getByText('The schedule is running; try again when it finishes')).toBeInTheDocument();
   });
@@ -63,7 +63,7 @@ describe('AgentSchedulesPanel failures', () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentSchedulesPanel siteId="site-1" />);
     await screen.findByText('nightly');
-    await user.click(screen.getByRole('button', { name: 'Delete schedule' }));
+    await user.click(screen.getByRole('button', { name: /^Delete ./ }));
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Delete schedule' }));
     expect(await screen.findByText('Could not delete the schedule')).toBeInTheDocument();

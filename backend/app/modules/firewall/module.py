@@ -15,6 +15,7 @@ management including:
 
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter
@@ -31,49 +32,96 @@ from app.modules.manifest import (
 logger = logging.getLogger(__name__)
 
 
+#: How many of a firewall's newest alerts the step looks through for a severity.
+_IDS_ALERTS_READ = 500
+_IDS_SEVERITIES = ("low", "medium", "high", "critical")
+
+
+def _ids_alert_time(alert: dict[str, Any]) -> datetime:
+    """When the firewall logged it, to sort by; the first of all without a readable time."""
+    try:
+        at = datetime.fromisoformat(str(alert.get("timestamp") or ""))
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
 async def _fabric_search_alerts_handler(ctx: Any) -> Any:
-    """Fabric read handler for ``firewall.search_alerts`` — recent IDS/IPS +
-    security alerts for the org (org-scoped via FirewallService)."""
+    """Fabric read handler for ``firewall.search_alerts``: the newest IDS/IPS alerts, read
+    from the firewalls themselves.
+
+    It searched FreeSDN's own alert table, which nothing fills: a connection and the
+    assistant were told "no alerts" whatever a firewall had seen (E1763). Only an OPNsense
+    has alerts FreeSDN can read, so without one there is no answer, not an empty one."""
     from app.core.fabric.execution import OperationResult
 
     if ctx.db is None:
         return OperationResult.fail("firewall.search_alerts requires a DB session", "NO_DB")
+    severity = str(ctx.params.get("severity") or "").strip().lower()
+    if severity and severity not in _IDS_SEVERITIES:
+        return OperationResult.fail(
+            f"severity is one of {', '.join(_IDS_SEVERITIES)}", "BAD_PARAMS"
+        )
+    if ctx.params.get("is_acknowledged"):
+        return OperationResult.fail(
+            "An alert read from a firewall is never acknowledged: leave is_acknowledged out",
+            "BAD_PARAMS",
+        )
     try:
-        from app.modules.firewall.service import FirewallService
+        from app.modules.firewall.gateway_service import GatewayService
 
-        svc = FirewallService(
-            ctx.db,
-            ctx.organization_id,
-            accessible_site_ids=getattr(ctx, "accessible_site_ids", None),
+        limit = max(1, min(int(ctx.params.get("limit") or 50), 200))
+        svc = GatewayService(ctx.db, accessible_site_ids=getattr(ctx, "accessible_site_ids", None))
+        gateways, _total = await svc.list_gateways(
+            ctx.organization_id, vendor="opnsense", limit=1000
         )
-        limit = int(ctx.params.get("limit") or 50)
-        alerts, _total = await svc.search_alerts(
-            severity=ctx.params.get("severity") or None,
-            is_acknowledged=ctx.params.get("is_acknowledged"),
-            limit=max(1, min(limit, 200)),
-        )
+        known = [(gw.id, gw.name) for gw in gateways]
     except Exception:
         return OperationResult.fail("Firewall alert read unavailable", "READ_ERROR")
+    if not known:
+        return OperationResult.fail(
+            "No firewall here has IDS alerts that FreeSDN can read: only an OPNsense has",
+            "NOT_SUPPORTED",
+        )
 
-    def _row(a: Any) -> dict[str, Any]:
-        ts = getattr(a, "created_at", None) or getattr(a, "timestamp", None)
-        return {
-            "id": str(getattr(a, "id", "")),
-            "severity": getattr(a, "severity", None),
-            "signature": (
-                getattr(a, "signature_name", None)
-                or getattr(a, "signature", None)
-                or getattr(a, "message", None)
-            ),
-            "device_id": str(getattr(a, "device_id", "") or "") or None,
-            "source_ip": getattr(a, "source_ip", None),
-            "dest_ip": getattr(a, "dest_ip", None),
-            "is_acknowledged": getattr(a, "is_acknowledged", None),
-            "created_at": ts.isoformat() if hasattr(ts, "isoformat") else None,
+    found: list[dict[str, Any]] = []
+    not_read: list[dict[str, str]] = []
+    for gateway_id, name in known:
+        try:
+            answer = await svc.get_live_ids_alerts(
+                gateway_id, ctx.organization_id, limit=_IDS_ALERTS_READ
+            )
+        except Exception as exc:
+            logger.warning("IDS alerts of gateway %s not read: %s", gateway_id, type(exc).__name__)
+            not_read.append({"gateway_id": str(gateway_id), "gateway": name})
+            continue
+        found.extend(
+            {**alert, "gateway_id": str(gateway_id), "gateway": name}
+            for alert in answer["alerts"]
+            if isinstance(alert, dict)
+        )
+    if len(not_read) == len(known):
+        return OperationResult.fail("No firewall answered for its IDS alerts", "READ_ERROR")
+
+    if severity:
+        found = [alert for alert in found if str(alert.get("severity")) == severity]
+    found.sort(key=_ids_alert_time, reverse=True)
+    rows = [
+        {
+            "gateway_id": alert["gateway_id"],
+            "gateway": alert["gateway"],
+            "severity": str(alert.get("severity") or "") or None,
+            "signature": alert.get("alert_msg") or None,
+            "signature_id": alert.get("alert_sid") or None,
+            "category": alert.get("alert_category") or None,
+            "source_ip": alert.get("source_ip") or None,
+            "dest_ip": alert.get("destination_ip") or None,
+            "action": alert.get("action") or None,
+            "created_at": alert.get("timestamp") or None,
         }
-
-    rows = [_row(a) for a in alerts]
-    return OperationResult.ok(output={"count": len(rows), "alerts": rows})
+        for alert in found[:limit]
+    ]
+    return OperationResult.ok(output={"count": len(rows), "alerts": rows, "not_read": not_read})
 
 
 def _block_ip_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -301,22 +349,6 @@ class FirewallModule(BaseModule):
                     order=3,
                     parent="/firewall",
                     permission="firewall.view",
-                ),
-                ModuleNavItem(
-                    path="/firewall/ids",
-                    label="IDS/IPS",
-                    icon="alert-triangle",
-                    order=4,
-                    parent="/firewall",
-                    permission="firewall.view",
-                ),
-                ModuleNavItem(
-                    path="/firewall/logs",
-                    label="Logs",
-                    icon="file-text",
-                    order=5,
-                    parent="/firewall",
-                    permission="firewall.view_logs",
                 ),
                 ModuleNavItem(
                     path="/firewall/gateways",
@@ -632,12 +664,13 @@ class FirewallModule(BaseModule):
             Operation(
                 id="firewall.search_alerts",
                 title="Search firewall/IDS alerts",
-                description="Recent IDS/IPS + security alerts for the organization.",
+                description=(
+                    "The newest IDS/IPS alerts, read from the organization's OPNsense firewalls."
+                ),
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "severity": {"type": "string"},
-                        "is_acknowledged": {"type": "boolean"},
+                        "severity": {"type": "string", "enum": list(_IDS_SEVERITIES)},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
                     },
                     "required": [],

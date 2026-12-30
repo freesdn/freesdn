@@ -12,11 +12,12 @@
       "create": "Crear",
       "delete": "Eliminar",
       "manage": "Administrar",
+      "manageNamed": "Administrar {{name}}",
       "export": "Exportar",
       "addSwitch": "Agregar switch"
     },
     "menu": {
-      "configureStp": "Configurar STP",
+      "viewStp": "Ver la configuración de STP",
       "viewMacTable": "Ver tabla MAC"
     },
     "capabilities": {
@@ -32,7 +33,7 @@
       "ports": "Puertos",
       "portsDownDisabled": "{{down}} caídos, {{disabled}} deshabilitados",
       "poePower": "Potencia PoE",
-      "ofBudget": "de {{budget}}W de presupuesto",
+      "ofBudget": "de {{budget}} W de presupuesto",
       "cpu": "CPU",
       "memory": "Memoria",
       "uptime": "Tiempo activo"
@@ -137,7 +138,7 @@
     },
     "header": {
       "title": "Switches y puertos",
-      "description": "Administre configuraciones de switches, ajustes de puertos, VLAN y más"
+      "description": "Administra configuraciones de switches, ajustes de puertos, VLAN y más"
     },
     "errorState": {
       "message": "No se pudieron obtener los datos del switch. Verifica tu conexión e inténtalo de nuevo."
@@ -148,18 +149,19 @@
       "activePorts": "Puertos activos",
       "portsUpTotal": "Puertos activos / total",
       "poePower": "Potencia PoE",
-      "ofBudget": "de {{budget}}W de presupuesto",
+      "ofBudget": "de {{budget}} W de presupuesto",
       "poeAnswered_one": "{{answered}} de {{total}} switch PoE leído",
       "poeAnswered_other": "{{answered}} de {{total}} switches PoE leídos",
       "portProfiles": "Perfiles de puerto",
-      "portsUsing": "{{count}} puertos en uso",
-      "portsUsing_one": "{{count}} puerto en uso"
+      "portsUsing": "en uso en {{count}} puertos",
+      "portsUsing_one": "en uso en {{count}} puerto"
     },
     "empty": {
       "title": "No se encontraron switches",
       "description": "Aún no se han descubierto ni configurado switches. Ejecuta un escaneo de descubrimiento o agrega un controlador para llenar esta lista."
     },
     "list": {
+      "detailsOf": "Detalles de {{name}}",
       "portsUp": "{{up}}/{{total}} puertos activos",
       "portsUp_one": "{{up}}/{{total}} puerto activo",
       "uptime": "Tiempo activo",
@@ -185,8 +187,8 @@
       "switchRefreshFailed": "Error al actualizar los datos del switch",
       "ledUpdated": "Configuración del LED actualizada",
       "ledUpdateFailed": "Error al actualizar la configuración del LED",
-      "poeCycleInitiated": "Ciclo de energía PoE iniciado",
-      "poeCycleFailed": "Error al reiniciar el puerto PoE",
+      "poeCycleInitiated": "Reinicio de la alimentación PoE iniciado",
+      "poeCycleFailed": "Error al reiniciar la alimentación PoE",
       "portBounced": "Puerto reiniciado correctamente",
       "portBounceFailed": "Error al reiniciar el puerto · el puerto puede haber quedado deshabilitado. Verifica el estado del puerto.",
       "portEnabled": "Puerto habilitado correctamente",
@@ -295,8 +297,6 @@
   "ConfigTab": {
     "common": {
       "status": "Estado",
-      "on": "Activado",
-      "off": "Desactivado",
       "enabled": "Habilitado",
       "disabled": "Deshabilitado",
       "active": "Activo",
@@ -313,16 +313,6 @@
       "maxAge": "Edad máxima",
       "rootBridge": "Puente raíz",
       "loading": "Cargando configuración STP…"
-    },
-    "igmp": {
-      "title": "Snooping IGMP",
-      "description": "Gestión de grupos de multidifusión",
-      "enabled": "Habilitado",
-      "version": "Versión",
-      "fastLeave": "Salida rápida",
-      "querier": "Consultante",
-      "queryInterval": "Intervalo de consulta",
-      "loading": "Cargando configuración IGMP…"
     },
     "qos": {
       "title": "Configuración de QoS",
@@ -391,6 +381,7 @@
   },
   "LagsTab": {
     "actions": {
+      "menuFor": "Acciones para {{name}}",
       "delete": "Eliminar"
     },
     "empty": {
@@ -489,7 +480,7 @@
     "poe": {
       "title": "Análisis de energía PoE",
       "description": "Uso y distribución del presupuesto",
-      "ofBudget": "de {{budget}}W de presupuesto ({{pct}}%)",
+      "ofBudget": "de {{budget}} W de presupuesto ({{pct}}%)",
       "delivering": "Suministrando",
       "idle": "Inactivo",
       "off": "PoE apagado",
@@ -604,7 +595,7 @@
     "actions": {
       "configure": "Configurar",
       "bouncePort": "Reiniciar puerto",
-      "poePowerCycle": "Ciclo de energía PoE",
+      "poePowerCycle": "Reiniciar alimentación PoE",
       "disable": "Deshabilitar",
       "enable": "Habilitar",
       "disablePoe": "Deshabilitar PoE",
@@ -629,7 +620,7 @@
     "fields": {
       "allVlans": "Todas las VLAN",
       "profileType": "Tipo de perfil:",
-      "portsUsing": "Puertos en uso:"
+      "portsUsing": "Puertos que lo usan:"
     },
     "toast": {
       "created": "Perfil de puerto creado",
@@ -727,6 +718,6 @@
   },
   "ReadState": {
     "loading": "Cargando…",
-    "notServed": "Este controlador no ofrece estos datos."
+    "notServed": "FreeSDN no puede leer esto de este controlador."
   }
 }

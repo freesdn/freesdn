@@ -7,6 +7,7 @@
     "actions": {
       "syncRegistry": "Sincronizar registro"
     },
+    "signedCatalog": "Figura en el catálogo firmado. La descarga se comprueba con él.",
     "filters": {
       "searchPlaceholder": "Buscar complementos…"
     },
@@ -43,7 +44,10 @@
     },
     "empty": {
       "title": "No se encontraron complementos",
-      "description": "Intenta ajustar la búsqueda o el filtro de categoría"
+      "description": "Intenta ajustar la búsqueda o el filtro de categoría",
+      "catalogAsk": "Un superadministrador lee el catálogo firmado en esta página.",
+      "catalogSync": "Usa «Sincronizar registro», arriba, para leer el catálogo firmado.",
+      "catalogTitle": "Aún no hay complementos en el catálogo"
     },
     "card": {
       "reinstall": "Volver a instalar v{{version}}",
@@ -56,7 +60,8 @@
       "byAuthor": "por {{author}}",
       "installed": "Instalado",
       "install": "Instalar",
-      "updateTo": "Actualizar a v{{version}}"
+      "updateTo": "Actualizar a v{{version}}",
+      "actionNamed": "{{action}}: {{name}}"
     },
     "restartRequired": {
       "title": "Instalado. Reinicia la API para terminar.",
@@ -76,6 +81,7 @@
   },
   "PluginDetailPage": {
     "reviewsLoadError": "No se pudieron cargar las reseñas.",
+    "reviewStars": "{{count}} de 5 estrellas",
     "disabledWithVersion": "Instalado ({{version}}), desactivado",
     "notRunningWithVersion": "Instalado ({{version}}), no se ejecuta",
     "loading": "Cargando complemento…",

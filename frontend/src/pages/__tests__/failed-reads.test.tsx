@@ -106,7 +106,7 @@ it('the scans of an agent that were not read are not "no scans yet"', async () =
 
 it('offers the plugins that are not installed', async () => {
   renderWithProviders(<MarketplacePage />, { initialPath: '/marketplace' });
-  expect((await screen.findAllByRole('button', { name: 'Install' })).length).toBeGreaterThan(0);
+  expect((await screen.findAllByRole('button', { name: /^Install: / })).length).toBeGreaterThan(0);
 });
 
 it('offers no install when the list of installed plugins did not load', async () => {
@@ -116,7 +116,7 @@ it('offers no install when the list of installed plugins did not load', async ()
   // The cards are there, only without the button.
   expect((await screen.findAllByRole('link', { name: /./ })).length).toBeGreaterThan(0);
   await waitFor(() => expect(document.querySelectorAll('.animate-pulse').length).toBe(0));
-  expect(screen.queryByRole('button', { name: 'Install' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Install\b/ })).toBeNull();
 });
 
 it('counts no updates as unknown when the catalogue did not load', async () => {

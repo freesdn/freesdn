@@ -133,6 +133,15 @@ describe('ReconciliationPage', () => {
     expect(within(dialog).getByText('Dismissed')).toBeInTheDocument();
   });
 
+  it('says when the state shown could not be read again', async () => {
+    // After "off" was saved and the next read failed, the switch stood at "on" without a word.
+    vi.mocked(enterpriseApi.getDeviceConfig).mockResolvedValueOnce({ data: { ...config, auto_remediate: true } } as never).mockRejectedValue(new Error('503'));
+    vi.mocked(enterpriseApi.updateDeviceConfigSettings).mockResolvedValue({ data: {} } as never);
+    const { user, dialog } = await inspect();
+    await user.click(await within(dialog).findByRole('switch'));
+    expect(await within(dialog).findByRole('button', { name: /Try again|Retry/i })).toBeInTheDocument();
+  });
+
   it('shows a config read that failed as an error', async () => {
     vi.mocked(enterpriseApi.getDeviceConfig).mockRejectedValue(new Error('503'));
     const { dialog } = await inspect();
@@ -167,8 +176,8 @@ it('offers no change to an account that may only look', async () => {
     await screen.findByText('Core switch');
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-    for (const name of ['Reconcile', 'Reconcile all']) expect(screen.getByRole('button', { name })).toBeDisabled();
-    await user.click(screen.getByRole('button', { name: 'Inspect' }));
+    for (const name of [/^Reconcile Core switch$/, 'Reconcile all']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /^Inspect / }));
     expect(await within(await screen.findByRole('dialog')).findByRole('switch', { name: 'Auto-remediate' })).toBeDisabled();
   } finally {
     useAuthStore.setState({ user: before });

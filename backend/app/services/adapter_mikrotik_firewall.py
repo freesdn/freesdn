@@ -97,6 +97,18 @@ _LIST_FOR_VERIFY: dict[str, str] = {
 }
 
 
+#: What the pages call one row of each feature, and its list, for a refusal's words: it
+#: showed ``target_id='...' not found ... for feature='...'`` (E1621, as E1609 for OpenWrt).
+_ROWS: dict[str, tuple[str, str]] = {
+    "mikrotik.firewall.filter_rule": ("firewall rule", "firewall rules"),
+    "mikrotik.firewall.filter_toggle": ("firewall rule", "firewall rules"),
+    "mikrotik.firewall.filter_reorder": ("firewall rule", "firewall rules"),
+    "mikrotik.firewall.nat_rule": ("NAT rule", "NAT rules"),
+    "mikrotik.firewall.mangle_rule": ("mangle rule", "mangle rules"),
+    "mikrotik.firewall.address_list": ("address list entry", "address list entries"),
+}
+
+
 def _strict_enabled(value: Any) -> bool:
     """``enabled`` of a filter toggle: a JSON boolean, or true/false spelt out.
 
@@ -147,7 +159,10 @@ STALE_EDIT_DETAIL = (
 # the edit is applied only while the router holds that rule as it was then, traffic
 # counters aside. Optional; taken out before the router sees the edit.
 OPENED_FIELD = "_opened"
-_COUNTERS = frozenset({"bytes", "packets"})
+#: What RouterOS says about a rule beside the rule itself: its counters, and whether it can
+#: work just now. That changed by itself a moment after the rule was made (lab CHR 12-29),
+#: and an edit was refused for it (E1629).
+RULE_STATE = frozenset({"bytes", "packets", "invalid"})
 
 
 def refuse_misplaced_opened(feature: str, operation: str, payload: dict[str, Any]) -> None:
@@ -178,7 +193,7 @@ def refuse_rule_changed_since_opened(opened: Any, current: dict[str, Any]) -> No
             400,
             detail=f'"{OPENED_FIELD}" is not one object; nothing was written',
         )
-    changed = changed_keys(opened, redact_secrets(current), _COUNTERS)
+    changed = changed_keys(opened, redact_secrets(current), RULE_STATE)
     if changed:
         raise HTTPException(
             409,
@@ -297,8 +312,8 @@ async def _verify_target_owned(
             502,
             detail=(
                 reply_text(
-                    f"could not fetch live {feature} list to verify target_id={target_id!r}: "
-                    f"{exception_text(exc)}"
+                    f"The router's list of {_ROWS[feature][1]} could not be read, so nothing was "
+                    f"changed: {exception_text(exc)}"
                 )
             ),
         ) from exc
@@ -306,8 +321,8 @@ async def _verify_target_owned(
         raise HTTPException(
             502,
             detail=(
-                f"unexpected response shape from {list_method_name!r} "
-                f"while verifying target_id={target_id!r}"
+                f"The router's list of {_ROWS[feature][1]} could not be read, so nothing was "
+                "changed: its answer was not a list"
             ),
         )
     target_str = str(target_id)
@@ -323,7 +338,9 @@ async def _verify_target_owned(
         raise HTTPException(
             404,
             detail=(
-                f"target_id={target_id!r} not found on this controller for feature={feature!r}"
+                f"This {_ROWS[feature][0]} was changed or deleted on the router since this change "
+                "was staged; nothing was sent. Discard the change, load the list again and make "
+                "it anew"
             ),
         )
     return found
@@ -334,6 +351,7 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"mikrotik.firewall.filter_reorder"})
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -517,7 +535,10 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                 if not target_id:
                     raise HTTPException(
                         400,
-                        detail="filter_toggle requires target_id (rule id)",
+                        detail=(
+                            "This change does not say which firewall rule to switch on or off. "
+                            "Discard it, load the list again and make it anew"
+                        ),
                     )
                 enabled = _strict_enabled(payload.get("enabled"))
                 method_name = (
@@ -556,7 +577,10 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
             if c.operation in ("update", "delete") and not target_id:
                 raise HTTPException(
                     400,
-                    detail=(f"feature {c.feature!r} requires a target_id for {c.operation!r}"),
+                    detail=(
+                        f"This change does not say which {_ROWS[c.feature][0]} to {c.operation}. "
+                        "Discard it, load the list again and make it anew"
+                    ),
                 )
 
             # Filter / NAT / mangle rules share the same CRUD shape:

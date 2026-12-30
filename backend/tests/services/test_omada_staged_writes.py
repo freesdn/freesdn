@@ -38,9 +38,14 @@ SERVICES = [
 PAIRS = [(cls, f, op) for cls, mod in SERVICES for (f, op) in getattr(mod, "_APPLY", {})]
 
 
+def _payload(cls: type, feature: str) -> dict[str, Any]:
+    """With the fields this change is refused without (E1729)."""
+    return {"a": 1, **dict.fromkeys(getattr(cls, "NEEDS_FIELDS", {}).get(feature, ()), "x")}
+
+
 def _stage(cls: type, feature: str, operation: str) -> Any:
     return cls.__new__(cls).prepare_staged_change(
-        feature=feature, operation=operation, payload={"a": 1}, target_id="t"
+        feature=feature, operation=operation, payload=_payload(cls, feature), target_id="t"
     )
 
 
@@ -60,7 +65,7 @@ def test_the_tables_hold_what_the_appliers_took() -> None:
 
 @pytest.mark.parametrize(("cls", "feature", "operation"), PAIRS)
 def test_a_pair_in_the_table_is_staged(cls: type, feature: str, operation: str) -> None:
-    assert _stage(cls, feature, operation) == ({"a": 1}, "t")
+    assert _stage(cls, feature, operation) == (_payload(cls, feature), "t")
 
 
 @pytest.mark.parametrize(

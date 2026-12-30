@@ -223,7 +223,7 @@ function TemplatesTable({ items }: { items: Array<Record<string, unknown>> }) {
             <TableCell className="font-mono text-xs">
               {String(it.id ?? '-')}
             </TableCell>
-            <TableCell className="max-w-md truncate">
+            <TableCell className="min-w-[16rem] max-w-md whitespace-normal break-words">
               {String(it.description ?? '')}
             </TableCell>
           </TableRow>

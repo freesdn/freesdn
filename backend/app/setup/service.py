@@ -23,7 +23,9 @@ from redis.exceptions import RedisError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.core.controller_diagnostics import NOTHING_CONTACTED
 from app.core.device_address import (
     address_with_host,
     in_the_vendors_cloud,
@@ -37,6 +39,7 @@ from app.core.user_lifecycle import lock_user_lifecycle
 from app.models.core import (
     Controller,
     ControllerStatus,
+    ControllerType,
     Organization,
     Site,
     User,
@@ -45,6 +48,7 @@ from app.models.core import (
 from app.models.devices import Device
 from app.modules.models import OrganizationModule
 from app.services.adapter_preflight_common import ConfirmationRequiredError
+from app.services.connection_error_hint import connection_error_hint
 from app.services.public_host import ask_about_a_public_host, look_up
 from app.setup.schemas import (
     AdminCreateRequest,
@@ -291,7 +295,7 @@ class SetupService:
                     required="16+",
                     actual="Connection failed",
                     passed=False,
-                    message="Database connection failed — see server logs for details",
+                    message="Database connection failed. See the server logs for details",
                 )
             )
 
@@ -454,6 +458,7 @@ class SetupService:
                 if current_rev:
                     from alembic.config import Config as AlembicConfig
                     from alembic.script import ScriptDirectory
+                    from alembic.util import CommandError
 
                     cfg = AlembicConfig("alembic.ini")
                     script = ScriptDirectory.from_config(cfg)
@@ -466,10 +471,14 @@ class SetupService:
                     migrations_applied = len(all_revs)
 
                     if not schema_current and head_rev:
-                        pending = 0
-                        for _rev in script.walk_revisions(head_rev, current_rev):
-                            pending += 1
-                        migrations_pending = max(0, pending - 1)
+                        # From the base up, and the base itself counts (E1624): the other
+                        # way round it raised, and the whole check failed.
+                        try:
+                            missing = list(script.walk_revisions(current_rev, head_rev))[:-1]
+                        except CommandError:
+                            missing = []  # a revision of a newer release: not known here
+                            migrations_applied = 0
+                        migrations_pending = len(missing)
                         migrations_applied = max(0, migrations_applied - migrations_pending)
             except (SQLAlchemyError, ImportError, FileNotFoundError, OSError):
                 pass
@@ -490,7 +499,7 @@ class SetupService:
             logger.exception("Database check failed")
             return DatabaseCheckResponse(
                 connected=False,
-                error="Database check failed — see server logs for details",
+                error="Database check failed. See the server logs for details",
             )
 
     async def run_migrations(self) -> bool:
@@ -533,6 +542,25 @@ class SetupService:
         )
         return not bool(count)
 
+    async def _organization_made_before(
+        self, name: str | None
+    ) -> tuple[Organization | None, Site | None]:
+        """The organization that ``POST /setup/organization`` made before there was an
+        administrator, with its site, for a request that names that one or none. The
+        administrator belonged to no organization then, and with the same name was refused
+        (E1737)."""
+        made = (
+            await self.db.scalars(
+                select(Organization)
+                .where(Organization.deleted_at.is_(None))
+                .options(selectinload(Organization.sites))
+                .limit(2)
+            )
+        ).all()
+        if len(made) != 1 or name not in (None, made[0].name):
+            return None, None
+        return made[0], next((s for s in made[0].sites if s.deleted_at is None), None)
+
     async def create_admin_user(self, request: AdminCreateRequest) -> AdminCreateResponse:
         """Create the initial super-admin user via ORM.
 
@@ -545,8 +573,9 @@ class SetupService:
         the admin orphaned (``organization_id=NULL``) and unable to
         create sites or devices.
 
-        The org-bundle fields are optional only for backward compat;
-        the v2.6.0+ frontend always sends them.
+        The org-bundle fields are optional: without them the
+        administrator joins the organization the organization step made
+        before. The v2.6.0+ frontend always sends them.
         """
         try:
             # SECURITY: serialize the bootstrap. require_setup_
@@ -577,9 +606,8 @@ class SetupService:
             full_name = f"{request.first_name} {request.last_name}".strip() or request.username
 
             # Atomic-org creation when requested
-            org: Organization | None = None
-            site: Site | None = None
-            if request.organization_name:
+            org, site = await self._organization_made_before(request.organization_name)
+            if request.organization_name and org is None:
                 org_slug = request.organization_slug or self._generate_slug(
                     request.organization_name
                 )
@@ -656,7 +684,7 @@ class SetupService:
             await self.db.rollback()
             return AdminCreateResponse(
                 success=False,
-                error="Installation error — see server logs for details",
+                error="Installation error. See the server logs for details",
             )
 
     # =========================================================================
@@ -744,7 +772,7 @@ class SetupService:
             await self.db.rollback()
             return OrganizationCreateResponse(
                 success=False,
-                error="Installation error — see server logs for details",
+                error="Installation error. See the server logs for details",
             )
 
     # =========================================================================
@@ -885,7 +913,7 @@ class SetupService:
             await self.db.rollback()
             return ModuleSelectionResponse(
                 success=False,
-                error="Installation error — see server logs for details",
+                error="Installation error. See the server logs for details",
             )
 
     # =========================================================================
@@ -934,6 +962,8 @@ class SetupService:
         account and the save kept port 443 for every type (E483).
 
         Raises ValueError with the reason, in words for the wizard."""
+        if request.adapter_id == ControllerType.GRANDSTREAM:
+            raise ValueError(NOTHING_CONTACTED)
         from app.core.crypto import encrypt_credential
         from app.services.adapter_factory import default_port
 
@@ -1096,13 +1126,13 @@ class SetupService:
                         host=request.host,
                         error=reply_text(result.error),
                     )
-        except Exception:
+        except Exception as exc:
             logger.exception("Controller connection test failed")
             return ControllerTestResult(
                 success=False,
                 adapter_id=request.adapter_id,
                 host=request.host,
-                error="Connection test failed — see server logs for details",
+                error=reply_text(connection_error_hint(exc, controller.connection_mode)),
             )
 
     async def add_controller(
@@ -1195,7 +1225,7 @@ class SetupService:
             await self.db.rollback()
             return ControllerAddResponse(
                 success=False,
-                error="Installation error — see server logs for details",
+                error="Installation error. See the server logs for details",
             )
 
     # =========================================================================
@@ -1392,7 +1422,7 @@ class SetupService:
             await self.db.rollback()
             return SetupCompleteResponse(
                 success=False,
-                error="Installation error — see server logs for details",
+                error="Installation error. See the server logs for details",
             )
 
     # =========================================================================

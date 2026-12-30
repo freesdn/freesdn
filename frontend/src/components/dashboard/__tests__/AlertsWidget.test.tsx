@@ -19,6 +19,12 @@ describe('AlertsWidget · accessibility', () => {
     expect(screen.getByText(/all clear/i)).toBeInTheDocument();
   });
 
+  it('says how severe an alert is, which only the colour of its icon told', () => {
+    render(<AlertsWidget alerts={[baseAlert, { ...baseAlert, id: 'a2', severity: 'info' }]} />);
+    expect(screen.getByRole('img', { name: 'Critical' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Info' })).toBeInTheDocument();
+  });
+
   it('icon-only acknowledge button has an accessible name including the alert title', () => {
     const onAcknowledge = vi.fn();
     render(<AlertsWidget alerts={[baseAlert]} onAcknowledge={onAcknowledge} />);

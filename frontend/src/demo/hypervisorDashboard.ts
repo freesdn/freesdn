@@ -14,7 +14,8 @@ export function getDemoHypervisorDashboard(): HypervisorDashboard {
   const totalStorage = demoHypervisorNodes.reduce((sum, n) => sum + n.storage_total, 0);
   const usedStorage = demoHypervisorNodes.reduce((sum, n) => sum + n.storage_used, 0);
   const guests = (kind: string, running = false) => demoHypervisorGuests.filter(
-    g => g.vm_type === kind && (!running || g.status === 'running'),
+    // The server leaves templates out of the counts.
+    g => g.vm_type === kind && !g.template && (!running || g.status === 'running'),
   ).length;
   const metric = () => ({ status: 'available' as const, expected_nodes: demoHypervisorNodes.length,
     observed_nodes: demoHypervisorNodes.length, reasons: [] });

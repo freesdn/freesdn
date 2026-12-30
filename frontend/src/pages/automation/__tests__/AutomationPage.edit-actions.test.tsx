@@ -58,7 +58,7 @@ afterEach(() => {
 async function openEdit(user: ReturnType<typeof userEvent.setup>) {
   renderWithProviders(<AutomationPage />, { initialPath: '/automation' });
   const card = (await screen.findByRole('heading', { name: NAME })).closest('.rounded-xl') as HTMLElement;
-  await user.click(within(card).getByRole('button', { name: 'More actions' }));
+  await user.click(within(card).getByRole('button', { name: /^More actions/ }));
   await user.click(await screen.findByRole('menuitem', { name: /Edit/ }));
   return screen.findByRole('dialog');
 }
@@ -69,7 +69,7 @@ const save = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElemen
 it('shows each action with its target, a hidden one empty', async () => {
   const user = userEvent.setup();
   const dialog = await openEdit(user);
-  expect(within(dialog).getByLabelText('Send to (email)')).toHaveValue('ops@example.com');
+  expect(within(dialog).getByLabelText('Send to (email) *')).toHaveValue('ops@example.com');
   const url = within(dialog).getByLabelText('Webhook URL');
   expect(url).toHaveValue('');
   expect(url).toHaveAttribute('placeholder', 'Hidden. Leave it empty to keep it.');
@@ -95,7 +95,7 @@ it('refuses an emptied cooldown instead of saving a rule without one', async () 
 it('changes the recipient and the URL', async () => {
   const user = userEvent.setup();
   const dialog = await openEdit(user);
-  const to = within(dialog).getByLabelText('Send to (email)');
+  const to = within(dialog).getByLabelText('Send to (email) *');
   await user.clear(to);
   await user.type(to, 'noc@example.com');
   await user.type(within(dialog).getByLabelText('Webhook URL'), 'https://hooks.example.com/uplink');
@@ -151,7 +151,7 @@ it('saves a rule whose Slack and webhook actions have no target of their own', a
   ];
   const user = userEvent.setup();
   const dialog = await openEdit(user);
-  expect(within(dialog).getByText(/Left empty, the Slack channel set up under Notifications is used/)).toBeVisible();
+  expect(within(dialog).getByText(/Left empty, the Slack channel set up under Notification Providers is used/)).toBeVisible();
   const name = within(dialog).getByDisplayValue(NAME);
   await user.clear(name);
   await user.type(name, 'Uplink loss');

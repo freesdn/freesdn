@@ -4,6 +4,7 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
 COPY rclone-build/go.mod rclone-build/go.sum ./
 RUN go mod download all && go mod verify
+ARG GOFLAGS
 RUN go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/rclone/rclone/fs.Version=v1.76.0-freesdn" -o /out/service github.com/rclone/rclone
 
 FROM rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466

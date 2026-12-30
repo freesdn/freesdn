@@ -42,7 +42,7 @@ from app.core.url_secrets import reply_text
 from app.models.sla import SLAPolicy, SLAReportDelivery
 from app.services.sla import SLAMonitoringService
 from app.services.sla_calendar import ScheduleTimingError, validate_timezone
-from app.services.sla_report_delivery import ReportDeliveryError, report_providers
+from app.services.sla_report_delivery import ReportDeliveryError, refusal_text, report_providers
 from app.services.sla_reports import REPORTS_BASE_DIR, SLAReportGenerator
 from app.services.sla_schedule_authorization import ScheduleAuthorizationError
 
@@ -455,7 +455,7 @@ async def create_schedule(
             current_user=user,
         )
     except ReportDeliveryError as exc:
-        raise HTTPException(status_code=422, detail=reply_text(exc)) from None
+        raise HTTPException(status_code=422, detail=reply_text(refusal_text(exc))) from None
     except ScheduleAuthorizationError:
         raise HTTPException(status_code=404, detail="SLA policy not found") from None
     await db.commit()
@@ -500,7 +500,7 @@ async def update_schedule(
             current_user=user,
         )
     except ReportDeliveryError as exc:
-        raise HTTPException(status_code=422, detail=reply_text(exc)) from None
+        raise HTTPException(status_code=422, detail=reply_text(refusal_text(exc))) from None
     except ScheduleAuthorizationError:
         raise HTTPException(status_code=404, detail="SLA policy not found") from None
     except ScheduleTimingError:

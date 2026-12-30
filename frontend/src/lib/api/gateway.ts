@@ -26,7 +26,7 @@ import type {
   ImportSessionCreate, ImportSessionStep, ImportSessionResponse,
   GatewayDashboardOverview,
   ImportedFirewallRuleResponse, ImportedNATRuleResponse,
-  ImportedVPNTunnelResponse, ImportedIDSEventResponse,
+  ImportedVPNTunnelResponse,
   ImportedInterfaceResponse, ImportedDHCPLeaseResponse,
   VLANTemplateCreate, VLANTemplateUpdate, VLANTemplateResponse,
   VLANTemplateListResponse, TemplateApplyResponse,
@@ -711,8 +711,6 @@ export const gatewayOrchApi = {
     api.get<{ items: ImportedNATRuleResponse[]; total: number }>('/firewall/dashboard/nat-rules', { params }),
   getVpnTunnels: (params?: { device_id?: string; site_id?: string; limit?: number; offset?: number }) =>
     api.get<{ items: ImportedVPNTunnelResponse[]; total: number }>('/firewall/dashboard/vpn-tunnels', { params }),
-  getIdsEvents: (params?: { device_id?: string; site_id?: string; limit?: number; offset?: number }) =>
-    api.get<{ items: ImportedIDSEventResponse[]; total: number }>('/firewall/dashboard/ids-events', { params }),
   getInterfaces: (params?: { device_id?: string; site_id?: string; limit?: number; offset?: number }) =>
     api.get<{ items: ImportedInterfaceResponse[]; total: number }>('/firewall/dashboard/interfaces', { params }),
   getDhcpLeases: (params?: { device_id?: string; site_id?: string; limit?: number; offset?: number }) =>

@@ -76,7 +76,7 @@ import type {
   CellHighlight,
   CellReplay,
 } from '@/components/cameras/wall/types';
-import { LAYOUT_CELL_COUNT, LAYOUT_LABELS } from '@/components/cameras/wall/types';
+import { LAYOUT_CELL_COUNT, LAYOUT_LABELS, wallLayoutFrom } from '@/components/cameras/wall/types';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { useIconButtonHints } from '@/hooks/useIconButtonHints';
@@ -89,7 +89,6 @@ import { pollUntilFinal } from '@/lib/api/liveRead';
 // Constants
 // ---------------------------------------------------------------------------
 
-const VALID_LAYOUTS = new Set<WallLayout>(['1x1', '1+5', '2x2', '3x3', '4x4', '5x5', '6x6', '8x8']);
 
 const GRID_CLASSES: Record<WallLayout, string> = {
   '1x1': 'grid-cols-1 grid-rows-1',
@@ -120,10 +119,7 @@ export default function CameraDisplayWall() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── Parse URL params ──
-  const initialLayout = useMemo((): WallLayout => {
-    const l = searchParams.get('layout') || '4x4';
-    return VALID_LAYOUTS.has(l as WallLayout) ? (l as WallLayout) : '4x4';
-  }, [searchParams]);
+  const initialLayout = useMemo(() => wallLayoutFrom(searchParams), [searchParams]);
 
   const initialCameraIds = useMemo(() => {
     const c = searchParams.get('cameras');
@@ -424,7 +420,7 @@ export default function CameraDisplayWall() {
   if (isLoading) {
     return (
       // The landmark is there while loading too, and says what it is waiting for.
-      <main className="h-screen w-screen on-dark bg-black flex items-center justify-center">
+      <main className="h-dvh w-screen on-dark bg-black flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-white/30" aria-hidden="true" />
         <span role="status" className="sr-only">{t('common:loading')}</span>
       </main>
@@ -436,7 +432,7 @@ export default function CameraDisplayWall() {
     <TooltipProvider delayDuration={300}>
       {/* Kiosk page without MainLayout: it is its own main landmark, so screen readers can jump to it. */}
       <main
-        className="h-screen w-screen on-dark bg-black text-white overflow-hidden select-none relative"
+        className="h-dvh w-screen on-dark bg-black text-white overflow-hidden select-none relative"
         onMouseMove={toolbarVisible ? undefined : showToolbar}
       >
         {/* The wall has no visible heading; screen readers still get the page's name. */}
@@ -457,7 +453,7 @@ export default function CameraDisplayWall() {
             <Button asChild aria-label={t('common:back')}
               variant="ghost"
               size="icon"
-              className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+              className="h-8 w-8 min-w-6 text-white/60 hover:text-white hover:bg-white/10"
 
             ><Link to="/cameras/wall">
               <ArrowLeft className="h-4 w-4" />
@@ -497,7 +493,7 @@ export default function CameraDisplayWall() {
             <div className="flex shrink-0 items-center rounded-md border border-white/10">
               <button
                 className={cn(
-                  'px-2.5 py-1 text-xs flex items-center gap-1 rounded-l-md transition-colors',
+                  'min-h-6 px-2.5 py-1 text-xs flex items-center gap-1 rounded-l-md transition-colors',
                   streamMode === 'snapshot' ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white',
                 )}
                 onClick={() => setStreamMode('snapshot')}
@@ -509,7 +505,7 @@ export default function CameraDisplayWall() {
               </button>
               <button
                 className={cn(
-                  'px-2.5 py-1 text-xs flex items-center gap-1 rounded-r-md transition-colors',
+                  'min-h-6 px-2.5 py-1 text-xs flex items-center gap-1 rounded-r-md transition-colors',
                   streamMode === 'live' ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white',
                 )}
                 onClick={() => setStreamMode('live')}
@@ -551,18 +547,18 @@ export default function CameraDisplayWall() {
             <div className="flex-1" />
 
             {/* Status */}
-            <Badge variant="secondary" className="hidden sm:inline-flex text-[10px] bg-white/10 text-white/60 border-white/10 gap-1">
+            {camerasData && <Badge variant="secondary" className="hidden sm:inline-flex text-[10px] bg-white/10 text-white/60 border-white/10 gap-1">
               {t('CameraDisplayWall.status.summary', {
                 active: activeCellCount,
                 online: onlineCameras.length,
                 total: cameras.length,
               })}
-            </Badge>
+            </Badge>}
 
             {/* Display options */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button aria-label={t('common:displayOptions')} title={t('common:displayOptions')} variant="ghost" size="icon" className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10">
+                <Button aria-label={t('common:displayOptions')} title={t('common:displayOptions')} variant="ghost" size="icon" className="h-8 w-8 min-w-6 text-white/60 hover:text-white hover:bg-white/10">
                   <Settings2 className="h-3.5 w-3.5" />
                 </Button>
               </DropdownMenuTrigger>
@@ -610,7 +606,7 @@ export default function CameraDisplayWall() {
               <Button aria-label={t('common:refresh')} title={t('common:refresh')}
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+                className="h-8 w-8 min-w-6 text-white/60 hover:text-white hover:bg-white/10"
                 onClick={snapshotEngine.forceRefresh}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -621,7 +617,7 @@ export default function CameraDisplayWall() {
             <Button aria-label={isFullscreen ? t('common:exitFullscreen') : t('common:enterFullscreen')} aria-pressed={isFullscreen}
               variant="ghost"
               size="icon"
-              className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+              className="h-8 w-8 min-w-6 text-white/60 hover:text-white hover:bg-white/10"
               onClick={toggleFullscreen}
             >
               {isFullscreen
@@ -706,7 +702,7 @@ export default function CameraDisplayWall() {
           <div className="absolute inset-0 flex items-center justify-center z-40 pointer-events-none">
             <div className="text-center pointer-events-auto">
               <AlertTriangle className="h-12 w-12 text-destructive/60 mx-auto mb-3" />
-              <p className="text-destructive text-sm">{t('CameraWallPage.errors.loadFailed')}</p>
+              <p role="alert" className="text-destructive text-sm">{t('CameraWallPage.errors.loadFailed')}</p>
             </div>
           </div>
         )}

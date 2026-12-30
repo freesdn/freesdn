@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/select';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { pluginUpdateOffer } from '@/lib/plugin-version';
+import { SignedCatalogNote } from './SignedCatalogNote';
 import { EmptyState, FailedRead } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 // Gate marketplace installs behind an explicit AlertDialog confirmation,
@@ -81,6 +82,8 @@ interface MarketplacePlugin {
   rating: number;
   rating_count: number;
   is_verified: boolean;
+  /** The entry comes from a catalogue whose signature was checked. Not a review, and nothing about an installed copy. */
+  signed_catalog?: boolean;
   is_featured: boolean;
   status: string;
 }
@@ -208,6 +211,11 @@ function PluginCard({
           )}
         </div>
 
+        {plugin.signed_catalog && (!isInstalled || offer) && (
+          <div className="mt-3">
+            <SignedCatalogNote />
+          </div>
+        )}
         {installedStatus === 'error' && offer && (
           <p className="mt-3 text-xs text-destructive">{t('MarketplacePage.card.notRunning')}</p>
         )}
@@ -234,7 +242,7 @@ function PluginCard({
           ) : !canInstall ? null : offer ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>
-                <Button size="sm" disabled={installing}>
+                <Button size="sm" disabled={installing} aria-label={t('MarketplacePage.card.actionNamed', { action: t(offer === 'repair' ? 'MarketplacePage.card.reinstall' : 'MarketplacePage.card.updateTo', { version: plugin.latest_version }), name: plugin.name })}>
                   {installing ? (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
@@ -272,7 +280,7 @@ function PluginCard({
           ) : (
             <AlertDialog>
               <AlertDialogTrigger asChild>
-                <Button size="sm" disabled={installing}>
+                <Button size="sm" disabled={installing} aria-label={t('MarketplacePage.card.actionNamed', { action: t('MarketplacePage.card.install'), name: plugin.name })}>
                   {installing ? (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
@@ -292,6 +300,11 @@ function PluginCard({
                     <br />
                     {t('PluginDetailPage.installDialog.pluginLabel')}{' '}
                     <strong>{plugin.name}</strong> v{plugin.latest_version} {t('PluginDetailPage.by')} {plugin.author_name}
+                    {plugin.signed_catalog && (
+                      <span className="mt-3 block">
+                        <SignedCatalogNote />
+                      </span>
+                    )}
                     {plugin.is_verified ? null : (
                       <>
                         <br />
@@ -356,6 +369,7 @@ export default function MarketplacePage() {
   });
 
   useStepBack(page, data?.pages, setPage);
+  const filtered = search !== '' || category !== ALL_CATEGORIES;
 
   const { data: categoryData } = useQuery<{ categories: CategoryCount[] }>({
     queryKey: ['marketplace-categories'],
@@ -463,7 +477,7 @@ export default function MarketplacePage() {
           onChange={(v) => { setSearch(v); setPage(1); }}
           placeholder={t('MarketplacePage.filters.searchPlaceholder')}
           resultCount={data?.total ?? 0}
-          resultsPending={isLoading}
+          resultsPending={isLoading || isError}
         />
         <Select value={category} onValueChange={(v) => { setCategory(v); setPage(1); }}>
           <SelectTrigger aria-label={t('common:filterLabels.category')} className="w-full sm:w-auto sm:min-w-[192px] sm:max-w-[280px]">
@@ -579,7 +593,7 @@ export default function MarketplacePage() {
               >
                 {t('MarketplacePage.pagination.previous')}
               </Button>
-              <span className="text-sm text-muted-foreground">
+              <span className="whitespace-nowrap text-sm text-muted-foreground">
                 {t('MarketplacePage.pagination.pageOf', { page, total: data.pages })}
               </span>
               <Button
@@ -596,8 +610,9 @@ export default function MarketplacePage() {
           {data?.plugins.length === 0 && (
             <EmptyState
               icon={Package}
-              title={t('MarketplacePage.empty.title')}
-              description={t('MarketplacePage.empty.description')}
+              title={t(filtered ? 'MarketplacePage.empty.title' : 'MarketplacePage.empty.catalogTitle')}
+              description={t(filtered ? 'MarketplacePage.empty.description'
+                : isSuperuser ? 'MarketplacePage.empty.catalogSync' : 'MarketplacePage.empty.catalogAsk')}
             />
           )}
         </>

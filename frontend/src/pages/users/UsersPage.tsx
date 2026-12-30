@@ -83,6 +83,7 @@ import {
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { usersApi, sitesApi, api, type UserAccount, type UserUpdatePayload } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { downloadCsv, escapeCell } from '@/lib/csv';
@@ -98,10 +99,12 @@ type TFn = (key: string, options?: Record<string, unknown>) => string;
 // Role label map, key suffixes translated at the render site
 const ROLE_LABEL_KEYS: Record<string, string> = {
   super_admin: 'roles.super_admin',
+  admin: 'roles.admin',
   org_admin: 'roles.org_admin',
   site_admin: 'roles.site_admin',
   operator: 'roles.operator',
   viewer: 'roles.viewer',
+  guest: 'roles.guest',
   api_key: 'roles.api_key',
 };
 
@@ -647,7 +650,7 @@ const buildEditUserSchema = (t: TFn, user: Pick<UserAccount, 'email' | 'username
     email: z.string().trim().refine((v) => v === user.email || z.email().safeParse(v).success, t('UsersPage.addUser.validation.email')),
     username: z.string().trim().refine((v) => v === user.username || v.length >= 3, t('UsersPage.addUser.validation.username')),
     full_name: z.string(),
-    role: z.enum(['super_admin', 'admin', 'org_admin', 'site_admin', 'operator', 'viewer']),
+    role: z.enum(['super_admin', 'admin', 'org_admin', 'site_admin', 'operator', 'viewer', 'guest']),
     is_active: z.boolean(),
     organization_id: z.string(),
   });
@@ -859,6 +862,7 @@ export function UsersPage() {
   const [selectedUsers, setSelectedUsers] = useState<UserAccount[]>([]);
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const bulkRun = useBulkRun();
   const { user: currentUser } = useAuthStore();
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
@@ -947,11 +951,14 @@ export function UsersPage() {
     return true;
   });
 
+  // Two roles no account can be given here any more; an older account may still have one.
+  const has = (role: string) => roleFilter === role || users.some((u) => u.role === role);
+
   // Stats
   const stats = {
     total: users.length,
     active: users.filter((u) => u.is_active).length,
-    admins: users.filter((u) => u.role === 'super_admin' || u.role === 'org_admin').length,
+    admins: users.filter((u) => UNLIMITED_ROLES.includes(u.role)).length,
     mfaEnabled: users.filter((u) => u.mfa_enabled).length,
   };
 
@@ -982,6 +989,11 @@ export function UsersPage() {
     downloadCsv(`users-${localDate()}.csv`, lines.join('\n'));
   };
 
+  const afterBulk = () => {
+    queryClient.invalidateQueries({ queryKey: ['users'] });
+    setSelectedUsers([]);
+  };
+
   // Bulk disable: loop the per-row update mutation, then a single summary toast.
   // Your own account and those whose role is not below yours are left out: the server refuses to disable or delete them.
   const changeable = (list: UserAccount[]) => {
@@ -1002,17 +1014,9 @@ export function UsersPage() {
       setSelectedUsers([]);
       return;
     }
-    const results = await Promise.allSettled(
-      targets.map((u) => usersApi.update(u.id, { is_active: false })),
-    );
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
-    queryClient.invalidateQueries({ queryKey: ['users'] });
-    setSelectedUsers([]);
-    toast({
+    await bulkRun(targets, (u) => u.username, (u) => usersApi.update(u.id, { is_active: false }), afterBulk, {
       title: t('UsersPage.bulk.disableTitle'),
-      description: `${tc('BatchProgressDialog.stats.success', { count: ok })} · ${tc('BatchProgressDialog.stats.failed', { count: failed })}`,
-      variant: failed > 0 ? 'destructive' : undefined,
+      description: tc('BatchProgressDialog.stats.success', { count: targets.length }),
     });
   };
 
@@ -1034,15 +1038,9 @@ export function UsersPage() {
       deleteMutation.mutate(pending.users[0].id);
       return;
     }
-    const results = await Promise.allSettled(pending.users.map((u) => usersApi.delete(u.id)));
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
-    queryClient.invalidateQueries({ queryKey: ['users'] });
-    setSelectedUsers([]);
-    toast({
+    await bulkRun(pending.users, (u) => u.username, (u) => usersApi.delete(u.id), afterBulk, {
       title: t('UsersPage.bulk.deleteTitle'),
-      description: `${tc('BatchProgressDialog.stats.success', { count: ok })} · ${tc('BatchProgressDialog.stats.failed', { count: failed })}`,
-      variant: failed > 0 ? 'destructive' : undefined,
+      description: tc('BulkDelete.allDeleted', { count: pending.users.length }),
     });
   };
 
@@ -1051,7 +1049,7 @@ export function UsersPage() {
     {
       id: 'user',
       header: t('UsersPage.columns.user'),
-      accessorFn: (u) => u.full_name ?? u.username,
+      accessorFn: (u) => u.full_name || u.username,
       cell: (u) => (
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 flex-shrink-0">
@@ -1198,7 +1196,7 @@ export function UsersPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('UsersPage.header.export'), icon: Download, onClick: handleExport },
+          { label: t('UsersPage.header.export'), icon: Download, onClick: handleExport, disabled: filteredUsers.length === 0 },
         ]}
         primaryAction={{
           label: t('UsersPage.header.addUser'),
@@ -1256,6 +1254,7 @@ export function UsersPage() {
         <SearchBar
           value={searchQuery}
           resultCount={filteredUsers.length}
+          resultsPending={isLoading}
           onChange={setSearchQuery}
           placeholder={t('UsersPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -1267,10 +1266,12 @@ export function UsersPage() {
           <SelectContent>
             <SelectItem value="all">{t('UsersPage.toolbar.allRoles')}</SelectItem>
             <SelectItem value="super_admin">{t('UsersPage.roles.super_admin')}</SelectItem>
+            {has('admin') && <SelectItem value="admin">{t('UsersPage.roles.admin')}</SelectItem>}
             <SelectItem value="org_admin">{t('UsersPage.roles.org_admin')}</SelectItem>
             <SelectItem value="site_admin">{t('UsersPage.roles.site_admin')}</SelectItem>
             <SelectItem value="operator">{t('UsersPage.roles.operator')}</SelectItem>
             <SelectItem value="viewer">{t('UsersPage.roles.viewer')}</SelectItem>
+            {has('guest') && <SelectItem value="guest">{t('UsersPage.roles.guest')}</SelectItem>}
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
@@ -1304,6 +1305,7 @@ export function UsersPage() {
         searchable={false}
         itemName={t('UsersPage.itemNamePlural')}
         getRowId={(u) => u.id}
+        getRowLabel={(u) => u.full_name || u.username}
       />
 
       {/* Bulk actions */}
@@ -1384,7 +1386,7 @@ export function UsersPage() {
                 {pendingDelete && pendingDelete.users.length > 1 && (
                   <ul className="max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5 text-foreground">
                     {pendingDelete.users.slice(0, 10).map((u) => (
-                      <li key={u.id} className="break-all">{u.username || u.email}</li>
+                      <li key={u.id} className="wrap-anywhere">{u.username || u.email}</li>
                     ))}
                     {pendingDelete.users.length > 10 && (
                       <li className="list-none text-muted-foreground">

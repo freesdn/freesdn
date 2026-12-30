@@ -61,7 +61,8 @@ export function DashboardWidgetCard({
   } = useSortable({ id, disabled: !editing, attributes: { roleDescription: t('DashboardWidgetCard.dragHandle.role') } });
 
   const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
+    // Not CSS.Transform: that also scales a card to the size of the one whose place it takes, and stretched its text.
+    transform: CSS.Translate.toString(transform),
     transition,
     // Lift dragged card visually
     opacity: isDragging ? 0.6 : 1,
@@ -94,6 +95,7 @@ export function DashboardWidgetCard({
             {/* Remove · top-right */}
             {onRemove && (
               <Button
+                data-remove-widget
                 variant="ghost"
                 size="icon"
                 className="absolute top-2 right-2 z-10 h-7 w-7 rounded-full bg-card border border-border shadow-sm hover:bg-destructive hover:text-destructive-foreground"

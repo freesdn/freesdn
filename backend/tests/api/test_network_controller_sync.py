@@ -22,6 +22,7 @@ mocked, and the module-level ``_get_adapter_for_controller`` is monkeypatched.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -203,6 +204,12 @@ class _RecordingAdapter(_FakeAdapter):
 
         self.updates.append(dict(config))
         return AdapterResult.ok({"id": ssid_id})
+
+
+def _left(wifi):
+    """The notes of a WiFi record, but for when the controller took an edit that followed
+    one it had not taken (E1557)."""
+    return {k: v for k, v in wifi.wifi_metadata.items() if k != net._WIFI_TAKEN}
 
 
 def _stored_wifi(**overrides):
@@ -399,13 +406,18 @@ async def test_the_vlan_goes_out_only_with_an_edit_of_it(monkeypatch, unsent, st
     noted = {net._WIFI_UNSENT: unsent} if unsent else {}
     wifi = _stored_wifi(vlan_id=stored, wifi_metadata={"wlan_group_id": "g", **noted})
     adapter = _RecordingAdapter()
+    asked = {*fields, *unsent} - {"form"}
     if "form" in fields:
         fields = _form(wifi, ssid=fields["ssid"])
+    started = time.time()
 
     out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **fields)
 
     assert _vlan_sent(adapter) == sent and out.controller_synced is True
-    assert wifi.wifi_metadata == {"wlan_group_id": "g"}  # nothing left to send
+    # Nothing left to send. Beside each field that was sent stands when it was taken (E1583).
+    taken = wifi.wifi_metadata.get(net._WIFI_TAKEN, {})
+    assert _left(wifi) == {"wlan_group_id": "g"}
+    assert set(taken) == asked and all(started <= at <= time.time() for at in taken.values())
 
 
 async def test_no_vlan_beside_every_other_edit_takes_several_vlans_off(monkeypatch):
@@ -483,7 +495,7 @@ async def test_an_edit_the_controller_did_not_take_goes_out_with_the_next(monkey
     await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi))
     await _patch_wifi(monkeypatch, wifi, adapter, **_form(wifi))
 
-    assert adapter.updates == [sent] and wifi.wifi_metadata == {}
+    assert adapter.updates == [sent] and _left(wifi) == {}
 
 
 async def test_the_form_saved_as_it_was_sends_nothing(monkeypatch):
@@ -518,7 +530,7 @@ async def test_a_request_for_one_field_is_sent_though_the_record_has_it(monkeypa
 
     (config,) = adapter.updates
     assert config.items() >= _SENT_FOR_THE_SAME[field].items()
-    assert out.controller_synced is True and wifi.wifi_metadata == {}
+    assert out.controller_synced is True and _left(wifi) == {}
 
 
 @pytest.mark.parametrize("number", [4, 5, 6])
@@ -708,7 +720,7 @@ async def test_a_refused_change_of_a_single_vlan_does_not_read_as_done(
 
     out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=asked)
     assert out.controller_synced is True
-    assert (out.vlan_id, out.vlan_in_force) == (asked, None) and wifi.wifi_metadata == {}
+    assert (out.vlan_id, out.vlan_in_force) == (asked, None) and _left(wifi) == {}
 
 
 async def test_an_edit_after_a_create_that_worked_sends_only_itself(monkeypatch):

@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
 import app.services as services_pkg
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_firewall import GatewayMikrotikFirewallService
 from app.services.adapter_mikrotik_system import GatewayMikrotikSystemService
 
 
@@ -80,6 +83,58 @@ def test_a_feature_with_no_applier_is_refused_when_staged() -> None:
         _prepare("mikrotik.system.no_such_thing", "create")
     assert refused.value.status_code == 400
     assert "FreeSDN cannot apply it" in refused.value.detail
+
+
+@pytest.mark.parametrize(
+    ("feature", "operation", "row", "rows"),
+    [
+        ("mikrotik.firewall.filter_rule", "delete", "firewall rule", "firewall rules"),
+        ("mikrotik.firewall.filter_toggle", "create", "firewall rule", "firewall rules"),
+        ("mikrotik.firewall.nat_rule", "delete", "NAT rule", "NAT rules"),
+        ("mikrotik.firewall.mangle_rule", "delete", "mangle rule", "mangle rules"),
+        ("mikrotik.firewall.address_list", "delete", "address list entry", "address list entries"),
+    ],
+)
+async def test_a_refused_staged_change_says_it_in_words(
+    feature: str, operation: str, row: str, rows: str
+) -> None:
+    """E1621: it showed ``target_id='*9' not found on this controller for feature='...'``."""
+
+    async def refusal(listed: Any, target: str | None = "*9") -> HTTPException:
+        lists = ("filter_rules", "nat_rules", "mangle_rules", "address_lists")
+        router = AsyncMock(**{f"get_firewall_{name}": listed for name in lists})
+        svc = GatewayMikrotikFirewallService.__new__(GatewayMikrotikFirewallService)
+        svc._resolve_controller_or_gateway = AsyncMock(return_value=SimpleNamespace())
+        svc._get_client = AsyncMock(return_value=router)
+        change = SimpleNamespace(
+            controller_id=None,
+            organization_id=None,
+            feature=feature,
+            operation=operation,
+            payload={"enabled": True},
+            target_id=target,
+        )
+        with pytest.raises(HTTPException) as refused:
+            await svc.build_applier(change)(change)
+        said = str(refused.value.detail)
+        assert "target_id" not in said and feature not in said
+        assert not [call for call in router.method_calls if not call[0].startswith("get_")]
+        return refused.value
+
+    gone = await refusal(AsyncMock(return_value=[{".id": "*1"}]))
+    assert gone.status_code == 404
+    assert f"This {row} was changed or deleted on the router" in gone.detail
+    assert "nothing was sent" in gone.detail
+
+    unread = await refusal(AsyncMock(side_effect=RuntimeError("no answer in time")))
+    assert unread.status_code == 502
+    assert f"list of {rows} could not be read, so nothing was changed: " in unread.detail
+    no_list = await refusal(AsyncMock(return_value={}))
+    assert f"list of {rows} could not be read" in no_list.detail
+
+    unnamed = await refusal(AsyncMock(return_value=[]), target=None)
+    assert unnamed.status_code == 400
+    assert f"does not say which {row} to " in unnamed.detail
 
 
 def test_a_service_without_a_table_stages_as_given() -> None:

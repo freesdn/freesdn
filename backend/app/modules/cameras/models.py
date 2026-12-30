@@ -245,6 +245,13 @@ class NVR(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     # External device ID from ISAPI deviceInfo (for idempotent import)
     external_device_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
+    @property
+    def reports_camera_status(self) -> bool:
+        """Whether its cameras' state is its own answer: the health poll asks for it."""
+        from app.modules.cameras.service import polled_over_isapi
+
+        return polled_over_isapi(self)
+
     # Capacity
     channel_count: Mapped[int] = mapped_column(Integer, default=0)
     storage_total_gb: Mapped[float | None] = mapped_column(Float, nullable=True)

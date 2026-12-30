@@ -76,3 +76,49 @@ async def test_a_caller_without_an_organization_is_refused_before_any_row(
         await getattr(api, create)(_body(uuid4()), _user(None, "super_admin"), svc)
     assert exc.value.status_code == 403
     getattr(svc, method).assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("known", "status_code", "words"),
+    [(False, 400, "Cannot connect to camera"), (True, 409, "This camera is already imported")],
+)
+async def test_an_import_that_fails_says_why(
+    monkeypatch, known: bool, status_code: int, words: str
+) -> None:
+    """E1773: a camera that did not answer "may already be registered"."""
+    from app.modules.cameras import api
+    from app.modules.cameras.service import CameraAlreadyImported, CameraError
+
+    monkeypatch.setattr(api, "_refuse_blocked_names", AsyncMock())
+    org = uuid4()
+    svc = _service("import_standalone_camera")
+    svc.import_standalone_camera.side_effect = (CameraAlreadyImported if known else CameraError)(
+        words
+    )
+    session = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(organization_id=org)))
+    body = SimpleNamespace(
+        site_id=uuid4(), host="192.0.2.21", port=80, username="u", password="p", name="gate"
+    )
+    with pytest.raises(HTTPException) as refused:
+        await api.import_standalone_camera(body, _user(org, "super_admin"), session, svc)
+    assert refused.value.status_code == status_code
+    assert refused.value.detail == f"Camera import failed: {words}"
+
+
+async def test_a_camera_imported_alone_belongs_to_it_too(monkeypatch) -> None:
+    """E1759: it was stored without one, for the first administrator of an installation."""
+    from app.modules.cameras import api
+
+    recorded = AsyncMock()
+    monkeypatch.setattr(api, "AuditService", lambda **_kw: SimpleNamespace(log=recorded))
+    monkeypatch.setattr(api, "_refuse_blocked_names", AsyncMock())
+    org = uuid4()
+    svc = _service("import_standalone_camera")
+    svc.import_standalone_camera.return_value = {"camera_id": str(uuid4())}
+    session = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(organization_id=org)))
+    body = SimpleNamespace(
+        site_id=uuid4(), host="192.0.2.21", port=80, username="u", password="p", name="gate"
+    )
+    await api.import_standalone_camera(body, _user(org, "super_admin"), session, svc)
+    assert svc.import_standalone_camera.await_args.kwargs["organization_id"] == org
+    assert recorded.await_args.kwargs["organization_id"] == org

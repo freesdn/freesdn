@@ -11,6 +11,7 @@ raised nothing. Real PostgreSQL, main and LogDB.
 from __future__ import annotations
 
 import inspect
+import math
 import random
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -524,24 +525,27 @@ async def _alerts_of_a_noisy_day(
     fleet: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     jump: float = 0.0,
+    follows: float = 0.0,
 ) -> list[int]:
     """A hundred devices at levels of their own with ordinary noise, read every 600
     seconds and checked after each of twelve hours of readings (a baseline of nine hours
-    before them). Device 0 reads ``jump`` more from round ``JUMP_AT`` on. The rounds in
-    which an alert was raised."""
+    before them). Device 0 reads ``jump`` more from round ``JUMP_AT`` on. The noise of a
+    reading is by ``follows`` like that of the one before. The rounds in which an alert was
+    raised."""
     rng = random.Random(963)
     start = datetime.now(UTC) - timedelta(seconds=600 * ROUNDS)
     rows = []
     for n in range(100):
-        level, noise = rng.uniform(20, 60), rng.uniform(1, 6)
+        level, noise, off = rng.uniform(20, 60), rng.uniform(1, 6), 0.0
         for i in range(-54, ROUNDS):
+            off = follows * off + math.sqrt(1 - follows**2) * rng.gauss(0, noise)
             more = jump if n == 0 and i >= JUMP_AT else 0.0
             rows.append(
                 {
                     "time": start + timedelta(seconds=600 * i + n / 100),
                     "metric_name": "device.cpu_usage",
                     "labels_hash": f"{n:016x}",
-                    "value": level + rng.gauss(0, noise) + more,
+                    "value": level + off + more,
                     "labels": {},
                     "organization_id": fleet["org"],
                     "site_id": fleet["site"],
@@ -591,6 +595,39 @@ async def test_a_hundred_healthy_devices_raise_no_alert_in_twelve_hours(
     """E963: one of a hundred devices is three standard deviations off in every third
     round by chance alone, and the site had an alert nearly every hour."""
     assert await _alerts_of_a_noisy_day(fleet, monkeypatch) == []
+
+
+async def test_healthy_devices_whose_readings_follow_each_other_raise_few_alerts(
+    fleet,  # noqa: F811
+    monkeypatch,
+):
+    """E1039: half of each reading is like the one before, as on a real server, so two in a
+    row are often just past three deviations: an alert every other hour."""
+    assert len(await _alerts_of_a_noisy_day(fleet, monkeypatch, follows=0.5)) <= 1
+
+
+@pytest.mark.parametrize(
+    ("newest", "fired"),
+    [
+        pytest.param((62, 62), 0, id="two-just-past-it"),
+        pytest.param((62, 68), 0, id="one-of-two-just-past-it"),
+        pytest.param((62, 62, 62), 1, id="three-just-past-it"),
+        pytest.param((68, 68), 1, id="two-far-off"),
+        pytest.param((26, 26), 1, id="two-far-below"),
+    ],
+)
+async def test_two_readings_just_past_the_deviation_wait_for_a_third(
+    fleet,  # noqa: F811
+    newest,
+    fired,
+):
+    """E1039: 40 readings of 40 and 50 deviate by 5 from 45, so 62 is 3.4 deviations off and
+    68 is 4.5. A real change is an alert one reading later at most."""
+    values = (*newest, *[40, 50] * 20)
+    await _points(fleet, *[("hot", value, 10 + i * 600) for i, value in enumerate(values)])
+    await _anomaly(fleet, conditions=_NIGHT)
+
+    assert (await _evaluate(fleet))["alerts_fired"] == fired
 
 
 async def test_a_jump_among_noisy_devices_alerts_at_its_second_reading(

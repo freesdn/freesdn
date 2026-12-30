@@ -14,13 +14,18 @@ import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.site_access import site_ids_for_request
 from app.modules.gateway.models import SuppressionRule
+from app.modules.gateway.services.canonical_service import refuse_unknown_site
 
 logger = logging.getLogger(__name__)
+
+
+class SuppressionDeviceError(Exception):
+    """The gateway a new rule names is not one of its site."""
 
 
 class SuppressionService:
@@ -83,6 +88,21 @@ class SuppressionService:
         reason: str,
         suppression_action: str,
     ) -> SuppressionRule:
+        from app.modules.firewall.models import GatewayConnection
+
+        # The foreign keys answered an unknown one with an error 500 (E1714), and took a
+        # gateway of another site, which the drift check of this one then read.
+        await refuse_unknown_site(self.db, site_id, org_id)
+        gateway = await self.db.scalar(
+            select(GatewayConnection.id).where(
+                GatewayConnection.id == device_id,
+                GatewayConnection.org_id == org_id,
+                GatewayConnection.deleted_at.is_(None),
+                or_(GatewayConnection.site_id == site_id, GatewayConnection.site_id.is_(None)),
+            )
+        )
+        if gateway is None:
+            raise SuppressionDeviceError(f"Gateway {device_id} is not at site {site_id}")
         rule = SuppressionRule(
             organization_id=org_id,
             site_id=site_id,

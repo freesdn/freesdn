@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * Gateway System page, controller-level system + monitoring read
- * surface. Inspect SMTP, notifications, SSL cert, global / maintenance
+ * surface. Inspect SMTP, notifications, SSL cert, global
  * settings, cloud-access, controller backups and admin accounts. Site
  * NTP / LED / reboot schedules and SNMP/syslog are exposed via the
  * site config view.
@@ -68,7 +68,6 @@ const CONFIG_TABS: ControllerConfigName[] = [
   'notifications',
   'ssl_cert',
   'global',
-  'maintenance',
   'cloud_access',
 ];
 
@@ -77,7 +76,6 @@ const CONFIG_LABEL_KEY: Record<ControllerConfigName, string> = {
   notifications: 'configLabels.notifications',
   ssl_cert: 'configLabels.sslCert',
   global: 'configLabels.global',
-  maintenance: 'configLabels.maintenance',
   cloud_access: 'configLabels.cloudAccess',
 };
 
@@ -408,7 +406,7 @@ function BackupsTable({
           return (
             <TableRow key={i}>
               <TableCell className="font-mono text-xs">{id || '-'}</TableCell>
-              <TableCell className="text-xs">
+              <TableCell className="whitespace-nowrap text-xs">
                 {controllerTime(it.createdAt ?? it.created_at)}
               </TableCell>
               <TableCell className="text-xs">

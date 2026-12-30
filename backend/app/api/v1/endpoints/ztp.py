@@ -14,11 +14,11 @@ REST endpoints for Zero-Touch Provisioning:
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -30,9 +30,11 @@ from app.api.v1.endpoints.enterprise import (
     _unredact_config,
 )
 from app.core.dependencies import require_permissions
+from app.core.required_fields import FilledText, refuse_blank, refuse_null
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.core.url_secrets import reply_text
 from app.models import UserRole
+from app.models.devices import DeviceType
 from app.models.ztp import (
     AdoptionJob,
     AdoptionJobStatus,
@@ -113,13 +115,34 @@ def _nullable_site_scope(user: Any, site_id_column: Any) -> Any:
 # =========================================================================
 
 
+_DEVICE_TYPES = [kind.value for kind in DeviceType]
+_ODD_TYPE = f"unknown device type; use one of {', '.join(_DEVICE_TYPES)}"
+
+
+def _known_type(value: str) -> str:
+    # A rule for another word matches no device: a device has one of these.
+    if value and value not in _DEVICE_TYPES:
+        raise ValueError(_ODD_TYPE)
+    return value
+
+
+def _refuse_unknown_type(changes: dict[str, Any], row: Any, name: str) -> None:
+    """In an edit. The one an old row holds may be sent along."""
+    kind = changes.get(name)
+    if kind and kind not in _DEVICE_TYPES and kind != getattr(row, name):
+        raise HTTPException(422, detail=f"{name}: {_ODD_TYPE}")
+
+
+KnownType = Annotated[str, AfterValidator(_known_type)]
+
+
 class AdoptionRuleCreate(BaseModel):
-    name: str = Field(..., max_length=255)
+    name: FilledText = Field(..., max_length=255)
     description: str | None = None
     priority: int = Field(100, ge=1, le=10000)
     enabled: bool = True
-    match_device_type: str | None = None
-    match_manufacturer: str | None = None
+    match_device_type: KnownType | None = None
+    match_manufacturer: str | None = Field(None, max_length=100)
     match_model_pattern: str | None = Field(None, max_length=255)
     match_controller_id: UUID | None = None
     match_site_id: UUID | None = None
@@ -134,7 +157,7 @@ class AdoptionRuleUpdate(BaseModel):
     priority: int | None = Field(None, ge=1, le=10000)
     enabled: bool | None = None
     match_device_type: str | None = None
-    match_manufacturer: str | None = None
+    match_manufacturer: str | None = Field(None, max_length=100)
     match_model_pattern: str | None = Field(None, max_length=255)
     match_controller_id: UUID | None = None
     match_site_id: UUID | None = None
@@ -145,25 +168,39 @@ class AdoptionRuleUpdate(BaseModel):
 
 class MACPreRegCreate(BaseModel):
     mac_address: str = Field(..., pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
-    device_name: str | None = None
+    device_name: str | None = Field(None, max_length=255)
     target_site_id: UUID | None = None
     provisioning_profile_id: UUID | None = None
+
+    @field_validator("mac_address")
+    @classmethod
+    def of_one_device(cls, v: str) -> str:
+        # The lowest bit of the first byte marks a group: FF:FF:FF:FF:FF:FF is everybody.
+        if int(v[:2], 16) & 1 or not v.strip("0:"):
+            raise ValueError("a broadcast, multicast or all-zero address belongs to no device")
+        return v
 
 
 class MACPreRegBulk(BaseModel):
     registrations: list[MACPreRegCreate] = Field(..., max_length=1000)
 
 
+_IS_DEFAULT = (
+    "A note for people, stored and shown. Nothing in FreeSDN acts on it: a device gets the "
+    "profile that its adoption rule, its pre-registration or the user names"
+)
+
+
 class ProfileCreate(BaseModel):
-    name: str = Field(..., max_length=255)
+    name: FilledText = Field(..., max_length=255)
     description: str | None = None
-    device_type: str
-    manufacturer: str | None = None
+    device_type: KnownType = Field(..., min_length=1)
+    manufacturer: str | None = Field(None, max_length=100)
     config_payload: dict = Field(default_factory=dict)
     config_template_id: UUID | None = None
     auto_firmware_update: bool = True
-    target_firmware_version: str | None = None
-    is_default: bool = False
+    target_firmware_version: str | None = Field(None, max_length=50)
+    is_default: bool = Field(False, description=_IS_DEFAULT)
 
     @field_validator("config_payload", mode="before")
     @classmethod
@@ -176,15 +213,15 @@ class ProfileCreate(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(None, max_length=255)
     description: str | None = None
     device_type: str | None = None
-    manufacturer: str | None = None
+    manufacturer: str | None = Field(None, max_length=100)
     config_payload: dict | None = None
     config_template_id: UUID | None = None
     auto_firmware_update: bool | None = None
-    target_firmware_version: str | None = None
-    is_default: bool | None = None
+    target_firmware_version: str | None = Field(None, max_length=50)
+    is_default: bool | None = Field(None, description=_IS_DEFAULT)
 
     @field_validator("config_payload", mode="before")
     @classmethod
@@ -327,6 +364,9 @@ async def update_rule(
     rule = await _get_rule(rule_id, org_id, session)
 
     updates = data.model_dump(exclude_unset=True)
+    refuse_null(updates, AutoAdoptionRule)
+    refuse_blank(updates, rule, "name")
+    _refuse_unknown_type(updates, rule, "match_device_type")
     # Validate FK refs if provided
     if updates.get("target_site_id") or updates.get("provisioning_profile_id"):
         await _validate_fk_refs(
@@ -909,10 +949,13 @@ async def update_profile(
             )
 
     changes = data.model_dump(exclude_unset=True)
-    if changes.get("config_payload") is not None:
+    refuse_null(changes, ProvisioningProfile)
+    refuse_blank(changes, profile, "name", "device_type")
+    _refuse_unknown_type(changes, profile, "device_type")
+    if "config_payload" in changes:
         # An edit sends the hidden values back as they were shown.
         changes["config_payload"] = _unredact_config(
-            changes["config_payload"], profile.config_payload or {}
+            changes["config_payload"], profile.config_payload or {}, drop=False
         )
         _refuse_the_mark(changes["config_payload"])
     for field, value in changes.items():

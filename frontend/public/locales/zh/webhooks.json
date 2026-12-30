@@ -43,7 +43,7 @@
       "createFailed": "创建 Webhook 失败：{{detail}}",
       "updateFailed": "更新 Webhook 失败：{{detail}}",
       "deleteFailed": "删除 Webhook 失败：{{detail}}",
-      "testDelivered": "测试 Webhook 已投递！响应：{{status}}，耗时：{{time}}ms",
+      "testDelivered": "测试 Webhook 已投递！响应：{{status}}，耗时：{{time}} ms",
       "testFailed": "测试 Webhook 未送达：{{error}}",
       "testRequestFailed": "测试 Webhook 失败：{{detail}}"
     },
@@ -115,25 +115,21 @@
     "bulk": {
       "test": {
         "label": "测试",
-        "title": "批量测试",
-        "description": "批量测试：尚未实现。"
+        "title": "批量测试"
       },
       "disable": {
         "label": "禁用",
-        "title": "批量禁用",
-        "description": "批量禁用：尚未实现。"
+        "title": "批量禁用"
       },
       "delete": {
         "label": "删除",
         "title": "批量删除",
-        "description": "为安全起见，请逐个删除 Webhook。",
         "confirmTitle_one": "删除 {{count}} 个 Webhook？",
         "confirmTitle_other": "删除 {{count}} 个 Webhook？",
         "confirmBody": "FreeSDN 将停止向它们发送事件，其投递记录也会被删除。此操作无法撤销。",
         "confirmAction": "删除 Webhook"
       },
       "allDone": "已完成 {{total}}/{{total}}",
-      "someFailed": "{{total}} 个中有 {{failed}} 个失败",
       "noneEnabled": "所选的 Webhook 均未启用。"
     },
     "integration": {

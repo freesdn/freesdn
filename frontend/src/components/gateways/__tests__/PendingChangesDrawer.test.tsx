@@ -11,7 +11,7 @@
  * client refactors.
  */
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 
@@ -795,6 +795,151 @@ describe('a change the server asks about', () => {
     expect(screen.queryByText('All changes applied')).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: /close/i }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+});
+
+// adapter_mikrotik_reach.py `_DELETES` (E1571): unconfirmed, the server reads the router and says what the delete cuts off.
+describe('a delete the router is looked at for first', { timeout: 20_000 }, () => {
+  const feature = 'mikrotik.routing.static_route';
+  const question = `${feature} (delete) could cut FreeSDN off from this router: it answers FreeSDN by this route. Nothing was changed`;
+  const refused = (status: number, message: string, type = 'conflict') => new AxiosError('Request failed', 'ERR', { headers: new AxiosHeaders() }, undefined, {
+    status, statusText: '', headers: {}, config: { headers: new AxiosHeaders() }, data: { error: { code: status, type, message } },
+  });
+  const asks = () => refused(409, `${question}; re-apply the change with confirmed=true to proceed`, 'confirmation_required');
+  const busy = 'The router is busy with another task. The change was not sent to it; try again in a few seconds.';
+  const remove = (over: Partial<PendingChangeResponse> = {}) =>
+    makeChange({ id: 'route-1', feature, operation: 'delete', requires_confirmation: true, ...over });
+  const open = async (user: ReturnType<typeof userEvent.setup>, name = feature) => {
+    await user.click(await screen.findByRole('button', { name: `Apply ${name}` }));
+    return screen.findByRole('alertdialog');
+  };
+
+  it.each([
+    'mikrotik.firewall.filter_rule', 'mikrotik.firewall.nat_rule', 'mikrotik.firewall.address_list',
+    'mikrotik.routing.static_route', 'mikrotik.interfaces.bridge_vlan',
+  ])('%s: asks the router with one click, then takes the typed word for its answer', async (name) => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([remove({ feature: name })]);
+    let answer: (reason: unknown) => void = () => {};
+    mockApply.mockImplementationOnce(() => new Promise((_, reject) => { answer = reject; }))
+      .mockResolvedValueOnce(ok(remove({ status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    const dialog = await open(user, name);
+    expect(dialog).toHaveTextContent(/Nothing is changed by this.*up to 30 seconds/);
+    expect(dialog).not.toHaveTextContent('This will push the staged change');
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+
+    // Twice before the page can disable it: one request.
+    const check = within(dialog).getByRole('button', { name: 'Check on the router' });
+    fireEvent.click(check);
+    fireEvent.click(check);
+    expect(await within(dialog).findByRole('button', { name: 'Checking on the router…' })).toBeDisabled();
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Checking on the router…');
+    expect(mockApply.mock.calls).toEqual([['route-1', { confirmed: false }]]);
+
+    answer(asks());
+    const asked = await within(dialog).findByRole('alert');
+    expect(asked).toHaveTextContent(question);
+    await waitFor(() => expect(asked).toHaveFocus());
+    const field = within(dialog).getByRole('textbox', { name: /apply it anyway.*APPLY/ });
+    expect(field).toHaveAccessibleDescription(expect.stringContaining(question));
+    const apply = within(dialog).getByRole('button', { name: 'Apply' });
+    expect(apply).toBeDisabled();
+    await user.type(field, 'APPLY');
+    await user.click(apply);
+    await waitFor(() => expect(mockApply).toHaveBeenLastCalledWith('route-1', { confirmed: true }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(mockApply).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers no question of an earlier opening', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([remove()]);
+    mockApply.mockRejectedValue(asks());
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    for (let time = 1; time <= 2; time += 1) {
+      const dialog = await open(user);
+      expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Check on the router' }));
+      await within(dialog).findByText(question);
+      expect(mockApply).toHaveBeenCalledTimes(time);
+      expect(mockApply).toHaveBeenLastCalledWith('route-1', { confirmed: false });
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    }
+  });
+
+  it('can be tried again when the router was busy, before the question and after it', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([remove()]);
+    mockApply.mockRejectedValueOnce(refused(503, busy)).mockRejectedValueOnce(asks()).mockRejectedValueOnce(refused(503, busy))
+      .mockResolvedValueOnce(ok(remove({ status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole('button', { name: 'Check on the router' }));
+    const said = await within(dialog).findByRole('alert');
+    expect(said).toHaveTextContent('Nothing was changed');
+    expect(said).toHaveTextContent(busy);
+    await user.click(within(dialog).getByRole('button', { name: 'Check on the router' }));
+    await within(dialog).findByText(question);
+    expect(within(dialog).queryByText(busy)).not.toBeInTheDocument();
+    await user.type(within(dialog).getByRole('textbox'), 'APPLY');
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
+    await within(dialog).findByText(busy);
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(mockApply.mock.calls.map(([, opts]) => opts.confirmed)).toEqual([false, false, true, true]);
+  });
+
+  it('says a refusal in the words of the server, and that nothing was changed', async () => {
+    const user = userEvent.setup();
+    const sure = 'the router answers FreeSDN by this route, and has no other one for it: deleting it would cut FreeSDN off from the router.';
+    mockList.mockResolvedValue([remove()]);
+    mockApply.mockRejectedValue(refused(409, sure));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(within(await open(user)).getByRole('button', { name: 'Check on the router' }));
+    expect(await screen.findByText(sure)).toBeInTheDocument();
+    expect(screen.getByText('Nothing was changed')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('takes a success for what it is: the change was applied', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([remove()]);
+    mockApply.mockResolvedValue(ok(remove({ status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(within(await open(user)).getByRole('button', { name: 'Check on the router' }));
+    expect(await screen.findByText('Change applied')).toBeInTheDocument();
+  });
+
+  it('leaves every other delete as it is: the typed word first, then one request', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([remove({ feature: 'mikrotik.dns.static' })]);
+    mockApply.mockResolvedValue(ok(remove({ status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    const dialog = await open(user, 'mikrotik.dns.static');
+    await user.type(within(dialog).getByRole('textbox', { name: /destructive.*APPLY/ }), 'APPLY');
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(mockApply.mock.calls).toEqual([['route-1', { confirmed: true }]]));
+  });
+
+  it('does not go out with "Apply all", nor confirmed when it was staged while that dialog was open', async () => {
+    const user = userEvent.setup();
+    const edits = [1, 2].map((n) => makeChange({ id: `edit-${n}`, feature: 'mikrotik.dns.static', operation: 'update', target_id: `*${n}`, created_at: `2026-12-01T10:0${n}:00Z` }));
+    mockList.mockResolvedValue(edits);
+    mockApply.mockImplementation((id: string) => (id === 'route-1' ? Promise.reject(asks()) : Promise.resolve(ok({ ...edits[0], id, status: 'applied' }))));
+    const { queryClient } = renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(await screen.findByRole('button', { name: /^apply all$/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply all pending changes/i });
+    mockList.mockResolvedValue([remove({ created_at: '2026-12-01T10:05:00Z' }), ...edits]);
+    await queryClient.invalidateQueries();
+    await user.type(within(dialog).getByPlaceholderText('APPLY ALL'), 'APPLY ALL');
+    await user.click(await within(dialog).findByRole('button', { name: 'Apply 3' }));
+    expect(await within(dialog).findByText(/^Applied: 2\. One change was not/)).toBeInTheDocument();
+    expect(mockApply.mock.calls).toEqual([['edit-1', { confirmed: false }], ['edit-2', { confirmed: false }], ['route-1', { confirmed: false }]]);
+    await user.click(within(dialog).getByRole('button', { name: /close/i }));
+    // With the delete in the list there is no "Apply all" to press.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^apply all$/i, hidden: true })).toBeDisabled());
   });
 });
 

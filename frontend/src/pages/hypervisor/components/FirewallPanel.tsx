@@ -39,9 +39,10 @@ export function FirewallPanel({ controllerId, controllerName, nodes = [], guest 
   const select = (value: Omit<FirewallReviewIntent, 'target'>) => setIntent({ controllerId, value: { target, ...value } });
   const blocked = readOnly || !mayOperate || invalidGuest || query.isLoading || query.isError;
   // The guest drawer stays narrow on a wide screen, where worded row buttons covered the rule they belong to.
-  const rowIcon = guest ? 'h-3 w-3' : 'mr-1 h-3 w-3';
-  const rowName = (name: string) => (guest ? { 'aria-label': name, title: name } : {});
-  const rowText = (name: string) => (guest ? null : name);
+  // Elsewhere the words need a very wide screen too: beside them the pinned column hid the destination port.
+  const rowIcon = guest ? 'h-3 w-3' : 'h-3 w-3 min-[144rem]:mr-1';
+  const rowName = (name: string, pos: number) => ({ 'aria-label': t('HypervisorPage.rowAction', { action: name, name: t('FirewallOps.ruleNumber', { pos }) }), title: name });
+  const rowText = (name: string) => (guest ? null : <span className="hidden min-[144rem]:inline">{name}</span>);
   return <div className="space-y-4">
     <p className="text-sm text-muted-foreground">{t('FirewallOps.warning')}</p>
     {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
@@ -64,14 +65,14 @@ export function FirewallPanel({ controllerId, controllerName, nodes = [], guest 
     {query.isLoading && <p role="status">{t('FirewallOps.loading')}</p>}
     {(query.isError || invalidGuest) && <p role="alert" className="text-destructive">{t('HypervisorPage.firewall.loadError')}</p>}
     {!invalidGuest && !query.isLoading && !query.isError && rules.length === 0 && <p>{t('HypervisorPage.firewall.emptyTitle')}</p>}
-    {!invalidGuest && !query.isError && <TableScroller><table className="ui-table w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:align-middle [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_th]:text-muted-foreground"><thead><tr>
+    {!invalidGuest && !query.isError && <TableScroller><table className="ui-table w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:align-middle [&_th]:px-3 [&_th]:py-2 [&_th]:whitespace-nowrap [&_th]:text-left [&_th]:font-medium [&_th]:text-muted-foreground"><thead><tr>
       <th>#</th><th>{t('HypervisorPage.firewallDialog.direction')}</th><th>{t('HypervisorPage.firewall.action')}</th><th>{t('FirewallOps.fields.macro')}</th><th>{t('FirewallOps.fields.proto')}</th><th>{t('FirewallOps.fields.source')}</th><th>{t('FirewallOps.fields.sport')}</th><th>{t('FirewallOps.fields.dest')}</th><th>{t('FirewallOps.fields.dport')}</th><th>{t('FirewallOps.fields.iface')}</th><th>{t('FirewallOps.fields.log')}</th><th>{t('HypervisorPage.backup.enabled')}</th><th>{t('FirewallOps.fields.comment')}</th><th>{t('FirewallOps.actions')}</th>
     </tr></thead><tbody>{rules.map((row) => <tr key={row.pos} className="border-t">
-      <td>{row.pos}</td><td>{row.type === 'in' ? t('HypervisorPage.firewallDialog.inbound') : row.type === 'out' ? t('HypervisorPage.firewallDialog.outbound') : row.type}</td><td>{row.action}</td><td>{row.macro || '-'}</td><td>{row.proto || '-'}</td><td>{row.source || '-'}</td><td>{row.sport || '-'}</td><td>{row.dest || '-'}</td><td>{row.dport || '-'}</td><td>{row.iface || '-'}</td><td>{row.log || '-'}</td><td>{row.enable === true || row.enable === 1 ? t('HypervisorPage.common.yes') : t('HypervisorPage.common.no')}</td><td className="min-w-48">{row.comment || '-'}</td>
+      <td>{row.pos}</td><td className="whitespace-nowrap">{row.type === 'in' ? t('HypervisorPage.firewallDialog.inbound') : row.type === 'out' ? t('HypervisorPage.firewallDialog.outbound') : row.type}</td><td>{row.action}</td><td>{row.macro || '-'}</td><td>{row.proto || '-'}</td><td>{row.source || '-'}</td><td>{row.sport || '-'}</td><td>{row.dest || '-'}</td><td>{row.dport || '-'}</td><td>{row.iface || '-'}</td><td>{row.log || '-'}</td><td>{row.enable === true || row.enable === 1 ? t('HypervisorPage.common.yes') : t('HypervisorPage.common.no')}</td><td className="min-w-48">{row.comment || '-'}</td>
       <td><div className="flex gap-1">
-        {(row.type === 'in' || row.type === 'out') && <Button size="sm" variant="outline" {...rowName(t('FirewallOps.toggle'))} disabled={blocked} onClick={() => select({ action: 'update', pos: row.pos, rule: { action: row.action, type: row.type as 'in' | 'out', enable: !(row.enable === true || row.enable === 1) } })}><Power className={rowIcon} />{rowText(t('FirewallOps.toggle'))}</Button>}
-        {row.pos > 0 && <Button size="sm" variant="outline" {...rowName(t('FirewallOps.first'))} disabled={blocked} onClick={() => select({ action: 'move', pos: row.pos, moveto: 0 })}><ArrowUpToLine className={rowIcon} />{rowText(t('FirewallOps.first'))}</Button>}
-        <Button size="sm" variant="destructive" {...rowName(t('FirewallOps.delete'))} disabled={blocked} onClick={() => select({ action: 'delete', pos: row.pos })}><Trash2 className={rowIcon} />{rowText(t('FirewallOps.delete'))}</Button></div></td>
+        {(row.type === 'in' || row.type === 'out') && <Button size="sm" variant="outline" {...rowName(t('FirewallOps.toggle'), row.pos)} disabled={blocked} onClick={() => select({ action: 'update', pos: row.pos, rule: { action: row.action, type: row.type as 'in' | 'out', enable: !(row.enable === true || row.enable === 1) } })}><Power className={rowIcon} />{rowText(t('FirewallOps.toggle'))}</Button>}
+        {row.pos > 0 && <Button size="sm" variant="outline" {...rowName(t('FirewallOps.first'), row.pos)} disabled={blocked} onClick={() => select({ action: 'move', pos: row.pos, moveto: 0 })}><ArrowUpToLine className={rowIcon} />{rowText(t('FirewallOps.first'))}</Button>}
+        <Button size="sm" variant="destructive" {...rowName(t('FirewallOps.delete'), row.pos)} disabled={blocked} onClick={() => select({ action: 'delete', pos: row.pos })}><Trash2 className={rowIcon} />{rowText(t('FirewallOps.delete'))}</Button></div></td>
     </tr>)}</tbody></table></TableScroller>}
     {intent && <FirewallOperationDialog controllerId={controllerId} originControllerId={intent.controllerId} currentTarget={target} intent={intent.value} onClose={() => setIntent(null)} onTracked={() => {
       setTrackedController(intent.controllerId); setIntent(null); void client.invalidateQueries({ queryKey: ['hypervisor', 'reviewed-firewall'] });

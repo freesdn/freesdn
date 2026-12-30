@@ -37,8 +37,8 @@ export function GatewaySyncTab({
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle>{t('GatewaySyncTab.title')}</CardTitle>
             <CardDescription>{t('GatewaySyncTab.description')}</CardDescription>
           </div>

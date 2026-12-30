@@ -33,6 +33,13 @@ it('the clock over the live picture runs', async () => {
   await waitFor(() => expect(clock.textContent).not.toBe(first), { timeout: 3000 });
 });
 
+// Walk of 2026-12-29: these addresses drew the header and the tabs with nothing under them and no tab chosen.
+it.each(['ptz', 'holidays', 'nothing'])('an address of a tab that this camera does not have (%s) opens the overview', async (tab) => {
+  show(tab);
+  expect(await screen.findByRole('tab', { name: /Overview/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+});
+
 describe('saving an image setting', () => {
   const save = async () => {
     show('image');
@@ -56,7 +63,7 @@ describe('saving an image setting', () => {
     // The camera may round what it was sent: what it answers wins.
     answer({ ...image, brightness: 52 });
     await waitFor(() => expect(slider).toHaveAttribute('aria-valuenow', '52'));
-    expect(await screen.findByText(/Settings (saved|applied)/i)).toBeInTheDocument();
+    expect((await screen.findByText(/Settings (saved|applied)/i)).closest('[role="status"]')).not.toBeNull();
   });
 
   it('keeps the new value when that read fails', async () => {

@@ -116,7 +116,7 @@ export function ModuleHealthGrid({ siteId }: ModuleHealthGridProps) {
                     critical={mod.critical}
                     total={total}
                   />
-                  <div className="flex justify-between mt-1 text-[10px] text-muted-foreground">
+                  <div className="mt-1 flex flex-wrap justify-between gap-x-3 text-[10px] text-muted-foreground">
                     <span className="text-success">{t('ModuleHealthGrid.counts.healthy', { count: mod.healthy })}</span>
                     <span className="text-warning">{t('ModuleHealthGrid.counts.warning', { count: mod.warning })}</span>
                     <span className="text-degraded">{t('ModuleHealthGrid.counts.degraded', { count: mod.degraded })}</span>

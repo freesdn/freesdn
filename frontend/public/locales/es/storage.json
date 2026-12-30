@@ -8,7 +8,8 @@
     "newDataset": "Nuevo dataset",
     "newPool": "Nuevo pool",
     "noFreeDisks": "Ningún disco está libre para un pool nuevo",
-    "noPoolYet": "Crea primero un pool"
+    "noPoolYet": "Crea primero un pool",
+    "rowAction": "{{action}}: {{name}}"
   },
   "errors": {
     "loadAppliances": "No se pudieron cargar los dispositivos de almacenamiento.",
@@ -80,16 +81,17 @@
     "notRead": "FreeSDN no lee los servicios con la API REST anterior."
   },
   "disks": {
-    "inUse": "en uso",
+    "inUse": "En uso",
     "device": "Dispositivo",
     "type": "Tipo",
     "model": "Modelo",
     "size": "Tamaño",
     "temp": "Temp.",
     "status": "Estado",
-    "unassigned": "sin asignar",
+    "unassigned": "Sin asignar",
     "poolVdev": "Pool / vdev",
-    "errors": "Errores"
+    "errors": "Errores",
+    "search": "Buscar discos…"
   },
   "datasets": {
     "empty": "No hay datasets.",
@@ -101,7 +103,8 @@
     "flags": "Indicadores",
     "encrypted": "Cifrado",
     "locked": "Bloqueado",
-    "snapshotAction": "Instantánea"
+    "snapshotAction": "Instantánea",
+    "search": "Buscar datasets…"
   },
   "snapshots": {
     "truncated": "Se muestran {{shown}} de {{total}}. Busca las demás en el dispositivo.",
@@ -110,7 +113,8 @@
     "dataset": "Dataset",
     "created": "Creada",
     "deleteAction": "Eliminar",
-    "used": "Usado"
+    "used": "Usado",
+    "search": "Buscar instantáneas…"
   },
   "pool": {
     "noRedundancy": "Sin redundancia: un solo disco averiado puede perder el pool",

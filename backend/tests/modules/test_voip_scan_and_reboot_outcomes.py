@@ -744,7 +744,7 @@ async def test_a_queued_reboot_is_not_recorded_as_done(monkeypatch, events) -> N
     [
         (AdapterResult.ok(message="rebooting"), "ok", None),
         (AdapterResult.fail(error="no", error_code="READ_ONLY"), "failed", "READ_ONLY"),
-        (ConnectionError("no route"), "failed", "ConnectionError"),
+        (ConnectionError("no route"), "failed", "the device could not be reached"),
     ],
 )
 def test_the_reboot_task_records_what_the_phone_did(

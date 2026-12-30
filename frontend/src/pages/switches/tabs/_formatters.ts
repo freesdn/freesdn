@@ -19,7 +19,7 @@ export const formatUptime = (seconds?: number | null) => {
 };
 
 /** Watts, or "-" when the switch did not report them: "0.0W" would be a reading. */
-export const formatWatts = (watts?: number | null) => (watts == null ? '-' : `${formatDecimal(watts, 1)}W`);
+export const formatWatts = (watts?: number | null) => (watts == null ? '-' : `${formatDecimal(watts, 1)} W`);
 
 /** The use as a percentage of the budget; null when the switch did not report both. */
 export const poeShare = (s: { poe_used: number | null; poe_budget: number | null }): number | null => {

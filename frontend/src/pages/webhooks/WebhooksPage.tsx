@@ -68,6 +68,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
@@ -351,7 +352,7 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, webhookNam
                       <StatusBadge variant={DELIVERY_STATUS_VARIANT[delivery.status] ?? 'unknown'}>
                         {statusText(t, delivery.status)}
                       </StatusBadge>
-                      <span className="break-all font-mono text-xs text-muted-foreground">{delivery.event_type}</span>
+                      <span className="wrap-anywhere font-mono text-xs text-muted-foreground">{delivery.event_type}</span>
                       <span className="text-sm text-muted-foreground">
                         {t('WebhooksPage.deliveries.attempt', { n: delivery.attempt_number })}
                       </span>
@@ -395,6 +396,7 @@ export default function WebhooksPage() {
   const { t } = useTranslation('webhooks');
   const { toast } = useToast();
   const confirm = useConfirm();
+  const bulkRun = useBulkRun();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -515,43 +517,31 @@ export default function WebhooksPage() {
   };
 
   // ── Bulk actions ──
-  // Loop the existing per-row mutations over the selection with
-  // Promise.allSettled so one failure never blocks the rest, then surface a
-  // single summary toast. Per-row mutations already raise their own
-  // destructive toast on individual failures, so this avoids false success.
-  const summarize = (titleKey: string, failed: number, total: number) => {
-    if (total === 0) {
-      toast({ title: t(titleKey), description: t('WebhooksPage.bulk.noneEnabled') });
-    } else if (failed === 0) {
-      toast({ title: t(titleKey), description: t('WebhooksPage.bulk.allDone', { total }) });
-    } else {
-      // Per-row failures already toasted individually; this is the honest
-      // partial-failure summary (no fake success).
-      toast({
-        title: t(titleKey),
-        description: t('WebhooksPage.bulk.someFailed', { failed, total }),
-        variant: 'destructive',
-      });
-    }
+  // One failure never blocks the rest, and one message says which webhooks failed and why. The per-row mutations raised
+  // a message per failure that named no webhook, so they are not used here.
+  const runOnAll = async (titleKey: string, targets: Webhook[], run: (w: Webhook) => Promise<unknown>) => {
+    await bulkRun(
+      targets,
+      (w) => w.name,
+      run,
+      () => void queryClient.invalidateQueries({ queryKey: ['webhooks'] }),
+      { title: t(titleKey), description: t('WebhooksPage.bulk.allDone', { total: targets.length }) },
+    );
+    setSelectedWebhooks([]);
   };
 
   const handleBulkTest = async () => {
-    const targets = [...selectedWebhooks];
-    const results = await Promise.allSettled(targets.map((w) => testMutation.mutateAsync(w.id)));
-    // A delivery the endpoint refused is a 200 here with its own status.
-    const failed = results.filter((r) => r.status === 'rejected' || r.value.data.status !== 'delivered').length;
-    summarize('WebhooksPage.bulk.test.title', failed, targets.length);
-    setSelectedWebhooks([]);
+    await runOnAll('WebhooksPage.bulk.test.title', [...selectedWebhooks], async (w) => {
+      const { data: result } = await webhooksApi.test(w.id);
+      // A delivery the endpoint refused is a 200 here with its own status.
+      if (result.status !== 'delivered') throw new Error(result.error || t('WebhooksPage.toast.unknownError'));
+    });
   };
 
   const handleBulkDisable = async () => {
     const targets = selectedWebhooks.filter((w) => w.enabled);
-    const results = await Promise.allSettled(
-      targets.map((w) => toggleMutation.mutateAsync({ id: w.id, enabled: false })),
-    );
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('WebhooksPage.bulk.disable.title', failed, targets.length);
-    setSelectedWebhooks([]);
+    if (targets.length === 0) toast({ title: t('WebhooksPage.bulk.disable.title'), description: t('WebhooksPage.bulk.noneEnabled') });
+    await runOnAll('WebhooksPage.bulk.disable.title', targets, (w) => webhooksApi.disable(w.id));
   };
 
   // The webhook of an integration is not deleted here: say so, and offer the way there.
@@ -584,10 +574,7 @@ export default function WebhooksPage() {
       destructive: true,
     });
     if (!ok) return;
-    const results = await Promise.allSettled(targets.map((w) => deleteMutation.mutateAsync(w.id)));
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('WebhooksPage.bulk.delete.title', failed, targets.length);
-    setSelectedWebhooks([]);
+    await runOnAll('WebhooksPage.bulk.delete.title', targets, (w) => webhooksApi.delete(w.id));
   };
 
   // Client-side CSV export of the currently filtered rows.
@@ -792,7 +779,7 @@ export default function WebhooksPage() {
         onRefresh={() => refetch()}
         refreshing={isFetching}
         secondaryActions={[
-          { label: t('WebhooksPage.header.export'), icon: Download, onClick: handleExport },
+          { label: t('WebhooksPage.header.export'), icon: Download, onClick: handleExport, disabled: webhooks.length === 0 },
         ]}
         primaryAction={{
           label: t('WebhooksPage.header.addWebhook'),
@@ -878,6 +865,7 @@ export default function WebhooksPage() {
         selectable
         onSelectionChange={setSelectedWebhooks}
         selectedRows={selectedWebhooks}
+        getRowLabel={(w) => w.name}
         searchable={false}
         itemName={t('WebhooksPage.itemNamePlural')}
         getRowId={(w) => w.id}

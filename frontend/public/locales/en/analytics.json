@@ -33,6 +33,7 @@
       "otherStatus": "Other status",
       "organizationHealth": "Organization health",
       "acrossSitesDevices": "Across {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
+      "healthParts": "From devices online, CPU and memory load, failed sign-ins and open incidents. The score on the Network Health page counts only whether devices can be reached.",
       "unit": {
         "site": "site",
         "sites": "sites",
@@ -56,8 +57,8 @@
         "networkClients": "Clients seen",
         "networkClientsDesc": "In the chosen period · {{online}} online now",
         "activeIncidents": "Active incidents",
-        "activeIncidentsDesc": "{{total}} incidents in total",
-        "activeIncidentsDesc_one": "{{total}} incident in total",
+        "activeIncidentsDesc": "{{total}} open or ended in this period",
+        "activeIncidentsDesc_one": "{{total}} open or ended in this period",
         "avgCpu": "Avg CPU",
         "avgMemory": "Avg memory",
         "avgTemperature": "Avg temperature",
@@ -146,8 +147,8 @@
       },
       "incidents": {
         "title": "Incidents",
-        "description": "{{total}} total · {{open}} open",
-        "empty": "No incidents · all clear"
+        "description": "In the chosen period: {{total}} · {{open}} open",
+        "empty": "No open incidents, and none ended in this period"
       }
     },
     "wifi": {
@@ -341,9 +342,15 @@
     },
     "subtext": {
       "online": "{{count}} online",
+      "unknown": "{{count}} unknown",
+      "noKnownState": "No device state is known",
+      "noDevices": "No devices",
       "registered": "{{count}} registered",
       "critical": "{{count}} critical",
-      "connected": "{{count}} connected"
+      "connected": "{{count}} connected",
+      "registered_one": "{{count}} registered",
+      "critical_one": "{{count}} critical",
+      "connected_one": "{{count}} connected"
     },
     "footer": {
       "generated": "Generated {{timestamp}} · refreshes every 30s"

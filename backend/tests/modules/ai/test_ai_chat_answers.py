@@ -338,6 +338,18 @@ async def test_a_conversation_whose_model_is_gone_goes_on_with_the_usual_one(
     assert kept == "usual"
 
 
+@pytest.mark.parametrize(
+    "usage", [None, {"prompt_tokens": 60, "completion_tokens": None, "total_tokens": None}]
+)
+@pytest.mark.parametrize("provider", ["openai", "ollama"])
+async def test_an_answer_without_a_count_of_tokens_is_an_answer(world, provider, usage) -> None:
+    w = world
+    await _set_up(w, provider)
+    w.server.answers = [{**_openai("done"), "usage": usage}]
+    answer = await AIChatService().chat(w.user, w.db, "hello?", provider_id=provider)
+    assert answer["message"] == "done"
+
+
 async def test_a_value_json_cannot_hold_does_not_end_the_chat(world, probe) -> None:
     """E410: the bandwidth tool answers a Decimal, and the whole chat failed on it."""
     w = world
@@ -590,7 +602,44 @@ async def _tokens_and_calls(w: SimpleNamespace, org: Any) -> tuple[int, list[Any
         select(OrgLLMPolicy.tokens_used_this_month).where(OrgLLMPolicy.organization_id == org)
     )
     calls = await w.db.scalars(select(LLMCallLog).where(LLMCallLog.organization_id == org))
-    return used, [(c.operation, c.success, c.prompt_tokens) for c in calls]
+    return used, [(c.operation, c.success, c.prompt_tokens + c.completion_tokens) for c in calls]
+
+
+@pytest.mark.parametrize(
+    ("answers", "split"),
+    [
+        ([_openai(call="probe"), _openai("done")], (120, 80)),
+        ([_openai(call="probe"), 500], (60, 40)),
+        # The second answer names only the total: nothing says that the model wrote them.
+        (
+            [_openai(call="probe"), {**_openai("done"), "usage": {"total_tokens": 100}}],
+            (160, 40),
+        ),
+    ],
+    ids=["works", "fails", "total only"],
+)
+async def test_the_tokens_the_model_wrote_are_its_own(world, probe, answers, split) -> None:
+    """E1691: each chat was on record with all its tokens as the question's."""
+    w = world
+    org = w.org.id
+    await _set_up(w, "openai")
+    w.server.answers = answers
+    with contextlib.suppress(httpx.HTTPStatusError):
+        await AIChatService().chat(w.user, w.db, "hello")
+    [call] = await w.db.scalars(select(LLMCallLog).where(LLMCallLog.organization_id == org))
+    assert (call.prompt_tokens, call.completion_tokens) == split
+
+
+async def test_the_list_counts_the_messages_of_each_conversation(world) -> None:
+    """E1691: it said 0 for every one. The same number as in the conversation itself."""
+    w = world
+    row = {"role": "user", "content": "question"}
+    counts = {await _conversation(w, [row] * number): number for number in (3, 0, 1)}
+    listed = await api.list_conversations(current_user=w.user, session=w.db)
+    assert {c.id: c.message_count for c in listed} == counts
+    for key, number in counts.items():
+        shown = await api.get_conversation(key, current_user=w.user, session=w.db)
+        assert shown.message_count == number
 
 
 @pytest.mark.parametrize(

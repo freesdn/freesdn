@@ -21,7 +21,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
+import { statusText } from '@/lib/statusText';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 export interface Alert {
@@ -196,17 +198,17 @@ function AlertItem({
       )}
     >
       <div className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', config.bg)}>
-        <Icon className={cn('h-4 w-4', config.color)} />
+        <Icon role="img" aria-label={statusText(t, alert.severity)} className={cn('h-4 w-4', config.color)} />
       </div>
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <p className="text-sm font-medium leading-tight">{alert.title}</p>
-          <time className="shrink-0 text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-start justify-between gap-x-2">
+          <p className="min-w-0 flex-1 basis-32 wrap-anywhere text-sm font-medium leading-tight">{alert.title}</p>
+          <time title={formatDateTime(timestamp)} className="shrink-0 text-[10px] text-muted-foreground">
             {isValid(timestamp) ? relativeTime(timestamp, { style: 'long' }) : '-'}
           </time>
         </div>
-        <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
+        <p className="mt-0.5 text-xs text-muted-foreground line-clamp-4 break-words">
           {alert.message}
         </p>
         {alert.source && (

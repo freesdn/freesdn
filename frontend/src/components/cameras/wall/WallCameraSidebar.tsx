@@ -21,6 +21,8 @@ import {
   Circle,
   Camera,
 } from 'lucide-react';
+import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
+import { statusText } from '@/lib/statusText';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import {
@@ -149,6 +151,8 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
             filteredCameras.map((camera) => {
               const isAssigned = assignedSet.has(camera.id);
               const isOnline = camera.status === 'online' || camera.status === 'recording';
+              const notReported = shownCameraStatus(camera) === NOT_REPORTED;
+              const state = notReported ? t('common:NotReportedBadge.why') : statusText(t, camera.status);
 
               return (
                 <div
@@ -161,12 +165,15 @@ export const WallCameraSidebar = memo(function WallCameraSidebar({
                   )}
                 >
                   {/* Status dot */}
-                  <Circle
-                    className={cn(
-                      'h-2 w-2 flex-shrink-0',
-                      isOnline ? 'fill-success text-success' : 'fill-destructive text-destructive',
-                    )}
-                  />
+                  <span role="img" aria-label={state} title={state} className="flex-shrink-0">
+                    <Circle
+                      className={cn(
+                        'h-2 w-2',
+                        notReported ? 'text-muted-foreground'
+                          : isOnline ? 'fill-success text-success' : 'fill-destructive text-destructive',
+                      )}
+                    />
+                  </span>
 
                   {/* Camera info */}
                   <div className="flex-1 min-w-0">

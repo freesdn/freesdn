@@ -29,9 +29,10 @@ applier is refused at the client layer by the
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -69,11 +70,19 @@ from app.adapters.opnsense.client import (
     saves_by_people,
 )
 from app.adapters.opnsense.rule_refs import builtin_alias_reason, unchangeable_reason
-from app.adapters.opnsense.saved_aliases import saved_and_not_loaded
+from app.adapters.opnsense.saved_aliases import may_change_an_alias
 from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 from app.services.box_row import RestartHeldError
+from app.services.opnsense_not_loaded import (
+    LOADED_UP_TO_KEY,
+    NotLoaded,
+    changes_rules,
+    not_loaded,
+    since_entry,
+)
+from app.services.opnsense_other_records import records_there
 from app.services.opnsense_waiting_loads import (
     CUT_OFF_KEY,
     NOT_RUNNING_KEY,
@@ -93,6 +102,7 @@ from app.services.opnsense_waiting_loads import (
     marks_now,
     may_have,
     newer_than_its_note,
+    note_loaded,
     page_changes_waiting,
     settle,
     stage_the_load,
@@ -296,6 +306,16 @@ _FILLS_THE_TABLES = frozenset(
         "pf.start",
     }
 )
+# Those of them after which OPNsense reloads the rules only for an instance on an interface
+# that was assigned (E709): ``ovpn-linkup`` hands each one that came up to ``rc.newwanip``,
+# which ends at once for a device no enabled interface has (26.7, lab). Its older servers and
+# clients are not touched by them.
+_ONLY_WHEN_ASSIGNED = frozenset(
+    {"openvpn.instance", "openvpn.tunnel", "opnsense.vpn.openvpn.apply"}
+)
+_OPENVPN_DEVICE = re.compile(r"ovpn[a-z]?\d+")
+# Where a pipe, a queue or a rule of the traffic shaper is saved (``ConfigHistoryEntry.action``).
+_SHAPER_SAVES = "/api/trafficshaper/settings/"
 # The traffic shaper's own service, "Shaper" on the Services page: it starts with the rules
 # OPNsense wrote for it last (``ipfw reload``), whatever is saved.
 _STARTS_THE_SHAPER = "ipfw.start"
@@ -340,7 +360,6 @@ NOT_IN_CONFIG = frozenset(
         "opnsense.system.halt",
         "opnsense.system.firmware_check",
         "opnsense.system.firmware_update",
-        "opnsense.system.backup_create",
         "opnsense.system.backup_delete",
     }
 )
@@ -496,22 +515,24 @@ _PAGE_NO_WAY_BACK = (
     "FreeSDN {why}, so nothing puts the firewall back if this change cuts FreeSDN off. "
     "Nothing was written."
 )
-# With aliases somebody saved and nobody loaded (E990).
-_FILLS_TOO = (
-    "Saved in OPNsense and not loaded yet: alias {names}. {load} loads that too, and the "
-    "configuration FreeSDN would go back to can hold it as well, so FreeSDN could not put the "
-    "firewall back if it cuts FreeSDN off. Nothing was written or loaded. Check it under "
-    "Firewall > Aliases in OPNsense first, then press Apply there or undo it."
+# With aliases (E990) and rules (E1277) somebody saved and nobody loaded (``NotLoaded``).
+_LOADS_TOO = (
+    "{found}. {load} loads that too, and the configuration FreeSDN would go back to can hold it "
+    "as well, so FreeSDN could not put the firewall back if it cuts FreeSDN off. Nothing was "
+    "written or loaded. Check it under {where} in OPNsense first, then press Apply there or undo "
+    "it."
 )
 # The same with a change to another service, which nothing puts back (E1033). Short, as a
 # tunnel keeps 500 characters of it.
-_FILLS_UNGUARDED = (
-    "saved in OPNsense and not loaded yet: alias {names}. OPNsense fills its alias tables with "
-    "this change, so it would load that too, and nothing puts the firewall back if it cuts "
-    "FreeSDN off"
+_LOADS_UNGUARDED = (
+    "{found}. OPNsense {loads} with this change, so it would load that too, and nothing puts the "
+    "firewall back if it cuts FreeSDN off"
 )
-_CHECK_THE_ALIAS = (
-    "check it under Firewall > Aliases in OPNsense first, then press Apply there or undo it"
+_CHECK_IT = "check it under {where} in OPNsense first, then press Apply there or undo it"
+# The same before the firewall itself restarts.
+_STARTS_TOO = (
+    "{found}. {starts}, and nothing puts the firewall back if that cuts FreeSDN off. Nothing was "
+    "sent. Check it under {where} in OPNsense first, then press Apply there or undo it, {how}."
 )
 # After such a load, when FreeSDN is out. The change itself can be it too: WireGuard sets routes.
 _OUT_AFTER_A_RELOAD = (
@@ -528,6 +549,7 @@ _LOADS_THEM_WITH_A_YES = (
     f"asks until a load of them was kept. {_ONLY_WITH_ANOTHER_WAY}"
 )
 _NOBODY_TO_ASK = "A distribution cannot ask about that, so it does not make the change."
+_CANNOT_ASK_HERE = "This page cannot ask about that, so it does not make the change."
 _GRANT_IT_FIRST = "Give the API key that right first."
 _HISTORY_ENTRY_GONE = (
     "no longer finds the configuration from before them (history entry {backup_id}) in the "
@@ -567,39 +589,76 @@ async def write_with_restore_point(client: Any, write: Callable[[], Awaitable[An
     return _with_restore_point(await write(), before)
 
 
-async def _records_of_the_box(db: Any, record_id: UUID) -> list[UUID]:
-    """The ids FreeSDN keeps this OPNsense under: the gateway and its paired controller
-    share one, and the same box can be there a second time (E532). A staged write
-    applied through any of them waits on the one box, a removed record's too."""
+@dataclass(frozen=True)
+class _Record:
+    """What FreeSDN keeps an OPNsense under: a gateway or a controller."""
+
+    org_id: UUID
+    identity: str | None  # its address, as one box is known by it
+    name: str
+    host: str
+    port: int | None
+    removed: bool
+
+
+async def _all_records(db: Any) -> dict[UUID, _Record]:
+    """Those of every OPNsense, by id: a gateway and its paired controller share one."""
     from sqlalchemy import select
 
     from app.models.core import Controller, Site
     from app.modules.firewall.models import GatewayConnection
     from app.services.vpn_orchestration import gateway_identity, side_identity
 
-    boxes: dict[UUID, tuple[UUID, str | None]] = {}
+    known: dict[UUID, _Record] = {}
     controllers = await db.execute(
         # freesdn:include-deleted -- only which box a record points at is read: what was
         # saved through a removed record is still on the box.
-        select(Controller, Site.organization_id)
+        select(
+            Controller.id,
+            Controller.controller_type,
+            Controller.name,
+            Controller.host,
+            Controller.port,
+            Controller.deleted_at,
+            Site.organization_id,
+        )
         .join(Site, Site.id == Controller.site_id)
         .where(Controller.controller_type == "opnsense")
         .execution_options(include_deleted=True)
     )
-    for controller, org_id in controllers:
-        boxes[controller.id] = (org_id, side_identity(controller))
+    for row in controllers:
+        about = (row.name, row.host, row.port, row.deleted_at is not None)
+        known[row.id] = _Record(row.organization_id, side_identity(row), *about)
     gateways = await db.execute(
         # freesdn:include-deleted -- as above.
-        select(GatewayConnection)
+        select(
+            GatewayConnection.id,
+            GatewayConnection.vendor,
+            GatewayConnection.name,
+            GatewayConnection.host,
+            GatewayConnection.port,
+            GatewayConnection.deleted_at,
+            GatewayConnection.org_id,
+        )
         .where(GatewayConnection.vendor == "opnsense")
         .execution_options(include_deleted=True)
     )
-    for gateway in gateways.scalars():
-        boxes[gateway.id] = (gateway.org_id, gateway_identity(gateway))
-    this = boxes.get(record_id)
-    if this is None or this[1] is None:
+    for row in gateways:
+        about = (row.name, row.host, row.port, row.deleted_at is not None)
+        known[row.id] = _Record(row.org_id, gateway_identity(row), *about)
+    return known
+
+
+async def _records_of_the_box(db: Any, record_id: UUID) -> list[UUID]:
+    """The ids FreeSDN keeps this OPNsense under: the same box can be there a second time
+    (E532). A staged write applied through any of them waits on the one box, a removed
+    record's too. Under another address: ``records_there``."""
+    known = await _all_records(db)
+    this = known.get(record_id)
+    if this is None or this.identity is None:
         return [record_id]
-    return [record for record, box in boxes.items() if box == this]
+    box = (this.org_id, this.identity)
+    return [one for one, record in known.items() if (record.org_id, record.identity) == box]
 
 
 def _made_on_gateway(records: list[UUID]) -> Any:
@@ -651,38 +710,47 @@ def _writes_since_last_load(
 
 def _last_load(records: list[UUID], history: LoadHistory, among: tuple[str, ...]) -> Any:
     """When the last successful load of ``history`` ``among`` these was, as a subquery."""
-    from sqlalchemy import and_, func, or_, select
+    from sqlalchemy import func, select
+
+    from app.models.staging import AdapterPendingChange
+
+    return (
+        select(func.max(AdapterPendingChange.applied_at))
+        .where(*kept_loads(records, history, among))
+        .scalar_subquery()
+    )
+
+
+def kept_loads(records: list[UUID], history: LoadHistory, among: tuple[str, ...]) -> list[Any]:
+    """Where-clauses for the successful loads of ``history`` ``among`` these."""
+    from sqlalchemy import and_, func, or_
 
     from app.models.staging import AdapterPendingChange
 
     answer = AdapterPendingChange.applied_response
-    return (
-        select(func.max(AdapterPendingChange.applied_at))
-        .where(
-            or_(
-                and_(
-                    AdapterPendingChange.controller_id.in_(records),
-                    AdapterPendingChange.feature.in_([f for f in history.loads if f in among]),
-                ),
-                and_(
-                    AdapterPendingChange.feature.in_([f for f in history.direct if f in among]),
-                    _made_on_gateway(records),
-                    AdapterPendingChange.payload[CUT_OFF_KEY].astext.is_(None),
-                    func.coalesce(answer["data"]["already_existed"].astext, "") != "true",
-                    func.coalesce(answer["data"]["already_absent"].astext, "") != "true",
-                    # A bulk change is recorded as applied whatever became of its
-                    # rules: a load only when one of them, or its last load, took.
-                    or_(
-                        AdapterPendingChange.feature != _BULK_RULES,
-                        answer["succeeded"].astext != "0",
-                        answer["applied"].astext == "true",
-                    ),
+    return [
+        or_(
+            and_(
+                AdapterPendingChange.controller_id.in_(records),
+                AdapterPendingChange.feature.in_([f for f in history.loads if f in among]),
+            ),
+            and_(
+                AdapterPendingChange.feature.in_([f for f in history.direct if f in among]),
+                _made_on_gateway(records),
+                AdapterPendingChange.payload[CUT_OFF_KEY].astext.is_(None),
+                func.coalesce(answer["data"]["already_existed"].astext, "") != "true",
+                func.coalesce(answer["data"]["already_absent"].astext, "") != "true",
+                # A bulk change is recorded as applied whatever became of its
+                # rules: a load only when one of them, or its last load, took.
+                or_(
+                    AdapterPendingChange.feature != _BULK_RULES,
+                    answer["succeeded"].astext != "0",
+                    answer["applied"].astext == "true",
                 ),
             ),
-            AdapterPendingChange.status == "applied",
-        )
-        .scalar_subquery()
-    )
+        ),
+        AdapterPendingChange.status == "applied",
+    ]
 
 
 async def _waiting_writes(db: Any, records: list[UUID], history: LoadHistory) -> list[Any]:
@@ -700,6 +768,7 @@ async def _waiting_writes(db: Any, records: list[UUID], history: LoadHistory) ->
             AdapterPendingChange.target_id,
             AdapterPendingChange.applied_at,
             AdapterPendingChange.applied_response,
+            AdapterPendingChange.payload[SENT_TO_KEY]["paths"].label("sent_to"),
         )
         .where(*_writes_since_last_load(records, history))
         .order_by(AdapterPendingChange.applied_at.asc())
@@ -905,7 +974,12 @@ async def _clock_ahead(client: Any, entries: list[ConfigHistoryEntry]) -> float 
     The box tells the time in its own zone, so only how long ago its last save was counts,
     and the newest entry says when that was."""
     clock = await _unless_refused(client.get_system_time()) if entries else None
-    if not isinstance(clock, dict):
+    return clock_ahead(clock, entries)
+
+
+def clock_ahead(clock: Any, entries: Sequence[ConfigHistoryEntry]) -> float | None:
+    """:func:`_clock_ahead` with what the box said about its time."""
+    if not isinstance(clock, dict) or not entries:
         return None
     now, saved = box_time(clock.get("datetime")), box_time(clock.get("config"))
     newest = entries[0].saved_at
@@ -970,6 +1044,48 @@ async def _freesdn_wrote(
     return wrote
 
 
+def made_by_freesdn(
+    entry: ConfigHistoryEntry,
+    wrote: list[tuple[float, float, Counter[str] | None]],
+    ahead: float,
+) -> bool:
+    """Whether FreeSDN can have made this save: it came through the API while FreeSDN was
+    making one of the writes it ``wrote`` (:func:`_freesdn_wrote`), to where that write went
+    and no more often, which is counted down here. ``ahead``: of FreeSDN's clock."""
+    if "@" not in entry.username or entry.saved_at is None:
+        return False
+    if not entry.description.startswith("/api/"):
+        return False
+    at = entry.saved_at - ahead
+    then = [
+        sent_to
+        for start, end, sent_to in wrote
+        if start - _CLOCK_SECONDS <= at <= end + _CLOCK_SECONDS
+    ]
+    for sent_to in then:
+        if sent_to is not None and sent_to[entry.path] > 0:
+            sent_to[entry.path] -= 1
+            return True
+    return None in then
+
+
+def own_save(
+    later: Sequence[ConfigHistoryEntry], sent_to: Mapping[str, int] | None
+) -> ConfigHistoryEntry | None:
+    """The save of a write of FreeSDN's that noted the history entry from before it, of those
+    ``later`` than that entry (newest first): the first one to where the write went
+    (``SENT_TO_KEY``; None: not noted, then the first through the API). Not simply the first:
+    somebody else can save after FreeSDN read the history and before it writes."""
+    return next(
+        (
+            entry
+            for entry in reversed(later)
+            if entry.description.startswith("/api/") and (sent_to is None or entry.path in sent_to)
+        ),
+        None,
+    )
+
+
 async def _others_changes_since(
     db: Any,
     records: list[UUID],
@@ -978,7 +1094,7 @@ async def _others_changes_since(
     entries: list[ConfigHistoryEntry],
 ) -> list[ConfigHistoryEntry]:
     """The saves since ``point`` FreeSDN did not make, newest first. ``point`` is the entry
-    from before ``first``, so the save after it is that write's own: its user
+    from before ``first``, and that write's own save (``own_save``) is known: its user
     (``<user>@<address>``) is FreeSDN's, and its time tells the box's clock from FreeSDN's.
     A save as that user is FreeSDN's when it came through the API while FreeSDN was making
     a write, to where that write went and no more often: an admin can use the API key's
@@ -990,31 +1106,19 @@ async def _others_changes_since(
         later.append(entry)
     if not later:
         return []
-    own = later[-1]
-    ahead = (own.saved_at or 0.0) - first.applied_at.timestamp()
+    own = own_save(later, first.sent_to)
+    ahead = (own.saved_at or 0.0) - first.applied_at.timestamp() if own is not None else 0.0
     wrote = sorted(await _freesdn_wrote(db, records, first.applied_at), key=lambda w: w[:2])
     latest = wrote[::-1]
 
     def _freesdns(entry: ConfigHistoryEntry, wrote: list[Any]) -> bool:
-        if "@" not in own.username or entry.username != own.username or entry.saved_at is None:
-            return False
-        at = entry.saved_at - ahead
-        if not entry.description.startswith("/api/"):
-            return False
-        then = [
-            sent_to
-            for start, end, sent_to in wrote
-            if start - _CLOCK_SECONDS <= at <= end + _CLOCK_SECONDS
-        ]
-        for sent_to in then:
-            if sent_to is not None and sent_to[entry.path] > 0:
-                sent_to[entry.path] -= 1
-                return True
-        return None in then
+        ours = own is None or entry.username == own.username
+        return ours and made_by_freesdn(entry, wrote, ahead)
 
-    # The first save is the first write's. The others, newest first, go to the latest write
+    # That save is the first write's. The others, newest first, go to the latest write
     # that can have made each: an earlier save may be an earlier write's only.
-    _freesdns(own, wrote)
+    if own is not None:
+        _freesdns(own, wrote)
     return [
         entry
         for entry in saves_by_people(later)
@@ -1205,19 +1309,21 @@ async def hand_down_restore_point(
     A change to another service that reloads the rules without the guard (E503) is
     refused while they wait, or asked about (``confirmed``: ``refuse_while_rules_wait``).
     So is one that nothing on the firewall waits with and that nothing could put back
-    (``_ask_without_a_way_back``), and one to an alias with others somebody saved and never
-    loaded (``_fills_too``)."""
+    (``_ask_without_a_way_back``), and one with rules or aliases somebody saved and never
+    loaded (``_loads_too``)."""
     history = _direct_history(feature)
     client = getattr(adapter, "client", None)
     if history is None:
         return await refuse_while_rules_wait(db, gateway_id, feature, client, confirmed)
-    records = await _records_of_the_box(db, gateway_id)
+    records, elsewhere = await records_there(db, gateway_id, client)
+    if elsewhere:
+        raise HTTPException(409, detail=_nothing_sent(elsewhere))
     recorded = f"direct.gateway.{feature}"
     checked = await refuse_after_a_lockout(db, gateway_id, records, history, client, recorded)
     waiting = await _settle_loaded(db, records, history, client)
     waiting = history.starts(recorded, waiting)
     if not waiting:
-        await _ask_without_a_way_back(recorded, adapter, confirmed)
+        await _ask_without_a_way_back(db, records, recorded, adapter, confirmed)
         # Not read again for the change: another can be the newest by then (E991).
         adapter.checked_restore_point = ConfigRestorePoint.from_backup_id(checked)
         return
@@ -1250,19 +1356,20 @@ async def hand_down_restore_point(
         )
     else:
         if not confirmed:
-            fills = await _fills_too(recorded, history, waiting, entries, client)
-            _ask_about_aliases(fills, confirmed)
+            about = (db, records, recorded, history, waiting, entries, client)
+            _ask_about(await _loads_too(*about, back_to=point), recorded, confirmed)
+        keeps = others or _another_kind_saved_since(history, point, entries)
         newest = entries[0].backup_id
         adapter.staged_restore_to = replace(
             point,
             newest=newest,
-            saved_since=newest if others else None,
+            saved_since=newest if keeps else None,
             own_guard=_needs_own_guard(waiting),
         )
         return
     if all(is_gone(write) for write in waiting):
         # To the newest entry then, when FreeSDN can read one (E824).
-        await _ask_without_a_way_back(recorded, adapter, confirmed)
+        await _ask_without_a_way_back(db, records, recorded, adapter, confirmed)
         return
     held = _held_among(waiting)
     load = await load_or_alert(db, gateway_id, history, client, waiting)
@@ -1271,9 +1378,9 @@ async def hand_down_restore_point(
     if settled and not load and asks and why != _HISTORY_FAILED:
         if not confirmed:
             asked = _WOULD_CUT_OFF.format(**would_cut_off, way_on=_LOADS_THEM_WITH_A_YES)
-            fills = await _fills_too(recorded, history, waiting, entries, client)
+            too = await _loads_too(db, records, recorded, history, waiting, entries, client)
             raise AdapterConfirmationRequiredError(
-                f"{asked} {fills}".rstrip(),
+                f"{asked} {_too_much(too, recorded)}".rstrip(),
                 adapter_id="opnsense",
                 confirm_with="confirm_cut_off",
             )
@@ -1311,53 +1418,77 @@ async def _fills_the_tables(load: str, client: Any) -> bool:
     return await client.each_load_fills_the_tables() is True
 
 
-async def _aliases_not_loaded(
-    waiting: list[Any], entries: Sequence[ConfigHistoryEntry] | None, client: Any
-) -> str:
-    """The names of the aliases that somebody saved and nobody loaded; empty without any, and
-    when OPNsense does not say. Not those of the ``waiting`` writes, which are FreeSDN's own.
-    ``entries``: the history, None when not read yet."""
-    if entries is None:
-        entries = await _history_entries(client)
-    own = {str(_answer_of(write).get("uuid") or write.target_id) for write in waiting}
-    names = await _unless_refused(saved_and_not_loaded(client, entries, own))
-    if not names:
-        return ""
-    more = f" and {len(names) - _NAMED_HELD} more" if len(names) > _NAMED_HELD else ""
-    return f"{', '.join(names[:_NAMED_HELD])}{more}"
-
-
-async def _fills_too(
+async def _loads_too(
+    db: Any,
+    records: list[UUID],
     load: str,
     history: LoadHistory,
     waiting: list[Any],
     entries: Sequence[ConfigHistoryEntry] | None,
     client: Any,
-) -> str:
-    """What to ask before ``load`` (a load, or a change made at once) when it fills the tables
-    of such aliases (``_aliases_not_loaded``). The load goes back to before the ``waiting``
-    writes. The traffic shaper's loads fill none (``history``)."""
-    if not history.tables or not await _fills_the_tables(load, client):
-        return ""
-    names = await _aliases_not_loaded(waiting, entries, client)
+    *,
+    back_to: ConfigRestorePoint | None = None,
+) -> NotLoaded:
+    """What somebody else saved and nobody loaded that ``load`` (a load, or a change made at
+    once) starts too, so that it is in the configuration FreeSDN goes back to: ``back_to``, the
+    newest without it. ``waiting``: FreeSDN's own. The traffic shaper's loads start nothing of
+    the filter (``history``)."""
+    if not history.tables:
+        return NotLoaded()
+    return await not_loaded(
+        db,
+        records,
+        waiting,
+        entries,
+        client,
+        tables=await _fills_the_tables(load, client),
+        back_to=back_to.backup_id if back_to is not None else None,
+    )
+
+
+def _too_much(found: NotLoaded, load: str) -> str:
+    """What to ask before ``load`` because of that."""
     what = "This change" if load.startswith("direct.") else "This load"
-    return _FILLS_TOO.format(names=names, load=what) if names else ""
+    return _LOADS_TOO.format(found=found.said, load=what, where=found.where) if found else ""
 
 
-def _ask_about_aliases(fills: str, confirmed: bool | None) -> None:
-    """Ask that (``_fills_too``), or refuse the change where nobody can be asked."""
-    if not fills:
+def _ask_about(found: NotLoaded, load: str, confirmed: bool | None) -> None:
+    """Ask that, or refuse the change where nobody can be asked: then only for what is known
+    not to be loaded. A load that starts what FreeSDN cannot tell that of goes on there, with
+    its guard, and the connection test says which right is missing."""
+    if not found:
         return
-    if confirmed is None:
-        raise HTTPException(409, detail=f"{fills} {_NOBODY_TO_ASK}")
+    if confirmed is None or load not in _ASKED_ABOUT:
+        if not found.waits:
+            logger.warning("OPNsense: a load goes out unasked. %s", found.said)
+            return
+        # The page of a port forward has no such question; no distribution makes one.
+        nobody = _NOBODY_TO_ASK if load in _ASKED_ABOUT else _CANNOT_ASK_HERE
+        raise HTTPException(409, detail=f"{_too_much(found, load)} {nobody}")
     raise AdapterConfirmationRequiredError(
-        f"{fills} {_ONLY_WITH_ANOTHER_WAY}",
+        f"{_too_much(found, load)} {_ONLY_WITH_ANOTHER_WAY}",
         adapter_id="opnsense",
         confirm_with="confirm_cut_off",
     )
 
 
-async def _ask_without_a_way_back(recorded: str, adapter: Any, confirmed: bool | None) -> None:
+def _another_kind_saved_since(
+    history: LoadHistory, point: ConfigRestorePoint, entries: Sequence[ConfigHistoryEntry]
+) -> bool:
+    """Whether something was saved since ``point``, by FreeSDN or anybody, that a load of
+    ``history`` does not load: for the traffic shaper rules, NAT rules or aliases, and for
+    those the shaper's own. Its put-back made the whole configuration from before that the
+    saved one, with a rule in it that was removed since as it cut FreeSDN off, and the next
+    load or restart started that unasked (E880)."""
+    since = saves_by_people(since_entry(entries, point.backup_id))
+    if history.tables:
+        return any(entry.action.startswith(_SHAPER_SAVES) for entry in since)
+    return any(changes_rules(entry) or may_change_an_alias(entry) for entry in since)
+
+
+async def _ask_without_a_way_back(
+    db: Any, records: list[UUID], recorded: str, adapter: Any, confirmed: bool | None
+) -> None:
     """Before a change made at once that nothing waits with: asked about (409
     confirmation_required, nothing written), or refused where nobody can be asked
     (``confirmed`` None), when it would be loaded with nothing to put back, as this API key
@@ -1365,19 +1496,19 @@ async def _ask_without_a_way_back(recorded: str, adapter: Any, confirmed: bool |
     version, and nobody looked whether FreeSDN still got in; a rule or source NAT rule up to
     26.1, whose timer restores nothing without the entry (``_REVISION_RE``). 26.7 loads no
     rule without one, and no version a port forward. With a yes FreeSDN looks, says what it
-    finds, and records a lockout (``by_hand``). The same question names the aliases it would
-    fill too (``_fills_too``), and asks about them where there is a way back."""
-    if recorded not in _ASKED_ABOUT:
+    finds, and records a lockout (``by_hand``). The same question names what else it would
+    load (``_loads_too``), and asks about that where there is a way back."""
+    if recorded not in FILTER_HISTORY.direct:
         return
     alias = recorded in FILTER_HISTORY.tables
     client = adapter.client
     entries, why = await _read_history(client)
-    fills = ""
+    too = NotLoaded()
     if not confirmed:
-        fills = await _fills_too(recorded, FILTER_HISTORY, [], entries, client)
+        too = await _loads_too(db, records, recorded, FILTER_HISTORY, [], entries, client)
     # On an error of OPNsense's the change itself stops before it writes (``_restore_point``).
-    if entries or why == _HISTORY_FAILED:
-        _ask_about_aliases(fills, confirmed)
+    if entries or why == _HISTORY_FAILED or recorded not in _ASKED_ABOUT:
+        _ask_about(too, recorded, confirmed)
         return
     if not alias and await client.has_rollback_timer() is False:
         return
@@ -1385,7 +1516,7 @@ async def _ask_without_a_way_back(recorded: str, adapter: Any, confirmed: bool |
         adapter.staged_restore_to = ConfigRestorePoint(backup_id="", revision=None, by_hand=True)
         return
     said, grant = _PAGE_NO_WAY_BACK.format(why=why), why == _HISTORY_UNREADABLE
-    said = f"{said} {fills}".rstrip()
+    said = f"{said} {_too_much(too, recorded)}".rstrip()
     if confirmed is None:
         said += f" {_NOBODY_TO_ASK}" + (f" {_GRANT_IT_FIRST}" if grant else "")
         raise HTTPException(409, detail=said)
@@ -1420,7 +1551,25 @@ class RulesWait:
         return f"{self.first}, or {page}" if self.held else self.first
 
 
-async def why_rules_wait(db: Any, record_id: UUID, feature: str, client: Any) -> RulesWait | None:
+async def _reloads_them_here(feature: str, client: Any) -> bool:
+    """Whether OPNsense reloads its rules with such a change on this firewall. Those to DHCP
+    only where Dnsmasq serves it, and those to an OpenVPN instance only where one is on an
+    assigned interface: refused all the same, such a change waited for a load that it had
+    nothing to do with (E729). Which instance comes up again is not known, so one that is
+    assigned counts for all, and so does a configuration that cannot be read."""
+    if feature in _RELOADS_THE_RULES_WITH_DNSMASQ:
+        return client is not None and bool((await client.dhcp_servers_26())["dnsmasq_on"])
+    if feature not in _ONLY_WHEN_ASSIGNED or client is None:
+        return True
+    if not (entries := await _history_entries(client)):
+        return True
+    devices = await _unless_refused(client.assigned_devices(entries[0].backup_id))
+    return devices is None or any(_OPENVPN_DEVICE.fullmatch(device) for device in devices)
+
+
+async def why_rules_wait(
+    db: Any, record_id: UUID, feature: str, client: Any, *, asked: bool = False
+) -> RulesWait | None:
     """Why a change to another service that makes OPNsense reload its firewall rules is
     not made now, and what clears it (E503): staged ones wait for their own load, and went
     live with it, without the lockout guard and still counted as waiting. None for any other
@@ -1434,20 +1583,21 @@ async def why_rules_wait(db: Any, record_id: UUID, feature: str, client: Any) ->
     leaves the contents of the tables as they are (``skip_alias``): port aliases and names are
     in the rules it loads.
 
-    One that fills the tables (``_fills_the_tables``) is asked about as well when somebody saved
-    an alias in OPNsense and nobody loaded it (E1033): ``held``, and not ``cut_off`` when that
-    is all."""
+    It is asked about as well when somebody saved a rule in OPNsense and nobody loaded it
+    (E1277), or what the rules hold of an alias (its ports, its name), and the rest of an alias
+    for one that fills the tables (``_fills_the_tables``, E1033): ``held``, and not ``cut_off``
+    when that is all. Of what FreeSDN cannot tell that only where somebody can be ``asked``."""
     if feature == _STARTS_THE_SHAPER:
         return await _why_no_shaper_start(db, record_id, client)
     if feature not in _RELOADS_THE_RULES | _RELOADS_THE_RULES_WITH_DNSMASQ:
         return None
-    records = await _records_of_the_box(db, record_id)
+    records, elsewhere = await records_there(db, record_id, client)
     starts = await _waiting_writes(db, records, FILTER_HISTORY)
     held = await what_is_held(db, record_id, records, FILTER_HISTORY, starts)
-    fills_them = client is not None and await _fills_the_tables(feature, client)
-    if (starts or held or fills_them) and feature in _RELOADS_THE_RULES_WITH_DNSMASQ:
-        if client is None or not (await client.dhcp_servers_26())["dnsmasq_on"]:
-            return None
+    if (starts or held or elsewhere) and not await _reloads_them_here(feature, client):
+        return None
+    if elsewhere:
+        return elsewhere
     if starts and client is not None:
         starts = await _settle_loaded(db, records, FILTER_HISTORY, client)
         held = await what_is_held(db, record_id, records, FILTER_HISTORY, starts)
@@ -1459,24 +1609,46 @@ async def why_rules_wait(db: Any, record_id: UUID, feature: str, client: Any) ->
         unknown = [write for write in held if is_unknown(write)]
         first = await way_on(db, record_id, FILTER_HISTORY, client, [*starts, *unknown])
         return RulesWait(RULES_WAIT, first, cut_off=bool(held))
-    names = await _aliases_not_loaded(starts, None, client) if fills_them else ""
-    fills = RulesWait(_FILLS_UNGUARDED.format(names=names), _CHECK_THE_ALIAS, held=True)
+    too = NotLoaded()
+    if client is not None:
+        fills = await _fills_the_tables(feature, client)
+        about = (db, records, starts, None, client)
+        too = await not_loaded(*about, tables=fills, held=bool(held), in_short=not asked)
+    if not asked and not too.waits:
+        too = NotLoaded()
     if not held:
-        return fills if names else None
+        if not too or not (starts or await _reloads_them_here(feature, client)):
+            return None
+        return _would_load(too, starts_it=True)
     load = await load_or_alert(db, record_id, FILTER_HISTORY, client, held)
     waits = _would_start(held, asked=True, load=load)
-    if not names:
+    if not too:
         return waits
     # One answer goes for both.
-    reason, first = f"{waits.reason}. Also {fills.reason}", f"{waits.first}; {fills.first}"
+    also = _would_load(too, starts_it=False)
+    reason, first = f"{waits.reason}. Also {also.reason}", f"{waits.first}; {also.first}"
     return replace(waits, reason=reason, first=first)
+
+
+def _would_load(found: NotLoaded, *, starts_it: bool) -> RulesWait:
+    """The same for what somebody else saved and nobody loaded (``starts_it``: the sentence
+    begins with it)."""
+    loads = "loads its firewall rules" if found.with_rules else "fills its alias tables"
+    said = found.said if starts_it else f"{found.said[:1].lower()}{found.said[1:]}"
+    return RulesWait(
+        _LOADS_UNGUARDED.format(found=said, loads=loads),
+        _CHECK_IT.format(where=found.where),
+        held=True,
+    )
 
 
 async def _why_no_shaper_start(db: Any, record_id: UUID, client: Any) -> RulesWait | None:
     """The same for the start of the traffic shaper's own service (E880). What is only saved
     does not start with it. What cut FreeSDN off can: with the shaper emptied at the console to
     let FreeSDN in, OPNsense starts it with the rules of that load."""
-    records = await _records_of_the_box(db, record_id)
+    records, elsewhere = await records_there(db, record_id, client)
+    if elsewhere:
+        return elsewhere
     waiting = await _waiting_writes(db, records, SHAPER_HISTORY)
     if waiting and client is not None:
         waiting = await _settle_loaded(db, records, SHAPER_HISTORY, client)
@@ -1497,7 +1669,9 @@ async def why_no_alias_step(db: Any, record_id: UUID, client: Any) -> RulesWait 
     """Why a distribution makes or removes no alias on this firewall now (E714): its load
     starts what cut FreeSDN off as well, and was put back only at the step's own turn, with
     the VLAN and its DHCP scope made. No page can confirm it: each loads what waits."""
-    records = await _records_of_the_box(db, record_id)
+    records, elsewhere = await records_there(db, record_id, client)
+    if elsewhere:
+        return elsewhere
     waiting = await _settle_loaded(db, records, FILTER_HISTORY, client)
     held = await what_is_held(db, record_id, records, FILTER_HISTORY, waiting)
     if not held:
@@ -1570,19 +1744,47 @@ async def why_no_restart(
     )
 
 
+async def what_a_restart_starts(
+    db: Any, record_id: UUID, client: Any, how: str, action: str = "reboot", *, asked: bool = True
+) -> tuple[str, list[str]]:
+    """Why a firewall is not restarted now (``action``), empty without a reason, and what that
+    names, by id. What FreeSDN found to cut it off (:func:`held_back`), and what somebody else
+    saved and nobody loaded (``not_loaded``): a history entry that brings back such a change
+    after the load that ended its record is one of those (E766). ``asked``: whether somebody
+    can say yes; else only what is known to wait."""
+    records, elsewhere = await records_there(db, record_id, client)
+    held = await held_back(db, record_id, client)
+    why = await why_no_restart(db, record_id, client, held, how, action) if held else ""
+    entries = await _history_entries(client)
+    waiting = await _waiting_writes(db, records, FILTER_HISTORY)
+    too = await not_loaded(db, records, waiting, entries, client, tables=True, held=bool(held))
+    names = [str(write.id) for write in held]
+    if too.waits or (asked and too):
+        starts = _STARTS_THEM[action]
+        also = _STARTS_TOO.format(found=too.said, starts=starts, where=too.where, how=how)
+        why = f"{why} {also}".lstrip()
+        names.append(too.said)
+    if elsewhere:
+        also = f"{_sentence(elsewhere.reason)}. {_STARTS_THEM[action]}. Nothing was sent. "
+        why = f"{why} {also}{_sentence(elsewhere.first)}, {how}.".lstrip()
+        names.append(elsewhere.reason)
+    return why, names
+
+
 async def refuse_a_restart(
     db: Any, record_id: UUID, client: Any, confirmed: bool, action: str = "reboot"
 ) -> None:
     """Refuse (409 confirmation_required, nothing sent) to restart a firewall that holds
-    changes FreeSDN found to cut it off (:func:`held_back`): it starts with them, also after
-    a halt or an update (``action``). ``confirmed``: the operator read that and goes on all
-    the same."""
-    if not confirmed and (held := await held_back(db, record_id, client)):
-        how = "or confirm that it may start them"
+    changes that can cut FreeSDN off (:func:`what_a_restart_starts`): it starts with them, also
+    after a halt or an update (``action``). ``confirmed``: the operator read that and goes on
+    all the same."""
+    if confirmed:
+        return
+    how = "or confirm that it may start them"
+    why, _ = await what_a_restart_starts(db, record_id, client, how, action)
+    if why:
         raise AdapterConfirmationRequiredError(
-            await why_no_restart(db, record_id, client, held, how, action),
-            adapter_id="opnsense",
-            confirm_with="confirm_cut_off",
+            why, adapter_id="opnsense", confirm_with="confirm_cut_off"
         )
 
 
@@ -1596,9 +1798,10 @@ async def refuse_a_held_restart(db: Any, record_id: Any, adapter: Any) -> None:
 
     if isinstance(adapter, OPNsenseAdapter):
         record, client = UUID(str(record_id)), adapter.client
-        if held := await held_back(db, record, client):
-            how = "or restart it from the gateway's own page, where that can be confirmed"
-            raise RestartHeldError(await why_no_restart(db, record, client, held, how))
+        how = "or restart it from the gateway's own page, where that can be confirmed"
+        why, _ = await what_a_restart_starts(db, record, client, how, asked=False)
+        if why:
+            raise RestartHeldError(why)
 
 
 async def refuse_while_rules_wait(
@@ -1615,7 +1818,7 @@ async def refuse_while_rules_wait(
     FreeSDN off (asked there with 409 confirmation_required, as before a restart); None
     where nobody can be asked. ``confirm_with``: the parameter that says so, ``confirmed``
     for a staged change."""
-    waits = await why_rules_wait(db, record_id, feature, client)
+    waits = await why_rules_wait(db, record_id, feature, client, asked=confirmed is not None)
     if waits is None or (waits.held and confirmed):
         return
     if waits.held and confirmed is not None:
@@ -1625,10 +1828,12 @@ async def refuse_while_rules_wait(
             adapter_id="opnsense",
             confirm_with=confirm_with,
         )
+    raise HTTPException(409, detail=_nothing_sent(waits))
+
+
+def _nothing_sent(waits: RulesWait) -> str:
     again = "" if waits.held else ", then make this change again"
-    raise HTTPException(
-        409, detail=f"Nothing was sent: {waits.reason}. {_sentence(waits.way_on)}{again}."
-    )
+    return f"Nothing was sent: {waits.reason}. {_sentence(waits.way_on)}{again}."
 
 
 async def look_after_a_load(db: Any, record_id: UUID, client: Any) -> str:
@@ -1788,6 +1993,8 @@ async def settle_direct_load(
         # ``by_hand`` FreeSDN looked as well.
         every = history.loads_all(recorded) and isinstance(used, ConfigRestorePoint)
         await settle(db, gateway_id, history, left=left, kept=True, all_runs=every)
+        if history.tables:
+            await note_loaded(db, used)
         return result
     starts = history.starts(recorded, waiting)
     older = _from_before(starts, waiting)
@@ -1796,10 +2003,12 @@ async def settle_direct_load(
         text = reply_text(result.error)
         text += await stopped_too(db, gateway_id, history, code, starts, waiting)
         used = getattr(adapter, "restore_point_used", None)
-        await load_cut_off(db, gateway_id, history, code, text, starts, page, went_back_to=used)
+        about = (db, gateway_id, history, code, text, starts, page)
+        client = getattr(adapter, "client", None)
+        await load_cut_off(*about, went_back_to=used, client=client)
         if code != LOAD_NOT_PUT_BACK:
             # What is saved needs a load of its own, once what cuts FreeSDN off is gone.
-            await stage_the_load(db, gateway_id, history, getattr(adapter, "client", None))
+            await stage_the_load(db, gateway_id, history, client)
         return replace(result, error=text)
     if not isinstance(point, ConfigRestorePoint):
         return result
@@ -2129,7 +2338,9 @@ class OpnsenseLoadHistory(GatewayServiceBase):
         known). With ``client`` the box is asked first which writes run already, and
         whether others saved changes since that entry (``saved_since``), and there is no
         load after a lockout without a way back that is known to let FreeSDN in."""
-        records = await _records_of_the_box(self.db, controller_id)
+        records, elsewhere = await records_there(self.db, controller_id, client)
+        if elsewhere:
+            raise HTTPException(409, detail=_nothing_sent(elsewhere))
         if client is not None:
             self._checked = await refuse_after_a_lockout(
                 self.db, controller_id, records, self.HISTORY, client, self.LOAD, _THEN_THE_LOAD
@@ -2159,8 +2370,9 @@ class OpnsenseLoadHistory(GatewayServiceBase):
         if point.backup_id not in {entry.backup_id for entry in entries}:
             return point
         others = await _others_changes_since(self.db, records, waiting[0], point, entries)
+        keeps = others or _another_kind_saved_since(self.HISTORY, point, entries)
         newest = entries[0].backup_id
-        return replace(point, saved_since=newest if others else None, newest=newest)
+        return replace(point, saved_since=newest if keeps else None, newest=newest)
 
     async def _newest_with_none_waiting(
         self, controller_id: UUID, client: Any
@@ -2259,9 +2471,18 @@ class OpnsenseLoadHistory(GatewayServiceBase):
         newer = await newer_than_its_note(self.db, change, self.HISTORY, client)
         point = await self._restore_point_for_load(change.controller_id, client)
         no_way_back = await self._no_way_back(change, point, client)
-        waiting = list(self._waiting)
-        fills = await _fills_too(self.LOAD, self.HISTORY, waiting, self._entries or None, client)
-        if why := " ".join(filter(None, (newer, no_way_back, fills))):
+        records = await _records_of_the_box(self.db, change.controller_id)
+        too = await _loads_too(
+            self.db,
+            records,
+            change.feature,
+            self.HISTORY,
+            list(self._waiting),
+            self._entries or None,
+            client,
+            back_to=point,
+        )
+        if why := " ".join(filter(None, (newer, no_way_back, _too_much(too, self.LOAD)))):
             raise AdapterConfirmationRequiredError(
                 why, adapter_id="opnsense", confirm_with="confirmed"
             )
@@ -2315,6 +2536,9 @@ class OpnsenseLoadHistory(GatewayServiceBase):
             )
             every = self.HISTORY.loads_all(self.LOAD) and not self._unguarded
             await settle(self.db, controller_id, self.HISTORY, left=left, kept=True, all_runs=every)
+            if self._entries and isinstance(loaded, dict):
+                # What was saved up to there runs now (``not_loaded``).
+                return {**loaded, LOADED_UP_TO_KEY: self._entries[0].backup_id}
             return loaded
         except _GUARD_ERRORS as exc:
             detail = str(exc)
@@ -2326,7 +2550,7 @@ class OpnsenseLoadHistory(GatewayServiceBase):
                     self.db, controller_id, self.HISTORY, code, cut_off, list(self._waiting)
                 )
                 about = (self.db, controller_id, self.HISTORY, code, detail, cut_off)
-                await load_cut_off(*about, went_back_to=self._way_back)
+                await load_cut_off(*about, went_back_to=self._way_back, client=client)
             elif code in _MAY_HAVE_CUT_OFF:
                 await forget_kept_loads(self.db, controller_id, self.HISTORY)
             if code in LEFT_BEHIND and code != LOAD_NOT_PUT_BACK and self._waiting:

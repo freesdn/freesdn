@@ -107,6 +107,7 @@ import {
 import { cn } from '@/lib/utils';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useMayWrite, useMayWriteAt, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { RightsNote } from './RightsNote';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -302,7 +303,7 @@ function SecurityBadge({ security }: { security: string }) {
 function BandBadge({ band }: { band: string }) {
   const { t } = useTranslation('network');
   return (
-    <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
       <Signal className="h-3 w-3" />
       {bandLabel(band, t)}
     </span>
@@ -406,8 +407,12 @@ function WifiFormDialog({
       setTab(found === 'password' ? 'security' : 'basic');
       return;
     }
+    // An empty password is left out, and so is one typed before a mode without a password was chosen: its field is gone.
+    const sendsPassword = !!formData.password && usesPassword(formData.security);
     if (!isEditing) {
-      onSubmit({ ...formData });
+      const newNetwork = { ...formData };
+      if (!sendsPassword) delete newNetwork.password;
+      onSubmit(newNetwork);
       return;
     }
     // Only what was changed is sent, for the server asks the controller for each field that is named: FreeSDN's record
@@ -418,7 +423,7 @@ function WifiFormDialog({
         .map(([field, value]) => [field, value ?? null] as const)
         .filter(([field, value]) => value !== (defaultData[field as keyof WifiNetworkCreate] ?? null)),
     );
-    if (!formData.password) delete submitData.password;
+    if (!sendsPassword) delete submitData.password;
     if (severalVlans && dropVlans) submitData.vlan_id = null;
     onSubmit(submitData);
   };
@@ -1344,17 +1349,17 @@ export default function WifiNetworksPage() {
                 </Badge>
               )}
             </div>
-            <div className="text-xs text-muted-foreground flex items-center gap-2">
+            <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-2">
               {vlanText(n) ? (
-                <span>{t('WifiNetworksPage.detail.vlanValue', { id: vlanText(n) })}</span>
+                <span className="whitespace-nowrap">{t('WifiNetworksPage.detail.vlanValue', { id: vlanText(n) })}</span>
               ) : (
-                <span>{t('WifiNetworksPage.form.placeholders.defaultVlan')}</span>
+                <span className="whitespace-nowrap">{t('WifiNetworksPage.form.placeholders.defaultVlan')}</span>
               )}
               {notTaken(n, t) && <span className="text-warning">{notTaken(n, t)}</span>}
               {n.wlan_group_name && (
                 <>
-                  <span className="text-muted-foreground/40" aria-hidden="true">·</span>
-                  <span>{n.wlan_group_name}</span>
+                  <span className="text-muted-foreground/40 max-sm:hidden" aria-hidden="true">·</span>
+                  <span className="whitespace-nowrap">{n.wlan_group_name}</span>
                 </>
               )}
             </div>
@@ -1471,6 +1476,7 @@ export default function WifiNetworksPage() {
             >
               <Trash2 className="mr-2 h-4 w-4" /> {t('WifiNetworksPage.actions.delete')}
             </DropdownMenuItem>
+            <RightsNote inMenu show={mayWrite && !mayWriteRow(n)} />
           </DropdownMenuContent>
         </DropdownMenu>
       ),

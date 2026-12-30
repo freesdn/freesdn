@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
+import { isDemoMode } from '@/demo/mode';
 import { useAuthStore } from '@/stores/authStore';
 import { requestReleaseBinaryDownload } from '@/lib/api/releaseBinaryDownload';
 import { beginReleaseOperationAction, type ReleaseCatalogueFilters } from '@/lib/api/releaseOperationTransport';
@@ -20,7 +21,7 @@ function presentationContext(): string {
     s._isHydrated, s._isAuthInitialized, s.isLoading, s.mfaPending, s.hasPermission('agent:admin')]);
 }
 type Observation = { generation: number; context: string; page: ReleaseCataloguePage; filters: ReleaseCatalogueFilters };
-type Notice = 'initial' | 'loading' | 'failed' | 'cancelled' | 'contextChanged' | 'filterChanged' | 'loaded';
+type Notice = 'initial' | 'loading' | 'failed' | 'demo' | 'cancelled' | 'contextChanged' | 'filterChanged' | 'loaded';
 type Active = { action: ReturnType<typeof beginReleaseOperationAction>; controller: AbortController };
 
 export function ReleaseCataloguePanel() {
@@ -75,7 +76,7 @@ export function ReleaseCataloguePanel() {
         setObservation({ generation: token, context: initial, page, filters: capturedFilters }); setNotice('loaded');
       }
     } catch {
-      if (alive.current && generation.current === token) { setObservation(undefined); setNotice('failed'); }
+      if (alive.current && generation.current === token) { setObservation(undefined); setNotice(isDemoMode ? 'demo' : 'failed'); }
     } finally {
       owned?.controller.abort(); owned?.action.dispose();
       if (alive.current && generation.current === token) { active.current = undefined; setBusy(false); }
@@ -117,23 +118,23 @@ export function ReleaseCataloguePanel() {
           <thead className="border-b bg-muted/40 [&_th]:whitespace-nowrap [&_th]:font-medium"><tr>{['identity', 'version', 'platform', 'agentType', 'organization', 'published', 'size', 'flags', 'metadata', 'download'].map(key =>
             <th scope="col" key={key}>{t(`ReleaseCataloguePanel.columns.${key}`)}</th>)}</tr></thead>
           <tbody className="divide-y">{visible.page.items.map(row => <tr key={row.id}>
-            <th scope="row"><code className="block w-40 break-all text-xs font-normal leading-5">{row.id}</code></th>
+            <th scope="row"><code className="block w-40 wrap-anywhere text-xs font-normal leading-5">{row.id}</code></th>
             <td className="whitespace-nowrap">{row.version}</td><td className="whitespace-nowrap">{row.platform}</td><td className="whitespace-nowrap">{row.agent_type}</td>
-            <td className="min-w-44 break-all font-mono text-xs leading-5">{row.organization_id ?? t('ReleaseCataloguePanel.platformScope')}</td>
+            <td className="min-w-44 wrap-anywhere font-mono text-xs leading-5">{row.organization_id ?? t('ReleaseCataloguePanel.platformScope')}</td>
             <td><time className="block min-w-40 break-words text-xs leading-5" dateTime={row.published_at} title={row.published_at}>{formatDateTime(new Date(row.published_at), 'dateTimeShort')}</time></td><td className="whitespace-nowrap tabular-nums" title={String(row.file_size)}>{formatBytes(row.file_size)}</td>
             <td className="whitespace-nowrap">{row.is_latest && <span>{t('ReleaseCataloguePanel.latest')} </span>}
               {row.is_prerelease && <span>{t('ReleaseCataloguePanel.prerelease')}</span>}</td>
-            <td><details><summary className="cursor-pointer whitespace-nowrap rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('ReleaseCataloguePanel.details')}</summary>
+            <td><details><summary aria-label={t('ReleaseCataloguePanel.detailsNamed', { name: `${row.version} ${row.platform} ${row.agent_type}` })} className="cursor-pointer whitespace-nowrap rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('ReleaseCataloguePanel.details')}</summary>
               <dl className="mt-3 min-w-56 max-w-sm space-y-2 [&_dt]:font-medium [&_dd]:break-words">
-                <dt>{t('ReleaseCataloguePanel.url')}</dt><dd className="break-all">{row.download_url}</dd>
+                <dt>{t('ReleaseCataloguePanel.url')}</dt><dd className="wrap-anywhere">{row.download_url}</dd>
                 <dt>SHA-256</dt><dd><code>{row.checksum_sha256}</code></dd>
-                <dt>{t('ReleaseCataloguePanel.signature')}</dt><dd className="break-all">{row.signature ?? t('ReleaseCataloguePanel.noSignature')}</dd>
+                <dt>{t('ReleaseCataloguePanel.signature')}</dt><dd className="wrap-anywhere">{row.signature ?? t('ReleaseCataloguePanel.noSignature')}</dd>
                 <dt>{t('ReleaseCataloguePanel.minimum')}</dt><dd>{row.min_backend_version || '-'}</dd>
                 <dt>{t('ReleaseCataloguePanel.downloads')}</dt><dd>{row.download_count}</dd>
                 <dt>{t('ReleaseCataloguePanel.notes')}</dt><dd className="whitespace-pre-wrap">{row.release_notes}</dd>
               </dl>
             </details></td>
-            <td><button className={`${buttonClassName} min-w-36`} type="button" onClick={() => {
+            <td><button className={`${buttonClassName} min-w-36`} type="button" aria-label={t('ReleaseCataloguePanel.downloadNamed', { name: `${row.version} ${row.platform} ${row.agent_type}` })} onClick={() => {
               // A -> B -> A in one React batch cannot reuse a stale row click.
               const current = () => alive.current && generation.current === visible.generation && presentationContext() === visible.context;
               try {

@@ -7,7 +7,7 @@ owned temporary comparison table and drops it; no durable schema repair, commit,
 file access, authorization or artifact reference grant. Call again after I/O.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
@@ -181,8 +181,16 @@ _DDL = (
 )
 
 
-def _table(schema: str | None, name: str, *, temporary: bool = False) -> sa.Table:
+def _table(
+    schema: str | None,
+    name: str,
+    *,
+    temporary: bool = False,
+    written: Mapping[str, str] | None = None,
+) -> sa.Table:
+    """``written``: the conditions as PostgreSQL itself writes them, by constraint or index."""
     metadata = sa.MetaData()
+    written = written or {}
     options: TemporaryTableOptions = (
         {"prefixes": ["TEMPORARY"], "postgresql_on_commit": "DROP"} if temporary else {}
     )
@@ -211,30 +219,21 @@ def _table(schema: str | None, name: str, *, temporary: bool = False) -> sa.Tabl
         sa.Column("last_transition_by", postgresql.UUID(as_uuid=True), nullable=False),
         sa.PrimaryKeyConstraint("operation_id", name="pk_agent_release_operations"),
         *(
-            sa.CheckConstraint(sql, name="ck_agent_release_operations_" + key)
-            for key, sql in _JOURNAL_CHECKS
+            sa.CheckConstraint(written.get(check, sql), name=check)
+            for check, sql in (
+                ("ck_agent_release_operations_" + key, sql) for key, sql in _JOURNAL_CHECKS
+            )
         ),
         schema=schema,
         **options,
     )
-    sa.Index(
-        "uq_release_operation_unresolved",
-        table.c.release_id,
-        unique=True,
-        postgresql_where=sa.text("phase IN ('reserved', 'prepared')"),
-    )
-    sa.Index(
-        "uq_release_operation_publish_identity",
-        table.c.release_id,
-        unique=True,
-        postgresql_where=sa.text("kind = 'publish'"),
-    )
-    sa.Index(
-        "uq_release_operation_owned_object",
-        table.c.artifact_id,
-        unique=True,
-        postgresql_where=sa.text("kind = 'publish' AND storage_kind = 'owned'"),
-    )
+    for index, column, condition in _JOURNAL_UNIQUE:
+        sa.Index(
+            index,
+            table.c[column],
+            unique=True,
+            postgresql_where=sa.text(written.get(index, condition)),
+        )
     sa.Index(
         "ix_release_operation_scope_phase",
         table.c.organization_id,
@@ -326,10 +325,41 @@ def _shape(
     return result
 
 
+def _rows(shape: CatalogueShape) -> list[tuple[Any, ...]]:
+    columns, constraints, indexes, policy = shape
+    return [
+        *(("column", *row) for row in columns),
+        *(("constraint", *row) for row in constraints),
+        *(("index", *row) for row in indexes),
+        ("table", *policy),
+    ]
+
+
+def _expected_shapes(connection: sa.Connection) -> list[list[tuple[Any, ...]]]:
+    """The journal's rows as a migration makes them, and as a restored dump makes them.
+
+    PostgreSQL writes a condition differently once it was dumped and read again:
+    ``ANY ((ARRAY['publish'::character varying])::text[])`` comes back as
+    ``ANY (ARRAY[('publish'::character varying)::text])``. A database that was ever
+    restored was refused for that, by the upgrade as well: the API never started
+    (E1610). So this server writes both itself, from the same frozen definition.
+    """
+    shapes: list[list[tuple[Any, ...]]] = []
+    written: dict[str, str] = {}
+    for _ in range(2):
+        name = "release_operation_expected_" + uuid4().hex
+        table = _table("pg_temp", name, temporary=True, written=written)
+        table.create(connection)
+        shape = _shape(connection, "pg_temp", (name,), [])[0]
+        table.drop(connection)
+        shapes.append(_rows(shape))
+        # The condition of a check is the fifth value of its row, of an index the fourteenth.
+        written = {row[0]: row[4] for row in shape[1] if row[4] is not None}
+        written |= {row[0]: row[13] for row in shape[2] if row[13] is not None}
+    return shapes
+
+
 def _verify_journal(connection: sa.Connection) -> None:
-    name = "release_operation_expected_" + uuid4().hex
-    temporary = _table("pg_temp", name, temporary=True)
-    temporary.create(connection)
     persistence: str = connection.execute(
         sa.text(
             "SELECT relpersistence::text FROM pg_class WHERE oid='agents.agent_release_operations'::regclass"
@@ -337,8 +367,10 @@ def _verify_journal(connection: sa.Connection) -> None:
     ).scalar_one()
     if persistence != "p":
         raise RuntimeError("Release operation history must be a logged permanent table")
-    if _shape(connection, "agents", ("agent_release_operations",), []) != _shape(
-        connection, "pg_temp", (name,), []
+    found = _rows(_shape(connection, "agents", ("agent_release_operations",), [])[0])
+    made, restored = _expected_shapes(connection)
+    if len(found) != len(made) or any(
+        row not in (one, other) for row, one, other in zip(found, made, restored, strict=True)
     ):
         raise RuntimeError(
             "Release operation schema differs from frozen definition; preserve for recovery"
@@ -407,8 +439,18 @@ def _verify_journal(connection: sa.Connection) -> None:
     ]
     if [tuple(row) for row in triggers] != expected_triggers:
         raise RuntimeError("Release operation trigger differs from frozen definition")
-    temporary.drop(connection)
 
+
+#: The partial unique indexes: name, column and condition.
+_JOURNAL_UNIQUE = (
+    ("uq_release_operation_unresolved", "release_id", "phase IN ('reserved', 'prepared')"),
+    ("uq_release_operation_publish_identity", "release_id", "kind = 'publish'"),
+    (
+        "uq_release_operation_owned_object",
+        "artifact_id",
+        "kind = 'publish' AND storage_kind = 'owned'",
+    ),
+)
 
 _JOURNAL_CHECKS = (
     ("format", "format_version = 1"),

@@ -12,12 +12,16 @@
  *   /firewall/rules         → Firewall rules (local DB)
  *   /firewall/nat-rules     → NAT translation rules
  *   /firewall/vpn           → VPN tunnels
- *   /firewall/ids           → IDS/IPS alerts
- *   /firewall/logs          → Firewall traffic logs
+ *
+ * /firewall/ids and /firewall/logs were tabs until 27.01: they showed two lists of FreeSDN's own that nothing fills, so
+ * an empty tab read as "all clear" (owner, 2026-12-29). Old links open the dashboard, which says where a gateway's live
+ * IDS alerts and logs are.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { hostPort } from '@/lib/hostUrl';
+import { connectionReason } from '@/lib/connectionReason';
+import { useControllerLogin } from '@/hooks/useControllerLogin';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { gatewayHostValid, gatewayPortValid } from './gatewayAddress';
@@ -27,7 +31,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   Shield,
-  ShieldAlert,
   Network,
   Globe,
   Lock,
@@ -50,10 +53,8 @@ import {
   WifiOff,
   Ban,
   BarChart3,
-  FileText,
   Zap,
   GitMerge,
-  Loader2,
 } from 'lucide-react';
 import { useMayWrite, useMayWriteAt, useSiteLimited, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
@@ -120,7 +121,7 @@ import {
 } from './gatewayCredentials';
 import { forgetGatewayLists } from '@/lib/api/deviceLists';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatLocale } from '@/lib/formatLocale';
 import { relativeTimeOrNever } from '@/lib/relativeTime';
 import { passedTestToast, testResultLine } from './gatewayTestResultLine';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
@@ -194,43 +195,6 @@ interface VPNTunnel {
   created_at?: string;
 }
 
-interface IDSAlert {
-  id: string;
-  device_id?: string;
-  signature_id?: string;
-  signature_name: string;
-  category?: string;
-  severity: 'critical' | 'high' | 'medium' | 'low';
-  source_ip: string;
-  dest_ip: string;
-  source_port?: number;
-  dest_port?: number;
-  protocol?: string;
-  action_taken?: string;
-  timestamp: string;
-  is_acknowledged: boolean;
-  acknowledged_by?: string;
-  acknowledged_at?: string;
-}
-
-interface FirewallLog {
-  id: string;
-  device_id?: string;
-  rule_id?: string;
-  timestamp: string;
-  source_ip: string;
-  source_port?: number;
-  dest_ip: string;
-  dest_port?: number;
-  source_zone?: string;
-  dest_zone?: string;
-  protocol: string;
-  action: string;
-  bytes_sent?: number;
-  bytes_received?: number;
-  application?: string;
-}
-
 // =============================================================================
 // Badge Components
 // =============================================================================
@@ -269,19 +233,6 @@ function VPNStatusBadge({ status }: { status: string }) {
       {label}
     </Badge>
   );
-}
-
-function SeverityBadge({ severity }: { severity: string }) {
-  const { t } = useTranslation('firewall');
-  const config: Record<string, { label: string; className: string }> = {
-    critical: { label: t('FirewallPage.severity.critical'), className: 'bg-destructive text-destructive-foreground' },
-    high: { label: t('FirewallPage.severity.high'), className: 'border border-destructive/30 bg-destructive/10 text-destructive' },
-    medium: { label: t('FirewallPage.severity.medium'), className: 'bg-warning text-warning-foreground' },
-    low: { label: t('FirewallPage.severity.low'), className: 'bg-info text-info-foreground' },
-    info: { label: t('FirewallPage.severity.info'), className: 'bg-secondary text-secondary-foreground' },
-  };
-  const { label, className } = config[severity] || config.info;
-  return <Badge className={className}>{label}</Badge>;
 }
 
 /** The vendor in its one brand colour (the shared registry; this page had its own, different colours). */
@@ -366,6 +317,7 @@ function AddGatewayDialog({
   const siteLabel = siteLimited ? t('FirewallPage.fields.siteLocation') : t('FirewallPage.fields.siteLocationOptional');
 
   const [form, setForm] = useState(INITIAL_GATEWAY_FORM);
+  const vendorLogin = useControllerLogin(form.vendor);
   const [authMode, setAuthMode] = useState<GatewayAuthMode | null>(null);
   const [showSecret, setShowSecret] = useState(false);
   const [hasCurrentTest, setHasCurrentTest] = useState(false);
@@ -519,8 +471,9 @@ function AddGatewayDialog({
                 value={form.host}
                 onChange={(e) => updateField('host', e.target.value)}
                 aria-invalid={form.host.trim() !== '' && !isValidHost}
+                aria-describedby={form.host.trim() !== '' && !isValidHost ? 'gw_host_error' : undefined}
               />
-              {form.host.trim() !== '' && !isValidHost && <p className="text-xs text-destructive">{t('AddGatewayPage.credentials.hostError')}</p>}
+              {form.host.trim() !== '' && !isValidHost && <p id="gw_host_error" className="text-xs text-destructive">{t('AddGatewayPage.credentials.hostError')}</p>}
             </div>
             <div className="grid gap-2">
               <Label htmlFor="gw_port">{t('FirewallPage.fields.port')}</Label>
@@ -531,8 +484,9 @@ function AddGatewayDialog({
                 value={form.port}
                 onChange={(e) => updateField('port', e.target.value)}
                 aria-invalid={!isValidPort}
+                aria-describedby={!isValidPort ? 'gw_port_error' : undefined}
               />
-              {!isValidPort && <p className="text-xs text-destructive">{t('AddGatewayPage.credentials.portError')}</p>}
+              {!isValidPort && <p id="gw_port_error" className="text-xs text-destructive">{t('AddGatewayPage.credentials.portError')}</p>}
             </div>
           </div>
 
@@ -584,6 +538,7 @@ function AddGatewayDialog({
           {/* Credentials · OPNsense (API key + secret) */}
           {authMode === 'api_key_secret' && (
             <>
+              {vendorLogin.hint && <p className="text-xs text-muted-foreground">{vendorLogin.hint}</p>}
               <div className="grid gap-2">
                 <Label htmlFor="gw_api_key">{t('FirewallPage.fields.apiKey')}</Label>
                 <Input
@@ -616,6 +571,7 @@ function AddGatewayDialog({
           {/* Credentials · username + password (MikroTik, OpenWrt, pfSense local user) */}
           {authMode === 'basic' && (
             <>
+              {form.vendor !== 'pfsense' && vendorLogin.hint && <p className="text-xs text-muted-foreground">{vendorLogin.hint}</p>}
               <div className="grid gap-2">
                 <Label htmlFor="gw_username">{t('FirewallPage.fields.username')}</Label>
                 <Input
@@ -678,27 +634,29 @@ function AddGatewayDialog({
           )}
 
           {/* Test connection result */}
-          {hasCurrentTest && !isTesting && testResult && (
-            <Card className={cn(testResult.success ? 'border-success/50' : 'border-destructive/50')}>
-              <CardContent noOffset className="py-3">
-                <div className="flex items-center gap-2">
-                  {testResult.success ? (
-                    <CheckCircle className="h-5 w-5 text-success" />
-                  ) : (
-                    <XCircle className="h-5 w-5 text-destructive" />
-                  )}
-                  <div>
-                    <p className="text-sm font-medium">{testResult.message}</p>
-                    {testResult.hostname && (
-                      <p className="text-xs text-muted-foreground">
-                        {testResultLine(testResult)}
-                      </p>
+          <div role="status" className="contents">
+            {hasCurrentTest && !isTesting && testResult && (
+              <Card className={cn(testResult.success ? 'border-success/50' : 'border-destructive/50')}>
+                <CardContent noOffset className="py-3">
+                  <div className="flex items-center gap-2">
+                    {testResult.success ? (
+                      <CheckCircle className="h-5 w-5 text-success" />
+                    ) : (
+                      <XCircle className="h-5 w-5 text-destructive" />
                     )}
+                    <div>
+                      <p className="text-sm font-medium">{connectionReason(t, testResult.message, form.vendor)}</p>
+                      {testResult.hostname && (
+                        <p className="text-xs text-muted-foreground">
+                          {testResultLine(testResult)}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
-          )}
+                </CardContent>
+              </Card>
+            )}
+          </div>
         </div>
 
         <DialogFooter className="gap-2">
@@ -957,8 +915,9 @@ function EditGatewayDialog({
                 value={form.host}
                 onChange={(e) => updateField('host', e.target.value)}
                 aria-invalid={form.host.trim() !== '' && !isValidHost}
+                aria-describedby={form.host.trim() !== '' && !isValidHost ? 'edit_gw_host_error' : undefined}
               />
-              {form.host.trim() !== '' && !isValidHost && <p className="text-xs text-destructive">{t('AddGatewayPage.credentials.hostError')}</p>}
+              {form.host.trim() !== '' && !isValidHost && <p id="edit_gw_host_error" className="text-xs text-destructive">{t('AddGatewayPage.credentials.hostError')}</p>}
             </div>
             <div className="grid gap-2">
               <Label htmlFor="edit_gw_port">{t('FirewallPage.fields.port')}</Label>
@@ -969,8 +928,9 @@ function EditGatewayDialog({
                 value={form.port}
                 onChange={(e) => updateField('port', e.target.value)}
                 aria-invalid={!isValidPort}
+                aria-describedby={!isValidPort ? 'edit_gw_port_error' : undefined}
               />
-              {!isValidPort && <p className="text-xs text-destructive">{t('AddGatewayPage.credentials.portError')}</p>}
+              {!isValidPort && <p id="edit_gw_port_error" className="text-xs text-destructive">{t('AddGatewayPage.credentials.portError')}</p>}
             </div>
           </div>
 
@@ -1178,27 +1138,29 @@ function EditGatewayDialog({
           </div>
 
           {/* Test connection result */}
-          {test.result && (
-            <Card className={cn(test.result.success ? 'border-success/50' : 'border-destructive/50')}>
-              <CardContent noOffset className="py-3">
-                <div className="flex items-center gap-2">
-                  {test.result.success ? (
-                    <CheckCircle className="h-5 w-5 text-success" />
-                  ) : (
-                    <XCircle className="h-5 w-5 text-destructive" />
-                  )}
-                  <div>
-                    <p className="text-sm font-medium">{test.result.message}</p>
-                    {test.result.hostname && (
-                      <p className="text-xs text-muted-foreground">
-                        {testResultLine(test.result)}
-                      </p>
+          <div role="status" className="contents">
+            {test.result && (
+              <Card className={cn(test.result.success ? 'border-success/50' : 'border-destructive/50')}>
+                <CardContent noOffset className="py-3">
+                  <div className="flex items-center gap-2">
+                    {test.result.success ? (
+                      <CheckCircle className="h-5 w-5 text-success" />
+                    ) : (
+                      <XCircle className="h-5 w-5 text-destructive" />
                     )}
+                    <div>
+                      <p className="text-sm font-medium">{connectionReason(t, test.result.message, gateway.vendor)}</p>
+                      {test.result.hostname && (
+                        <p className="text-xs text-muted-foreground">
+                          {testResultLine(test.result)}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
-          )}
+                </CardContent>
+              </Card>
+            )}
+          </div>
           {testNeedsCredentials && (
             <p id="edit_gw_test_hint" className="text-xs text-muted-foreground">
               {t(moves ? 'FirewallPage.editDialog.testNeedsCredentials' : 'FirewallPage.editDialog.testNeedsWholeSet')}
@@ -1244,8 +1206,6 @@ const TAB_PATHS: Record<string, string> = {
   rules: '/firewall/rules',
   'nat-rules': '/firewall/nat-rules',
   vpn: '/firewall/vpn',
-  ids: '/firewall/ids',
-  logs: '/firewall/logs',
   orchestration: '/firewall/orchestration',
 };
 
@@ -1280,10 +1240,10 @@ export default function FirewallPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('firewall');
-  // The server's own rules: gateways (modules/firewall/gateway_api.py) and alerts (modules/firewall/api.py).
+  // The server's own rules: gateways (modules/firewall/gateway_api.py).
   const mayWrite = useMayWrite('firewall.manage_rules');
-  const mayWriteAlerts = useMayWrite('firewall.manage_ids');
-  // A gateway's row goes by its own site; deleting removes a record, which takes an "admin" level there.
+  // The row of a gateway goes by its own site; deleting a gateway removes a record, which takes an
+  // "admin" level there.
   const mayWriteAt = useMayWriteAt();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1326,8 +1286,8 @@ export default function FirewallPage() {
   });
 
   const siteFilter = selectedSiteId ? { site_id: selectedSiteId } : {};
-  // A list only the dashboard and its own tab show refreshes only there (the logs refreshed every 10 s behind every
-  // tab). Rules, VPN and alert counts stay live: the page header shows them on every tab.
+  // A list only the dashboard and its own tab show refreshes only there. Rules and VPN counts stay live: the page header
+  // shows them on every tab.
   const showsList = (tab: string) => activeTab === 'dashboard' || activeTab === tab;
 
   // Rules
@@ -1355,26 +1315,6 @@ export default function FirewallPage() {
     queryKey: ['fw-vpn-stats', { siteId: selectedSiteId }],
     queryFn: () => firewallApi.getVPNStats(siteFilter),
     refetchInterval: pollUntilFinal(15_000),
-  });
-
-  // IDS
-  const { data: alertsRes, isLoading: alertsLoading, isFetching: alertsFetching, error: alertsLoadError, isError: alertsError, refetch: refetchAlerts } = useQuery({
-    queryKey: ['fw-alerts', { siteId: selectedSiteId }],
-    queryFn: () => firewallApi.getAlerts({ limit: 500, ...siteFilter }),
-    refetchInterval: showsList('ids') ? 15_000 : false,
-  });
-
-  const { data: alertStatsRes, isLoading: alertStatsLoading, isError: alertStatsError, refetch: refetchAlertStats } = useQuery({
-    queryKey: ['fw-alert-stats', { siteId: selectedSiteId }],
-    queryFn: () => firewallApi.getAlertStats(siteFilter),
-    refetchInterval: pollUntilFinal(15_000),
-  });
-
-  // Logs
-  const { data: logsRes, isLoading: logsLoading, isFetching: logsFetching, error: logsLoadError, isError: logsError, refetch: refetchLogs } = useQuery({
-    queryKey: ['fw-logs', { siteId: selectedSiteId }],
-    queryFn: () => firewallApi.getLogs({ limit: 200, ...siteFilter }),
-    refetchInterval: showsList('logs') ? 10_000 : false,
   });
 
   // Sites (for gateway assignment dropdown)
@@ -1431,15 +1371,19 @@ export default function FirewallPage() {
     },
   });
 
+  // A sync or a test changes a gateway's status: its row, and the counts above the list.
+  const rereadGateways = () =>
+    ['fw-gateways', 'fw-gateways-summary'].forEach((key) => void queryClient.invalidateQueries({ queryKey: [key] }));
+
   const syncGatewayMutation = useMutation({
     // The sync runs inline; a failed one answers 200 with status "failed" and reads as failed.
     mutationFn: (id: string) => gatewayApi.triggerSync(id, false).then(throwIfSyncFailed),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
+      rereadGateways();
       toast({ title: t('FirewallPage.toast.syncDone') });
     },
     onError: (err: any) => {
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
+      rereadGateways();
       toast({ title: t('FirewallPage.toast.syncFailed'), description: getApiErrorMessage(err, t('FirewallPage.toast.operationFailed')), variant: 'destructive' });
     },
   });
@@ -1459,27 +1403,12 @@ export default function FirewallPage() {
       if (r.success) {
         toast(passedTestToast(t('FirewallPage.toast.connectionOk'), { ...r, hostname: r.hostname || t('FirewallPage.toast.gatewayFallback') }));
       } else {
-        toast({ title: t('FirewallPage.toast.connectionFailed'), description: r.message, variant: 'destructive' });
+        toast({ title: t('FirewallPage.toast.connectionFailed'), description: connectionReason(t, r.message, r.vendor), variant: 'destructive' });
       }
-      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
+      rereadGateways();
     },
     onError: (err: any) => {
       toast({ title: t('FirewallPage.toast.testFailed'), description: getApiErrorMessage(err, t('FirewallPage.toast.connectionTestFailed')), variant: 'destructive' });
-    },
-  });
-
-  // ─────────────────────────────────────────────────────────────────
-  // IDS Mutations
-  // ─────────────────────────────────────────────────────────────────
-
-  const acknowledgeMutation = useMutation({
-    mutationFn: (id: string) => firewallApi.acknowledgeAlert(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['fw-alerts'] });
-      queryClient.invalidateQueries({ queryKey: ['fw-alert-stats'] });
-    },
-    onError: (err: any) => {
-      toast({ title: t('FirewallPage.toast.errorTitle'), description: getApiErrorMessage(err, t('FirewallPage.toast.operationFailed')), variant: 'destructive' });
     },
   });
 
@@ -1491,43 +1420,31 @@ export default function FirewallPage() {
   const gateways: GatewayConnection[] = Array.isArray(rawGateways) ? rawGateways : rawGateways?.items ?? [];
   const gatewaysTotal = Array.isArray(rawGateways) ? gateways.length : rawGateways?.total ?? gateways.length;
   const summary: GatewaySummary | null = summaryRes?.data ?? null;
+  // A gateway nobody has asked yet is "Unknown" in its row, and the server counts it as `never_asked`, not as offline.
+  const neverAsked = summary?.never_asked ?? 0;
+  const offline = summary?.offline ?? 0;
   const rawRules = rulesRes?.data;
   const rules: FirewallRule[] = Array.isArray(rawRules) ? rawRules : rawRules?.items ?? [];
   const rawNat = natRes?.data;
   const natRules: NATRule[] = Array.isArray(rawNat) ? rawNat : rawNat?.items ?? [];
-  // The rules, NAT and log reads are capped (500, 500, 200); a reply's total says how many the server holds.
+  // The rules and NAT reads are capped (500 each); a reply's total says how many the server holds.
   const rulesTotal = Array.isArray(rawRules) ? rules.length : rawRules?.total ?? rules.length;
   const natTotal = Array.isArray(rawNat) ? natRules.length : rawNat?.total ?? natRules.length;
   const rawVpn = vpnRes?.data;
   const vpnTunnels: VPNTunnel[] = Array.isArray(rawVpn) ? rawVpn : rawVpn?.items ?? [];
   const vpnTotal = Array.isArray(rawVpn) ? vpnTunnels.length : rawVpn?.total ?? vpnTunnels.length;
   const vpnStats = vpnStatsRes?.data ?? { total: vpnTunnels.length, up: 0, down: 0, error: 0 };
-  const rawAlerts = alertsRes?.data;
-  const alerts: IDSAlert[] = Array.isArray(rawAlerts) ? rawAlerts : rawAlerts?.items ?? [];
-  const alertsTotal = Array.isArray(rawAlerts) ? alerts.length : rawAlerts?.total ?? alerts.length;
-  const alertStats = alertStatsRes?.data ?? {
-    total: alerts.length,
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-    unacknowledged: alerts.filter((a) => !a.is_acknowledged).length,
-  };
-  const rawLogs = logsRes?.data;
-  const logs: FirewallLog[] = Array.isArray(rawLogs) ? rawLogs : rawLogs?.items ?? [];
-  const logsTotal = Array.isArray(rawLogs) ? logs.length : rawLogs?.total ?? logs.length;
 
   // A count whose answer has not arrived reads "-", not 0: a header of zeros while the replies are on their way
   // said "no gateways, no rules" about a busy firewall. A read that failed has no answer either (2026-12-08: a
-  // failed stats read showed 0 tunnels up and 0 critical alerts).
+  // failed stats read showed 0 tunnels up).
   const countOrPending = (loading: boolean, value: number): number | string => (loading ? '-' : value);
-  // Rules, NAT, VPN, IDS and logs are FreeSDN's own tables, and no gateway sync fills them: without a single record a
+  // Rules, NAT and VPN are FreeSDN's own tables, and no gateway sync fills them: without a single record a
   // count says nothing about the gateways, so it is no number either.
   const recordCount = (unknown: boolean, records: number, value: number): number | string =>
     (unknown || records === 0 ? '-' : value);
   const ownRecords = t('FirewallPage.records.card');
   const vpnRecords = vpnStats.total ?? vpnTunnels.length;
-  const alertRecords = alertStats.total ?? alerts.length;
   const notSynced = (
     <>
       {t('FirewallPage.records.notSynced')}{' '}
@@ -1537,10 +1454,9 @@ export default function FirewallPage() {
     </>
   );
   const vpnStatsUnknown = vpnStatsLoading || vpnStatsError;
-  const alertStatsUnknown = alertStatsLoading || alertStatsError;
 
   const hasQueryError =
-    gatewaysError || rulesError || natError || vpnError || alertsError || logsError || summaryError || vpnStatsError || alertStatsError;
+    gatewaysError || rulesError || natError || vpnError || summaryError || vpnStatsError;
 
   // Filtered gateways (vendor dropdown only · text search handled by DataTable)
   const filteredGateways = vendorFilter === 'all'
@@ -1612,7 +1528,7 @@ export default function FirewallPage() {
       cell: (gw) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
+            <Button aria-label={t('GatewayWords.row.actionsFor', { name: gw.name })} title={t('common:moreActions')} variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onClick={() => navigate(`/firewall/gateways/${gw.id}`)}>
@@ -1666,7 +1582,7 @@ export default function FirewallPage() {
       cell: (rule) => (
         <div>
           <div className="font-medium">{rule.name}</div>
-          {rule.description && <div title={rule.description} className="text-xs text-muted-foreground truncate max-w-xs">{rule.description}</div>}
+          {rule.description && <div title={rule.description} className="text-xs text-muted-foreground truncate max-w-56 2xl:max-w-xs">{rule.description}</div>}
         </div>
       ),
     },
@@ -1684,6 +1600,8 @@ export default function FirewallPage() {
     {
       id: 'arrow',
       header: '',
+      className: 'px-0',
+      headerClassName: 'px-0',
       cell: () => <ArrowRight className="h-4 w-4 text-muted-foreground" />,
     },
     {
@@ -1722,22 +1640,6 @@ export default function FirewallPage() {
       id: 'hits',
       header: t('FirewallPage.ruleColumns.hits'),
       cell: (rule) => <span className="text-sm font-mono text-muted-foreground">{rule.hit_count?.toLocaleString(formatLocale()) ?? 0}</span>,
-    },
-    {
-      id: 'actions',
-      header: '',
-      cell: () => (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {/* Read-only since 2026-12-08 (owner): the rule book is being retired, so its rows are neither edited
-                nor deleted here; a later release removes the tab. */}
-            <DropdownMenuItem onClick={() => navigate('/firewall/logs')}><Eye className="h-4 w-4 mr-2" />{t('FirewallPage.actions.viewLogs')}</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ),
     },
   ];
 
@@ -1860,6 +1762,7 @@ export default function FirewallPage() {
     {
       id: 'traffic',
       header: t('FirewallPage.vpnColumns.traffic'),
+      className: 'whitespace-nowrap',
       cell: (tunnel) => (
         <div className="text-sm text-muted-foreground">
           <span className="text-success">↓{formatBytes(tunnel.bytes_in)}</span>
@@ -1884,138 +1787,6 @@ export default function FirewallPage() {
   ];
 
   // ─────────────────────────────────────────────────────────────────
-  // Alert Columns
-  // ─────────────────────────────────────────────────────────────────
-
-  const alertColumns: DataTableColumn<IDSAlert>[] = [
-    {
-      id: 'severity',
-      header: t('FirewallPage.alertColumns.severity'),
-      cell: (a) => <SeverityBadge severity={a.severity} />,
-    },
-    {
-      id: 'time',
-      header: t('FirewallPage.alertColumns.time'),
-      cell: (a) => <span className="text-sm text-muted-foreground">{formatDateTime(new Date(a.timestamp))}</span>,
-    },
-    {
-      id: 'alert',
-      header: t('FirewallPage.alertColumns.alert'),
-      cell: (a) => (
-        <div>
-          <div className="font-medium">{a.signature_name}</div>
-          {a.category && <div className="text-xs text-muted-foreground">{a.category}</div>}
-        </div>
-      ),
-    },
-    {
-      id: 'source',
-      header: t('FirewallPage.alertColumns.source'),
-      cell: (a) => (
-        <div>
-          <code className="text-sm">{a.source_ip}</code>
-          {a.source_port && <span className="text-xs text-muted-foreground">:{a.source_port}</span>}
-        </div>
-      ),
-    },
-    {
-      id: 'destination',
-      header: t('FirewallPage.alertColumns.destination'),
-      cell: (a) => (
-        <div>
-          <code className="text-sm">{a.dest_ip}</code>
-          {a.dest_port && <span className="text-xs text-muted-foreground">:{a.dest_port}</span>}
-        </div>
-      ),
-    },
-    {
-      id: 'status',
-      header: t('FirewallPage.alertColumns.status'),
-      cell: (a) => (
-        a.is_acknowledged ? (
-          <Badge variant="outline" className="bg-muted-foreground/10 text-muted-foreground">{t('FirewallPage.alertStatus.acknowledged')}</Badge>
-        ) : (
-          <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20">{t('FirewallPage.alertStatus.open')}</Badge>
-        )
-      ),
-    },
-    {
-      id: 'actions',
-      header: '',
-      cell: (a) => (
-        <div className="flex items-center gap-2">
-          {!a.is_acknowledged && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => acknowledgeMutation.mutate(a.id)}
-              disabled={!mayWriteAlerts || acknowledgeMutation.isPending}
-            >
-              {acknowledgeMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('FirewallPage.actions.acknowledge')}
-            </Button>
-          )}
-        </div>
-      ),
-    },
-  ];
-
-  // ─────────────────────────────────────────────────────────────────
-  // Log Columns
-  // ─────────────────────────────────────────────────────────────────
-
-  const logColumns: DataTableColumn<FirewallLog>[] = [
-    {
-      id: 'time',
-      header: t('FirewallPage.logColumns.time'),
-      cell: (l) => <span className="text-sm text-muted-foreground font-mono">{formatDateTime(new Date(l.timestamp))}</span>,
-    },
-    {
-      id: 'action',
-      header: t('FirewallPage.logColumns.action'),
-      cell: (l) => <ActionBadge action={l.action} />,
-    },
-    {
-      id: 'protocol',
-      header: t('FirewallPage.logColumns.proto'),
-      cell: (l) => <Badge variant="secondary">{(l.protocol || 'ANY').toUpperCase()}</Badge>,
-    },
-    {
-      id: 'source',
-      header: t('FirewallPage.logColumns.source'),
-      cell: (l) => (
-        <div>
-          <code className="text-sm">{l.source_ip}</code>
-          {l.source_port && <span className="text-xs text-muted-foreground">:{l.source_port}</span>}
-          {l.source_zone && <div className="text-xs text-muted-foreground">{l.source_zone}</div>}
-        </div>
-      ),
-    },
-    {
-      id: 'destination',
-      header: t('FirewallPage.logColumns.destination'),
-      cell: (l) => (
-        <div>
-          <code className="text-sm">{l.dest_ip}</code>
-          {l.dest_port && <span className="text-xs text-muted-foreground">:{l.dest_port}</span>}
-          {l.dest_zone && <div className="text-xs text-muted-foreground">{l.dest_zone}</div>}
-        </div>
-      ),
-    },
-    {
-      id: 'bytes',
-      header: t('FirewallPage.logColumns.bytes'),
-      cell: (l) => (
-        <div className="text-sm text-muted-foreground font-mono">
-          {(l.bytes_sent || l.bytes_received)
-            ? <><span className="text-success">↓{formatBytes(l.bytes_received)}</span>{' / '}<span className="text-info">↑{formatBytes(l.bytes_sent)}</span></>
-            : '-'
-          }
-        </div>
-      ),
-    },
-  ];
-
-  // ─────────────────────────────────────────────────────────────────
   // Tab: Dashboard
   // ─────────────────────────────────────────────────────────────────
 
@@ -2024,6 +1795,7 @@ export default function FirewallPage() {
       {/* Gateway summary */}
       <div>
         <h2 className="text-lg font-semibold mb-3">{t('FirewallPage.dashboard.gatewayIntegrations')}</h2>
+        {gateways.length > 0 && <p className="-mt-2 mb-3 text-sm text-muted-foreground">{t('FirewallPage.dashboard.liveHint')}</p>}
         {gateways.length === 0 && gatewaysLoading ? (
           <Skeleton className="h-24 w-full" />
         ) : gateways.length === 0 && gatewaysError ? (
@@ -2082,7 +1854,7 @@ export default function FirewallPage() {
       <div>
         <h2 className="text-lg font-semibold mb-3">{t('FirewallPage.dashboard.securityOverview')}</h2>
         <StatsGrid
-          columns={4}
+          columns={3}
           stats={[
             { title: t('FirewallPage.stats.firewallRules'), value: recordCount(rulesLoading || rulesError, rulesTotal, rulesTotal), icon: Shield, variant: 'primary', description: ownRecords },
             { title: t('FirewallPage.stats.natRules'), value: recordCount(natLoading || natError, natTotal, natTotal), icon: Network, variant: 'primary', description: ownRecords },
@@ -2093,48 +1865,9 @@ export default function FirewallPage() {
               icon: Lock,
               variant: 'success',
             },
-            {
-              title: t('FirewallPage.stats.idsAlerts'),
-              value: recordCount(alertStatsUnknown, alertRecords, alertStats.unacknowledged ?? 0),
-              description: ownRecords,
-              icon: ShieldAlert,
-              variant: (alertStats.critical ?? 0) > 0 ? 'destructive' : 'warning',
-            },
           ]}
         />
       </div>
-
-      {/* Recent alerts */}
-      {alerts.length > 0 && (
-        <Card className="border-border/50">
-          <CardHeader className="pb-4">
-            <CardTitle>{t('FirewallPage.dashboard.recentAlerts')}</CardTitle>
-          </CardHeader>
-            <DataTable
-              data={alerts.filter((a) => !a.is_acknowledged).slice(0, 5)}
-              columns={alertColumns}
-              searchable={false}
-              itemName={t('FirewallPage.itemNames.alerts')}
-              embedded
-            />
-        </Card>
-      )}
-
-      {/* Recent logs */}
-      {logs.length > 0 && (
-        <Card className="border-border/50">
-          <CardHeader className="pb-4">
-            <CardTitle>{t('FirewallPage.dashboard.recentTraffic')}</CardTitle>
-          </CardHeader>
-            <DataTable
-              data={logs.slice(0, 10)}
-              columns={logColumns}
-              searchable={false}
-              itemName={t('FirewallPage.itemNames.logEntries')}
-              embedded
-            />
-        </Card>
-      )}
     </div>
   );
 
@@ -2172,9 +1905,10 @@ export default function FirewallPage() {
             { title: t('FirewallPage.stats.online'), value: summary.online, icon: Wifi, variant: 'success' },
             {
               title: t('FirewallPage.stats.offline'),
-              value: summary.offline,
+              value: offline,
+              description: neverAsked > 0 ? t('FirewallPage.stats.neverAsked', { count: neverAsked }) : undefined,
               icon: WifiOff,
-              variant: summary.offline > 0 ? 'destructive' : 'default',
+              variant: offline > 0 ? 'destructive' : 'default',
             },
             {
               title: t('FirewallPage.stats.syncOk'),
@@ -2226,7 +1960,7 @@ export default function FirewallPage() {
               </Button>
             </CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={() => refetchRules()} disabled={rulesFetching}>
+          <Button variant="outline" size="sm" onClick={() => refetchRules()} busy={rulesFetching}>
             <RefreshCw className={cn('h-4 w-4 mr-2', rulesFetching && 'animate-spin')} />
             {t('FirewallPage.actions.refresh')}
           </Button>
@@ -2242,6 +1976,8 @@ export default function FirewallPage() {
           searchPlaceholder={t('FirewallPage.rules.searchPlaceholder')}
           itemName={t('FirewallPage.itemNames.firewallRules')}
           embedded
+          // Nine columns: at the wide size the last digits of the hits stood outside the card, and 4,812,944 read "4,812,9".
+          density="compact"
         />
       </Card>
     </div>
@@ -2259,7 +1995,7 @@ export default function FirewallPage() {
             <CardTitle>{t('FirewallPage.nat.title')}</CardTitle>
             <CardDescription>{notSynced}</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={() => refetchNat()} disabled={natFetching}>
+          <Button variant="outline" size="sm" onClick={() => refetchNat()} busy={natFetching}>
             <RefreshCw className={cn('h-4 w-4 mr-2', natFetching && 'animate-spin')} />
             {t('FirewallPage.actions.refresh')}
           </Button>
@@ -2320,7 +2056,7 @@ export default function FirewallPage() {
             <CardDescription>{t('FirewallPage.vpn.description')}</CardDescription>
             <CardDescription>{notSynced}</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={() => refetchVpn()} disabled={vpnFetching}>
+          <Button variant="outline" size="sm" onClick={() => refetchVpn()} busy={vpnFetching}>
             <RefreshCw className={cn('h-4 w-4 mr-2', vpnFetching && 'animate-spin')} />
             {t('FirewallPage.actions.refresh')}
           </Button>
@@ -2335,93 +2071,6 @@ export default function FirewallPage() {
           searchable
           searchPlaceholder={t('FirewallPage.vpn.searchPlaceholder')}
           itemName={t('FirewallPage.itemNames.vpnTunnels')}
-          embedded
-        />
-      </Card>
-    </div>
-  );
-
-  // ─────────────────────────────────────────────────────────────────
-  // Tab: IDS
-  // ─────────────────────────────────────────────────────────────────
-
-  const renderIDS = () => (
-    <div className="space-y-6">
-      {/* Alert stats */}
-      <StatsGrid
-        columns={5}
-        isLoading={alertStatsLoading}
-        stats={[
-          { title: t('FirewallPage.stats.totalAlerts'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.total), icon: ShieldAlert, variant: 'warning' },
-          {
-            title: t('FirewallPage.stats.critical'),
-            value: recordCount(alertStatsUnknown, alertRecords, alertStats.critical ?? 0),
-            icon: AlertTriangle,
-            variant: (alertStats.critical ?? 0) > 0 ? 'destructive' : 'default',
-          },
-          { title: t('FirewallPage.stats.high'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.high ?? 0), icon: AlertCircle, variant: 'warning' },
-          { title: t('FirewallPage.stats.medium'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.medium ?? 0), icon: AlertCircle, variant: 'warning' },
-          { title: t('FirewallPage.stats.unacknowledged'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.unacknowledged ?? 0), icon: Eye, variant: 'primary' },
-        ]}
-      />
-
-      <Card className="border-border/50">
-        <CardHeader className="pb-4 flex flex-row items-center justify-between gap-4">
-          <div>
-            <CardTitle>{t('FirewallPage.ids.title')}</CardTitle>
-            <CardDescription>{t('FirewallPage.ids.description')}</CardDescription>
-            <CardDescription>{notSynced}</CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => refetchAlerts()} disabled={alertsFetching}>
-              <RefreshCw className={cn('h-4 w-4 mr-2', alertsFetching && 'animate-spin')} />
-              {t('FirewallPage.actions.refresh')}
-            </Button>
-          </div>
-        </CardHeader>
-        <ListCapNote shown={alerts.length} total={alertsTotal} className="px-6 pb-2" />
-        <DataTable
-          data={alerts}
-          columns={alertColumns}
-          isLoading={alertsLoading}
-          error={alertsLoadError}
-          onRetry={() => void refetchAlerts()}
-          searchable
-          searchPlaceholder={t('FirewallPage.ids.searchPlaceholder')}
-          itemName={t('FirewallPage.itemNames.idsAlerts')}
-          embedded
-        />
-      </Card>
-    </div>
-  );
-
-  // ─────────────────────────────────────────────────────────────────
-  // Tab: Logs
-  // ─────────────────────────────────────────────────────────────────
-
-  const renderLogs = () => (
-    <div className="space-y-6">
-      <Card className="border-border/50">
-        <CardHeader className="pb-4 flex flex-row items-center justify-between gap-4">
-          <div>
-            <CardTitle>{t('FirewallPage.logs.title')}</CardTitle>
-            <CardDescription>{notSynced}</CardDescription>
-          </div>
-          <Button variant="outline" size="sm" onClick={() => refetchLogs()} disabled={logsFetching}>
-            <RefreshCw className={cn('h-4 w-4 mr-2', logsFetching && 'animate-spin')} />
-            {t('FirewallPage.actions.refresh')}
-          </Button>
-        </CardHeader>
-        <ListCapNote shown={logs.length} total={logsTotal} className="px-6 pb-2" />
-        <DataTable
-          data={logs}
-          columns={logColumns}
-          isLoading={logsLoading}
-          error={logsLoadError}
-          onRetry={() => void refetchLogs()}
-          searchable
-          searchPlaceholder={t('FirewallPage.logs.searchPlaceholder')}
-          itemName={t('FirewallPage.itemNames.logEntries')}
           embedded
         />
       </Card>
@@ -2447,9 +2096,6 @@ export default function FirewallPage() {
             refetchNat(),
             refetchVpn(),
             refetchVpnStats(),
-            refetchAlerts(),
-            refetchAlertStats(),
-            refetchLogs(),
           ])
         }
         refreshing={gatewaysLoading}
@@ -2461,10 +2107,10 @@ export default function FirewallPage() {
         }}
       />
 
-      <ViewOnlyNote show={!mayWrite && !mayWriteAlerts} />
+      <ViewOnlyNote show={!mayWrite} />
 
       {hasQueryError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('FirewallPage.errors.partialLoad')}</span>
@@ -2474,7 +2120,7 @@ export default function FirewallPage() {
 
       {/* Top-level summary stats */}
       <StatsGrid
-        columns={5}
+        columns={4}
         stats={[
           {
             title: t('FirewallPage.stats.gateways'),
@@ -2501,13 +2147,6 @@ export default function FirewallPage() {
             description: ownRecords,
             icon: Lock,
             variant: 'success',
-          },
-          {
-            title: t('FirewallPage.stats.idsAlerts'),
-            value: recordCount(alertStatsUnknown, alertRecords, alertStats.unacknowledged ?? 0),
-            description: ownRecords,
-            icon: ShieldAlert,
-            variant: (alertStats.critical ?? 0) > 0 ? 'destructive' : 'warning',
           },
         ]}
       />
@@ -2540,19 +2179,6 @@ export default function FirewallPage() {
             <Lock className="h-4 w-4" />
             {t('FirewallPage.tabs.vpn')}
           </TabsTrigger>
-          <TabsTrigger value="ids" className="gap-1.5 relative">
-            <ShieldAlert className="h-4 w-4" />
-            {t('FirewallPage.tabs.ids')}
-            {(alertStats.unacknowledged ?? 0) > 0 && (
-              <Badge variant="destructive" className="ml-1 h-5 min-w-5 p-0 flex items-center justify-center text-xs">
-                {alertStats.unacknowledged > 99 ? '99+' : alertStats.unacknowledged}
-              </Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="logs" className="gap-1.5">
-            <FileText className="h-4 w-4" />
-            {t('FirewallPage.tabs.logs')}
-          </TabsTrigger>
           {/* Orchestration is a page of its own (TAB_PATHS), with no panel here for the tab to point at. */}
           <TabsTrigger value="orchestration" className="gap-1.5" aria-controls={undefined}>
             <GitMerge className="h-4 w-4" />
@@ -2565,8 +2191,6 @@ export default function FirewallPage() {
         <TabsContent value="rules" className="mt-6">{renderRules()}</TabsContent>
         <TabsContent value="nat-rules" className="mt-6">{renderNAT()}</TabsContent>
         <TabsContent value="vpn" className="mt-6">{renderVPN()}</TabsContent>
-        <TabsContent value="ids" className="mt-6">{renderIDS()}</TabsContent>
-        <TabsContent value="logs" className="mt-6">{renderLogs()}</TabsContent>
       </Tabs>
 
       {/* ─── Add Gateway Dialog ───────────────────────────────── */}

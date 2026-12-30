@@ -98,6 +98,35 @@ describe('WiFi dialog', { timeout: 20_000 }, () => {
     expect(wifi.create).not.toHaveBeenCalled();
   });
 
+  // The field is not shown for an open network (E1571): an empty one was sent, and one typed before the change of mode.
+  it.each([['none typed', ''], ['one typed before', 'correct-horse']])('sends no password with a new open network (%s)', async (_, typed) => {
+    const user = userEvent.setup();
+    renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });
+    const dialog = await openCreate(user);
+    await user.type(within(dialog).getByRole('textbox', { name: /SSID/ }), 'Lobby');
+    await tab(user, dialog, 'Security');
+    if (typed) await user.type(within(dialog).getByLabelText(/pre-shared key/i), typed);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Security mode' }));
+    await user.click(await screen.findByRole('option', { name: /^Open/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Create/ }));
+    await waitFor(() => expect(wifi.create).toHaveBeenCalledTimes(1));
+    expect(wifi.create.mock.calls[0][0]).toMatchObject({ ssid: 'Lobby', security: 'open' });
+    expect(wifi.create.mock.calls[0][0]).not.toHaveProperty('password');
+  });
+
+  it('sends no password when a network is made open, also not one typed before', async () => {
+    const user = userEvent.setup();
+    await user.click(await openEdit(user, GUEST));
+    const dialog = await screen.findByRole('dialog');
+    await tab(user, dialog, 'Security');
+    await user.type(within(dialog).getByLabelText(/pre-shared key/i), 'correct-horse');
+    await user.click(within(dialog).getByRole('combobox', { name: 'Security mode' }));
+    await user.click(await screen.findByRole('option', { name: /^Open/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(wifi.update).toHaveBeenCalledTimes(1));
+    expect(wifi.update.mock.calls[0][1]).toEqual({ security: 'open' });
+  });
+
   it('opens empty after a cancelled create', async () => {
     const user = userEvent.setup();
     renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });

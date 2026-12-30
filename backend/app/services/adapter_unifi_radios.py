@@ -31,6 +31,7 @@ class GatewayUniFiRadiosService(GatewayUniFiServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    TARGET_IN_PAYLOAD = {"unifi.radios.update": "mac"}
 
     async def list_radios(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

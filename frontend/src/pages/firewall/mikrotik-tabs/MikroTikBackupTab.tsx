@@ -68,6 +68,7 @@ import {
 } from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { useRowButtonName } from '../rowButtonName';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -117,6 +118,7 @@ export function MikroTikBackupTab({
   isActive,
 }: MikroTikBackupTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_mikrotik_system.py).
   const mayWrite = useMayWrite('network:write');
   // A restore asks for more, and the file itself is for super admins: it holds the router's secrets.
@@ -351,7 +353,7 @@ export function MikroTikBackupTab({
                         <TableCell className="font-mono text-xs">
                           {formatSize(b.size)}
                         </TableCell>
-                        <TableCell className="font-mono text-xs">
+                        <TableCell className="min-w-32 font-mono text-xs">
                           {asStr(b['creation-time'])}
                         </TableCell>
                         <TableCell className="text-right">
@@ -360,6 +362,7 @@ export function MikroTikBackupTab({
                               size="sm"
                               variant="outline"
                               onClick={() => handleDownload(name)}
+                              {...named(t('MikroTikBackupTab.rowActions.download'), name)}
                               disabled={!mayDownload || name === '-'}
                             >
                               <Download className="h-3 w-3 mr-1" aria-hidden="true" />
@@ -370,6 +373,7 @@ export function MikroTikBackupTab({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => setRestoreTarget(b)}
+                                {...named(t('MikroTikBackupTab.rowActions.restore'), name)}
                                 disabled={!mayWriteDevice || name === '-'}
                               >
                                 <RotateCcw className="h-3 w-3 mr-1" aria-hidden="true" />
@@ -380,6 +384,7 @@ export function MikroTikBackupTab({
                               size="sm"
                               variant="destructive"
                               onClick={() => setDeleteTarget(b)}
+                              {...named(t('MikroTikBackupTab.rowActions.delete'), name)}
                               disabled={!mayWrite || name === '-'}
                             >
                               <Trash2 className="h-3 w-3 mr-1" aria-hidden="true" />
@@ -422,7 +427,7 @@ export function MikroTikBackupTab({
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-backup-name">{t('MikroTikBackupTab.createDialog.nameLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-backup-name"
                 value={createName}
                 onChange={(e) => setCreateName(e.target.value)}
@@ -485,7 +490,7 @@ export function MikroTikBackupTab({
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-export-file">{t('MikroTikBackupTab.exportDialog.fileLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-export-file"
                 value={exportFile}
                 onChange={(e) => setExportFile(e.target.value)}
@@ -592,7 +597,7 @@ export function MikroTikBackupTab({
               <Label htmlFor="mtk-restore-confirm">
                 {t('MikroTikBackupTab.restoreDialog.confirmLabel')}
               </Label>
-              <Input
+              <Input verbatim
                 id="mtk-restore-confirm"
                 autoComplete="off"
                 spellCheck={false}

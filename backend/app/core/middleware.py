@@ -128,6 +128,16 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         }
     )
 
+    # The calls of an edge agent, each with its method. They take the agent's own key, in
+    # the X-Agent-Key header or in the body of a verify, and never look at a cookie: all of
+    # them were refused (E1680). DELETE on a task is a person's.
+    _AGENT_KEY_ROUTES = (
+        ("POST", re.compile(r"/api/v1/agents/auth/verify")),
+        ("POST", re.compile(r"/api/v1/agents/[^/]+/heartbeat")),
+        ("PATCH", re.compile(r"/api/v1/agents/tasks/[^/]+")),
+        ("POST", re.compile(r"/api/v1/agents/site/[^/]+/report-subnets")),
+    )
+
     _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
     # CSRF-exempt endpoints that nonetheless SET session cookies. They have no
@@ -186,6 +196,13 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         # CSRF while the cookie fallback authenticates with the victim's session.
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer ") and not has_cookie:
+            return await call_next(request)
+
+        # An agent has no session: with one, these are checked like every other route.
+        if not has_cookie and any(
+            request.method == method and route.fullmatch(path)
+            for method, route in self._AGENT_KEY_ROUTES
+        ):
             return await call_next(request)
 
         # For cookie-based auth: enforce CSRF

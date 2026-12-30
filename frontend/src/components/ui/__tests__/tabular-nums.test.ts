@@ -18,3 +18,17 @@ describe('tabular digits', () => {
     for (const size of ['.text-xl', '.text-2xl', '.text-3xl', '.text-4xl']) expect(rule?.[1]).toContain(size);
   });
 });
+
+describe('table headings', () => {
+  // Chinese breaks after any character: "下一地址池" stood on five lines in a narrow table.
+  it('are kept in one piece', () => {
+    expect(css).toMatch(/\n {2}th \{\n {4}word-break: keep-all;\n {2}\}/);
+  });
+});
+
+describe('icons', () => {
+  // In a narrow row a long text squeezed the icon beside it, on the dashboard to a width of 0.
+  it('keep their size', () => {
+    expect(css).toMatch(/\n {2}svg\.lucide \{\n {4}flex-shrink: 0;\n {2}\}/);
+  });
+});

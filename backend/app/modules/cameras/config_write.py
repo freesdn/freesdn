@@ -77,8 +77,11 @@ async def staged_camera_write(
     device is contacted; nothing is rolled back then, since nothing changed.
     """
     camera_id = getattr(camera, "id", None)
+    # The camera's organization, for the record too: the caller's is a filter for reading,
+    # None for the first administrator, and nobody in the organization saw it (E1759).
+    organization_id = getattr(camera, "organization_id", None) or organization_id
     ledger: dict[str, Any] = {
-        "organization_id": getattr(camera, "organization_id", None) or organization_id,
+        "organization_id": organization_id,
         "controller_id": None,
         "site_id": getattr(camera, "site_id", None),
         "operation": "update",

@@ -11,22 +11,26 @@ saved map is serialized as the route sends it.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
 from app.core.crypto import encrypt_dict
 from app.models.core import Organization, Site
 from app.modules.firewall.models import GatewayConnection
+from app.modules.gateway.api import role_map_api
 from app.modules.gateway.models import (
     ResourceAuthority,
     SiteRoleAssignment,
     SiteRoleMap,
     default_authority_map,
 )
-from app.modules.gateway.schemas import SiteRoleMapResponse
-from app.modules.gateway.services.role_map_service import RoleMapService
+from app.modules.gateway.schemas import SiteRoleMapResponse, SiteRoleMapUpdate
+from app.modules.gateway.services.role_map_service import RoleMapError, RoleMapService
 
 
 @pytest_asyncio.fixture
@@ -134,3 +138,36 @@ async def test_the_saved_role_map_answers_as_the_route_sends_it(db_session, plac
     assert [(str(a.gateway_id), a.role, a.priority) for a in body.assignments] == [
         (gw_id, "brain", 5)
     ]
+
+
+async def test_a_gateway_of_another_site_is_not_valid(db_session, place, monkeypatch) -> None:
+    """E1606: the check said "valid" and the map was saved, and then every VLAN of the site
+    was refused, since a distribution writes to its own site's gateways only. Both say now
+    which site the gateway is at. One without a site may be in any site's map."""
+    org, site, gw = place
+    monkeypatch.setattr(role_map_api, "assert_can_access_site", lambda *_a, **_kw: None)
+    branch = Site(name="branch", slug=uuid4().hex, organization_id=org.id)
+    db_session.add(branch)
+    await db_session.flush()
+    service, user = RoleMapService(db_session), SimpleNamespace(organization_id=org.id)
+    assignment = {"gateway_id": str(gw.id), "device_type": "gateway", "role": "brain"}
+    body = SiteRoleMapUpdate(assignments=[assignment])
+
+    async def checked(site_id) -> dict:
+        return await role_map_api.validate_role_map(site_id, body, user, service)
+
+    said = await checked(branch.id)
+    assert said["is_valid"] is False
+    assert any("Gateway gw is at another site (s)" in error for error in said["errors"]), said
+    with pytest.raises(RoleMapError, match=r"Gateway gw is at another site \(s\)"):
+        await service.upsert_role_map(org.id, branch.id, [assignment])
+    assert (await checked(site.id))["is_valid"] is True
+
+    gw.site_id = None
+    await db_session.flush()
+    assert (await checked(branch.id))["is_valid"] is True
+
+    branch.deleted_at = datetime.now(UTC)
+    await db_session.flush()
+    with pytest.raises(RoleMapError, match="not found"):
+        await service.upsert_role_map(org.id, branch.id, [assignment])

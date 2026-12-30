@@ -78,6 +78,7 @@ import {
 import { RecordingTimeline, type TimeRangePreset } from '@/components/cameras/RecordingTimeline';
 import { EvidenceExportPanel } from '@/components/cameras/EvidenceExportPanel';
 import { RecordedHlsPlayer } from '@/components/cameras/RecordedHlsPlayer';
+import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { readAllCameras } from './readAllCameras';
 
@@ -156,6 +157,7 @@ export function PlaybackCell({
   const [clockRefusal, setClockRefusal] = useState<string | null>(null);
   const shownRef = useRef('');
   const isOnline = camera.status === 'online' || camera.status === 'recording';
+  const notReported = shownCameraStatus(camera) === NOT_REPORTED;
   // Smooth HLS video when the global mode is 'smooth' AND this camera hasn't degraded to frames.
   const useSmooth = mode === 'smooth' && !fellBack;
 
@@ -276,12 +278,13 @@ export function PlaybackCell({
           <span className="text-white text-xs font-medium">{camera.name}</span>
           <Badge
             variant="outline"
+            title={notReported ? tc('NotReportedBadge.why') : undefined}
             className={cn(
               'text-[10px] border-white/30',
-              isOnline ? 'text-success' : 'text-destructive',
+              notReported ? 'text-white/70' : isOnline ? 'text-success' : 'text-destructive',
             )}
           >
-            {isOnline ? t('MultiPlaybackPage.status.online') : t('MultiPlaybackPage.status.offline')}
+            {notReported ? tc('statusValues.not_reported') : isOnline ? t('MultiPlaybackPage.status.online') : t('MultiPlaybackPage.status.offline')}
           </Badge>
           {/* Honesty marker: badge REC when smooth HLS is active, or when a recorded frame loaded */}
           {playable && !inGap && (useSmooth || (frameSrc && !error)) && (
@@ -427,6 +430,8 @@ function CameraPicker({
             {filtered.map((cam) => {
               const isSelected = selectedIds.has(cam.id);
               const isOnline = cam.status === 'online' || cam.status === 'recording';
+              const notReported = shownCameraStatus(cam) === NOT_REPORTED;
+              const state = t(notReported ? 'NotReportedBadge.why' : isOnline ? 'statusValues.online' : 'statusValues.offline', { ns: 'common' });
               return (
                 <button
                   aria-pressed={isSelected}
@@ -444,12 +449,12 @@ function CameraPicker({
                   <div
                     className={cn(
                       'h-2 w-2 rounded-full shrink-0',
-                      isOnline ? 'bg-success' : 'bg-destructive',
+                      notReported ? 'border border-muted-foreground' : isOnline ? 'bg-success' : 'bg-destructive',
                     )}
-                    title={t(isOnline ? 'statusValues.online' : 'statusValues.offline', { ns: 'common' })}
+                    title={state}
                   />
                   <span title={cam.name} className="truncate flex-1">{cam.name}</span>
-                  <span className="sr-only">{t(isOnline ? 'statusValues.online' : 'statusValues.offline', { ns: 'common' })}</span>
+                  <span className="sr-only">{state}</span>
                   {isSelected && (
                     <Badge variant="secondary" className="text-[9px] px-1">
                       {t('MultiPlaybackPage.picker.active')}
@@ -950,14 +955,15 @@ export default function MultiPlaybackPage() {
         </div>
       )}
 
-      {isError && (
-        <div className="rounded-md bg-destructive/10 border border-destructive/20 px-4 py-3 flex items-center gap-2">
+      {isError && !camerasData && (
+        <div role="alert" className="rounded-md bg-destructive/10 border border-destructive/20 px-4 py-3 flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-destructive" />
           <span className="text-sm text-destructive">{t('MultiPlaybackPage.error.loadFailed')}</span>
         </div>
       )}
 
-      {!isLoading && !isError && (
+      {/* A failed refresh keeps the picker and the running playback, as on the walls. */}
+      {camerasData && (
         <div className="flex flex-col gap-4 md:flex-row">
           {/* Camera Picker Sidebar, above the video on a phone */}
           <CameraPicker

@@ -41,7 +41,7 @@ export default function FleetDashboardPage() {
   const navigate = useNavigate();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
-  const { data: dashRes, isLoading, isError, refetch } = useQuery({
+  const { data: dashRes, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['voip-fleet-dashboard', { siteId: selectedSiteId }],
     queryFn: () => voipApi.getFleetDashboard(selectedSiteId ?? undefined),
     refetchInterval: pollUntilFinal(30_000),
@@ -93,7 +93,7 @@ export default function FleetDashboardPage() {
       <ViewOnlyNote show={!mayWrite} />
 
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('FleetDashboardPage.error.partialLoad')}</span>
@@ -103,7 +103,7 @@ export default function FleetDashboardPage() {
 
       {/* Top metrics row */}
       <StatsGrid
-        columns={4}
+        columns={6}
         isLoading={isLoading}
         unavailable={isError && !dash}
         stats={[
@@ -122,7 +122,7 @@ export default function FleetDashboardPage() {
         isLoading ? (
           <Skeleton className="h-64 w-full rounded-lg" />
         ) : (
-          <ErrorState onRetry={() => void refetch()} variant="card" />
+          <ErrorState error={failure} onRetry={() => void refetch()} variant="card" />
         )
       ) : (
       <>
@@ -155,25 +155,25 @@ export default function FleetDashboardPage() {
             <CardTitle>{t('FleetDashboardPage.quickActions.title')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Button asChild className="w-full justify-start gap-2" variant="outline"
+            <Button asChild className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" variant="outline"
 ><Link to="/voip/discovery">
-              <Radar className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.runDiscoveryScan')}
+              <Radar className="h-4 w-4 shrink-0" /> {t('FleetDashboardPage.quickActions.runDiscoveryScan')}
             </Link></Button>
-            <Button asChild className="w-full justify-start gap-2" variant="outline"
+            <Button asChild className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" variant="outline"
 ><Link to="/voip/phones?lifecycle=discovered">
-              <Search className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.reviewDiscovered', { count: disco })}
+              <Search className="h-4 w-4 shrink-0" /> {t('FleetDashboardPage.quickActions.reviewDiscovered', { count: disco })}
             </Link></Button>
-            <Button asChild className="w-full justify-start gap-2" variant="outline"
+            <Button asChild className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" variant="outline"
 ><Link to="/voip/templates">
-              <HardDrive className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.configTemplates')}
+              <HardDrive className="h-4 w-4 shrink-0" /> {t('FleetDashboardPage.quickActions.configTemplates')}
             </Link></Button>
-            <Button asChild className="w-full justify-start gap-2" variant="outline"
+            <Button asChild className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" variant="outline"
 ><Link to="/voip/firmware">
-              <Download className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.firmwareCompliance')}
+              <Download className="h-4 w-4 shrink-0" /> {t('FleetDashboardPage.quickActions.firmwareCompliance')}
             </Link></Button>
-            <Button asChild className="w-full justify-start gap-2" variant="outline"
+            <Button asChild className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" variant="outline"
 ><Link to="/voip/pbx">
-              <Server className="h-4 w-4" /> {t('FleetDashboardPage.quickActions.pbxSystems')}
+              <Server className="h-4 w-4 shrink-0" /> {t('FleetDashboardPage.quickActions.pbxSystems')}
             </Link></Button>
           </CardContent>
         </Card>
@@ -235,7 +235,7 @@ function LifecycleBar({ label, value, total, color, icon: Icon }: {
   return (
     <div className="flex items-center gap-2 sm:gap-3">
       <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
-      <span title={label} className="w-32 sm:w-36 text-sm font-medium truncate">{label}</span>
+      <span title={label} className="w-32 sm:w-36 text-sm font-medium break-words">{label}</span>
       <div className="flex-1 bg-muted rounded-full h-5 overflow-hidden">
         <div className={cn('h-full rounded-full transition-all', color)}
           style={{ width: `${value > 0 ? Math.max(pct, 1) : 0}%` }} />

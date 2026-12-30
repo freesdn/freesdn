@@ -105,7 +105,7 @@ export function CompleteStep() {
   };
 
   const getModuleName = (id: string) => {
-    return availableModules.find(m => m.id === id)?.name || id;
+    return t(`common:moduleNames.${id}`, { defaultValue: availableModules.find(m => m.id === id)?.name || id });
   };
 
   if (completed && result) {
@@ -309,13 +309,13 @@ export function CompleteStep() {
       </Card>
 
       {error && (
-        <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
+        <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
           <p className="text-destructive text-sm">{error}</p>
         </div>
       )}
 
       {completing && progressMessage && (
-        <div className="p-4 bg-info/10 border border-info/20 rounded-lg">
+        <div role="status" className="p-4 bg-info/10 border border-info/20 rounded-lg">
           <div className="flex items-center gap-3">
             <Loader2 className="h-5 w-5 text-info animate-spin flex-shrink-0" />
             <p className="text-sm font-medium text-info">

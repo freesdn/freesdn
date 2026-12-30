@@ -99,10 +99,10 @@ afterEach(() => {
 async function tourCard() {
   await screen.findByText('Perimeter');
   return {
-    start: screen.getByRole('button', { name: /Start/ }),
-    stop: screen.getByRole('button', { name: /Stop/ }),
-    edit: screen.getByRole('button', { name: 'Edit tour' }),
-    remove: screen.getByRole('button', { name: 'Delete tour' }),
+    start: screen.getByRole('button', { name: /^Start: ./ }),
+    stop: screen.getByRole('button', { name: /^Stop: ./ }),
+    edit: screen.getByRole('button', { name: /^Edit tour: ./ }),
+    remove: screen.getByRole('button', { name: /^Delete tour: ./ }),
   };
 }
 

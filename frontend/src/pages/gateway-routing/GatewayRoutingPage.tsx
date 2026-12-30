@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Gateway Routing page, VRRP, IPv6 static, BGP read surface, plus
- * BGP neighbors and the live routing table. Edits are staged; nothing
+ * Gateway Routing page, VRRP, IPv6 static routes and the live routing
+ * table (no Omada controller has BGP). Edits are staged; nothing
  * pushes to the controller until it is applied on the Pending changes page.
  */
 
@@ -42,8 +42,6 @@ import { ObjectView } from '@/components/object-view/ObjectView';
 
 const READ_TABS: Array<{ key: RoutingRead; labelKey: string }> = [
   { key: 'vrrp', labelKey: 'readTabs.vrrp' },
-  { key: 'bgp', labelKey: 'readTabs.bgp' },
-  { key: 'bgp_neighbors', labelKey: 'readTabs.bgpNeighbors' },
   { key: 'ipv6_static', labelKey: 'readTabs.ipv6Static' },
   { key: 'routing_table', labelKey: 'readTabs.routingTable' },
 ];

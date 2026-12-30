@@ -67,6 +67,9 @@ class _DB:
         self._rows = list(rows)
         self.added: list[Any] = []
 
+    async def scalar(self, _stmt: Any) -> Any:
+        return uuid4()  # the site a template is applied to is there (E1714)
+
     async def execute(self, _stmt: Any) -> Any:
         row = self._rows.pop(0) if self._rows else None
         return SimpleNamespace(scalar_one_or_none=lambda: row)
@@ -98,7 +101,7 @@ async def test_a_template_with_a_gateway_is_created_with_it() -> None:
 
 
 async def test_an_edit_of_the_gateway_is_kept() -> None:
-    tmpl = SimpleNamespace(gateway_ip_template="", subnet_template="10.252.78.0/24")
+    tmpl = _template("10.252.78.0/24")
     svc = TemplateService(MagicMock())
     svc.get_template = AsyncMock(return_value=tmpl)  # type: ignore[method-assign]
     svc.db.flush = AsyncMock()

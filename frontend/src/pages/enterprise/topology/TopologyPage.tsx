@@ -48,10 +48,12 @@ import { toPng } from 'html-to-image';
 import { topologyApi, deviceControlApi } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useSiteStore } from '@/stores/siteStore';
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import type { TopologyNode as APITopologyNode, TopologyGraph } from '@/lib/api';
-import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { restartPermission } from '@/lib/restartPermission';
 import { deviceAnswers } from '@/pages/devices/deviceAnswers';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -84,7 +86,7 @@ import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
 import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { linkSpeed } from './linkSpeed';
 
 
@@ -202,7 +204,9 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
         <TooltipTrigger asChild>
           <div
             className={cn(
-              'relative px-3 py-2 rounded-lg border-2 bg-background shadow-md transition-all min-w-[156px]',
+              // The server puts the boxes of one row 180 px apart (topology_layout.py): a long name made a box 196 px
+              // wide, and the next box covered its state.
+              'relative px-2.5 py-2 rounded-lg border-2 bg-background shadow-md transition-all min-w-[156px] max-w-[168px]',
               selected ? 'border-primary ring-2 ring-primary/30 shadow-lg shadow-primary/10' : 'border-border',
               data.dimmed && 'opacity-20',
             )}
@@ -217,12 +221,12 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
             />
 
             {/* Main content */}
-            <div className="flex items-center gap-2.5 mb-1">
+            <div className="flex items-center gap-2 mb-1">
               <div className={cn('flex items-center justify-center w-8 h-8 rounded-md bg-muted shrink-0')}>
                 <Icon className={cn('h-4.5 w-4.5', meta.color)} />
               </div>
-              <div className="min-w-0 pr-4">
-                <p title={data.label} className="text-[12px] font-semibold leading-tight truncate max-w-[110px]">
+              <div className="min-w-0 pr-3">
+                <p title={data.label} className="text-[12px] font-semibold leading-tight truncate">
                   {data.label}
                 </p>
                 {data.ip_address && (
@@ -274,7 +278,11 @@ const DeviceNode = memo(function DeviceNode({ data, selected }: NodeProps<Device
             {data.health_score != null && (
               <p className="text-xs">{t('TopologyPage.node.health', { value: Math.round(data.health_score) })}</p>
             )}
-            {data.layer && <p className="text-xs">{t('TopologyPage.node.layer', { layer: data.layer })}</p>}
+            {data.layer && (
+              <p className="text-xs">
+                {t('TopologyPage.node.layer', { layer: t(`TopologyPage.layers.${data.layer}`, { defaultValue: humanizeValue(data.layer) }) })}
+              </p>
+            )}
           </div>
         </TooltipContent>
       </Tooltip>
@@ -559,7 +567,14 @@ function TopologyCanvas({
 }) {
   const { t } = useTranslation('enterprise');
   const flowAriaLabels = useFlowAriaLabels();
+  // Enter opens a device here, and nothing on the map can be deleted: not what React Flow says of its keys.
+  const ariaLabels = useMemo(() => {
+    const keys = t('TopologyPage.node.keys');
+    return { ...flowAriaLabels, 'node.a11yDescription.default': keys, 'node.a11yDescription.keyboardDisabled': keys };
+  }, [flowAriaLabels, t]);
   const reactFlow = useReactFlow();
+  const fitting = useTimeoutSlot();
+  const restoring = useTimeoutSlot();
   const [nodes, setNodes, onNodesChange] = useNodesState<DeviceFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<TopologyFlowEdge>([]);
   const nodesInitialized = useNodesInitialized();
@@ -595,6 +610,8 @@ function TopologyCanvas({
       return {
         id: n.id,
         type: 'device' as const,
+        // The state is a coloured dot on the map.
+        ariaLabel: [n.label, t(`TopologyPage.deviceTypes.${(DEVICE_TYPE_META[n.device_type] || DEVICE_TYPE_META.other).labelKey}`), statusText(t, n.status)].join(', '),
         position: pos,
         data: {
           label: n.label,
@@ -643,27 +660,27 @@ function TopologyCanvas({
     });
     setEdges(flowEdges);
     // The new positions can lie outside of what the user looks at.
-    if (layoutChosen) setTimeout(() => { void reactFlow.fitView({ padding: 0.15, duration: 400 }); }, 50);
-  }, [graph, savedPositions, showHealth, searchQuery, selectedNodeId, setNodes, setEdges, reactFlow]);
+    if (layoutChosen) fitting.schedule(() => { void reactFlow.fitView({ padding: 0.15, duration: 400 }); }, 50);
+  }, [graph, savedPositions, showHealth, searchQuery, selectedNodeId, setNodes, setEdges, reactFlow, fitting, t]);
 
   // Restore saved viewport
   useEffect(() => {
     if (savedViewport && savedViewport.zoom) {
-      setTimeout(() => {
+      restoring.schedule(() => {
         reactFlow.setViewport(savedViewport, { duration: 300 });
       }, 100);
     }
-  }, [savedViewport, reactFlow]);
+  }, [savedViewport, reactFlow, restoring]);
 
   // Auto fit-view on first initialization (only if no saved layout)
   useEffect(() => {
     if (nodesInitialized && !initialFitDone.current) {
       initialFitDone.current = true;
       if (!savedViewport?.zoom) {
-        setTimeout(() => reactFlow.fitView({ padding: 0.15, duration: 400 }), 50);
+        fitting.schedule(() => reactFlow.fitView({ padding: 0.15, duration: 400 }), 50);
       }
     }
-  }, [nodesInitialized, savedViewport, reactFlow]);
+  }, [nodesInitialized, savedViewport, reactFlow, fitting]);
 
   const handleNodeClick = useCallback((_: React.MouseEvent, node: DeviceFlowNode) => {
     onNodeSelect(node.id);
@@ -679,7 +696,7 @@ function TopologyCanvas({
 
   return (
     <ReactFlow
-      ariaLabelConfig={flowAriaLabels}
+      ariaLabelConfig={ariaLabels}
       nodes={nodes}
       edges={labelFlowEdges(edges, nodes)}
       onNodesChange={((changes) => {
@@ -692,6 +709,15 @@ function TopologyCanvas({
       edgeTypes={edgeTypes}
       onNodeClick={handleNodeClick}
       onPaneClick={handlePaneClick}
+      // Enter opens a device as a click does (React Flow only selects it); Space selects it, to move with the arrow keys.
+      onKeyDown={(e) => {
+        const id = e.key === 'Enter' ? (e.target as HTMLElement).closest('.react-flow__node')?.getAttribute('data-id') : null;
+        if (id) onNodeSelect(id);
+      }}
+      // Backspace took the selected device off the map, also with its panel open, and "Save layout" then left it out.
+      deleteKeyCode={null}
+      // Tab goes from device to device; a link opens nothing, and the panel of a device lists them.
+      edgesFocusable={false}
       // Capture the current viewport on every pan/zoom so the parent's
       // Save Layout button can persist what the user actually sees,
       // not a hardcoded ``zoom=1, center=0,0``.
@@ -701,7 +727,8 @@ function TopologyCanvas({
       fitView={false}
       minZoom={0.1}
       maxZoom={4}
-      defaultEdgeOptions={{ type: 'topology' }}
+      // Not selectable: a hand over a line promised something that a click does not do.
+      defaultEdgeOptions={{ type: 'topology', selectable: false }}
       proOptions={{ hideAttribution: true }}
       className="!bg-background [&_.react-flow__edge-interaction]:!stroke-transparent [&_.react-flow__selection]:!bg-primary/10 [&_.react-flow__selection]:!border-primary/40"
       colorMode={colorMode}
@@ -771,8 +798,10 @@ export function DeviceDetailPanel({
   const meta = DEVICE_TYPE_META[node.device_type] || DEVICE_TYPE_META.other;
   const Icon = meta.icon;
   const statusColor = STATUS_COLORS[node.status] || STATUS_COLORS.unknown;
-  // The server's own rule for a reboot (devices.py).
-  const mayReboot = useMayWrite('device:reboot');
+  // The server's own rule for a reboot (devices.py), at the site of the device: a firewall asks an administrator.
+  const mayWriteAt = useMayWriteAt();
+  const restart = restartPermission(node);
+  const mayReboot = mayWriteAt(restart.permission, node.site_id, restart.need);
 
   // Reboot used to fire on a single click with no error surface, silent
   // failures + no recovery. Now: typed confirm + toast on success/error.
@@ -953,6 +982,9 @@ export function DeviceDetailPanel({
               {rebootMutation.isPending ? t('TopologyPage.actions.rebooting') : t('TopologyPage.actions.reboot')}
             </Button>
           </div>
+          {mayWriteAt('device:reboot', node.site_id) && !mayReboot && (
+            <p className="text-xs text-muted-foreground">{t('TopologyPage.actions.restartNeedsAdmin')}</p>
+          )}
         </div>
       </div>
     </ScrollArea>
@@ -1022,7 +1054,10 @@ export default function TopologyPage() {
       if (!siteId) throw new Error('No site selected, cannot save layout');
       return topologyApi.saveLayout(siteId, payload);
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['topology-layout'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['topology-layout'] });
+      toast({ title: t('TopologyPage.toast.layoutSaved') });
+    },
     onError: (err) => toast({
       variant: 'destructive',
       title: t('TopologyPage.toast.saveLayoutFailed.title'),
@@ -1092,6 +1127,8 @@ export default function TopologyPage() {
 
   // Node select handler
   const handleNodeSelect = useCallback((id: string | null) => {
+    // In full screen only the map shows: the panel opened behind it.
+    if (id && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     setSelectedNodeId(id);
     setDetailPanelOpen(!!id);
   }, []);
@@ -1156,8 +1193,8 @@ export default function TopologyPage() {
       a.download = `topology-${localDate()}.png`;
       a.href = dataUrl;
       a.click();
-    }).catch(() => {});
-  }, []);
+    }).catch(() => toast({ variant: 'destructive', title: t('TopologyPage.toast.exportFailed') }));
+  }, [toast, t]);
 
   // A layout is computed for one site; without one the picker is disabled.
   const handleLayoutChange = (algorithm: string) => {
@@ -1172,7 +1209,7 @@ export default function TopologyPage() {
 
   return (
     // The map takes what is left of the window. On a phone that was a strip under the numbers, so it has a height of its own.
-    <div className="flex flex-col sm:h-[calc(100vh-5.5rem)]">
+    <div className="flex flex-col sm:h-[calc(100dvh-5.5rem)]">
       {/* Header */}
       <PageHeader
         icon={Network}
@@ -1184,11 +1221,7 @@ export default function TopologyPage() {
 
       {!maySaveLayout && !mayReboot && <div className="mt-4"><ViewOnlyNote show /></div>}
 
-      {graphQuery.isError && graph && (
-        <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive mt-4">
-          {t('TopologyPage.error.loadFailed')}
-        </div>
-      )}
+      <StaleReadBanner show={graphQuery.isError && !!graph} updatedAt={graphQuery.dataUpdatedAt} onRetry={() => void graphQuery.refetch()} className="mt-4" />
 
       {/* Stats */}
       {graph?.stats && (

@@ -183,6 +183,22 @@ async def _after(first: Any, then: Any) -> None:
     await then()
 
 
+def _mount_plugin(app: FastAPI, plugin_id: str) -> bool:
+    """Mount the routes of a loaded plugin; False when that failed. The fault of one ended the
+    step for all of them: no plugin ran until the first reconcile pass."""
+    try:
+        plugin_loader.register_plugin_routes(app, plugin_id)
+    except Exception as exc:
+        logger.warning(
+            "Plugin %s: its routes could not be mounted, so it is not started: %s",
+            plugin_id,
+            exc,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
 async def _start_plugin_for(plugin_id: str, org_ids: list[Any], db: Any) -> bool:
     """Start a loaded plugin for these organizations; False when a start failed. All starts
     share the session: what an on_start wrote is committed after it, and rolled back when it
@@ -450,9 +466,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
         async with async_session_factory() as db:
             loaded_plugins = await plugin_loader.load_all_plugins(db)
-            plugin_start_failures = False
-            for plugin in loaded_plugins:
-                plugin_loader.register_plugin_routes(app, plugin.manifest.id)
+            mounted = [p for p in loaded_plugins if _mount_plugin(app, p.manifest.id)]
+            plugin_start_failures = len(mounted) < len(loaded_plugins)
             if loaded_plugins:
                 from sqlalchemy import select
 
@@ -463,7 +478,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                     select(Organization.id).where(Organization.is_active.is_(True))
                 )
                 org_ids = [row[0] for row in result.all()]
-                for plugin in loaded_plugins:
+                for plugin in mounted:
                     disabled_result = await db.execute(
                         select(PluginOrganizationState.organization_id).where(
                             PluginOrganizationState.plugin_id == plugin.manifest.id,
@@ -543,7 +558,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 sync_result = await DeviceSyncService.sync_all(session)
                 logger.info("Initial device sync: %s", sync_result)
                 # Create/update firmware status records for all devices
-                fw_result = await fw_svc.check_updates(session)
+                fw_result = await fw_svc.check_updates(session, sync_registry=False)
                 await session.commit()
                 logger.info("Initial firmware check: %s", fw_result)
             SUBSYSTEM_STATUS["device_sync"] = "healthy"

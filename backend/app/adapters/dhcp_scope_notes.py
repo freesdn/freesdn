@@ -112,6 +112,29 @@ def cleared_of(
     return {"cleared": [name for name, done in gone.items() if done]} if gone else {}
 
 
+def ranges_set(made: str) -> list[str]:
+    """The ranges ("first-last") an undo names for a scope FreeSDN set: one, or several joined
+    by " or " where a later run stopped half way and may have set its own."""
+    return made.split(" or ")
+
+
+def another_vlan(vlan_id: object, names: Collection[str]) -> dict[str, str | bool]:
+    """For the undo of a VLAN that is gone while the router has its tag again under another
+    id (E1641): a later distribution of the same VLAN, or somebody, made that one, so this
+    undo leaves it. It read as done, and the VLAN was still there. ``not_its_own``: nothing
+    of the undone distribution is left there, so it is rolled back all the same."""
+    if not names:
+        return {}
+    note = noted(
+        [
+            "what this distribution made was gone already. The router has VLAN "
+            f"{vlan_id} again ({', '.join(names)}), which this distribution did not make: "
+            "it was left. If a later distribution made it, roll that one back"
+        ]
+    )
+    return {**note, "not_its_own": True}
+
+
 def noted(notes: list[str]) -> dict[str, str]:
     """The answer's ``left_in_place`` field, when there is something to say."""
     return {"left_in_place": ". ".join(notes)} if notes else {}

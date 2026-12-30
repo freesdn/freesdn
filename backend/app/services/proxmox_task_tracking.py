@@ -88,17 +88,21 @@ def followed_changes() -> ColumnElement[bool]:
 
 #: How long after a read that settled nothing the task is read again.
 _READ_AGAIN = timedelta(minutes=5)
+#: And after the first one that got no answer. The guest takes no other change meanwhile: a
+#: snapshot was done, and one slow answer held its guest for five minutes more (E1658).
+_READ_SOON = timedelta(minutes=1)
 
 
 def awaits_second_read(change: AdapterPendingChange) -> bool:
-    """Whether one read of this task failed and the next is still to come (E981).
+    """Whether a read of this task failed and the one that counts is still to come (E981).
 
     One lost answer says nothing about a restore that runs for hours: resolved then, it no
-    longer holds its guest or a node restart back. Bounded, as the next read may never come:
-    no worker runs, or the cluster stopped answering and is not asked.
+    longer holds its guest or a node restart back. Nor do two, a minute apart: the third
+    read, five minutes later, settles it. Bounded, as the next read may never come: no
+    worker runs, or the cluster stopped answering and is not asked.
     """
     task = change.provider_task or {}
-    if task.get("failed_reads") != 1:
+    if task.get("failed_reads") not in (1, 2):
         return False
     return datetime.now(UTC) - datetime.fromisoformat(task["checked_at"]) < 2 * _READ_AGAIN
 
@@ -588,6 +592,8 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
             # Counted in a row: a read that succeeds starts over. Not when the task was read
             # as ended and only the check of what it did failed: it cannot still be running.
             observation["failed_reads"] = previous.get("failed_reads", 0) + 1
+            if observation["failed_reads"] == 1:
+                change.provider_task_next_poll_at = now + _READ_SOON
     change.provider_task = observation
 
 

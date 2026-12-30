@@ -13,6 +13,7 @@ import { validatedAggregate } from './gatewayAggregateRead';
 import { GatewayLiveReadNotice } from './GatewayLiveReadNotice';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { formatDeviceSpan } from '@/lib/duration';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { Activity, HardDrive, Shield } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -36,7 +37,10 @@ export interface GatewayMonitoringTabProps {
  * Numbers read as the Overview tab's WAN health card writes them ("16.2 ms", "0.4%").
  */
 function gatewayMeasure(text: unknown, value: unknown, unit: string): string | null {
-  if (typeof text === 'string' && text && text !== '~') return text;
+  if (typeof text === 'string' && text && text !== '~') {
+    const figure = /^(\d+(?:\.\d+)?)\s*(?:ms|%)$/.exec(text.trim());
+    return figure ? `${formatDecimal(Number(figure[1]), 1)}${unit}` : text;
+  }
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return `${formatDecimal(value, 1)}${unit}`;
   return null;
 }
@@ -224,7 +228,7 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                     <div key={k} className="flex justify-between">
                       <dt className="text-muted-foreground">{t(`GatewayMonitoringTab.healthCheck.fields.${k}`, { defaultValue: keyLabel(k) })}</dt>
                       {/* Was JSON.stringify for objects (raw JSON, and "null" for null). */}
-                      <dd className="font-medium text-right">{formatValue(v)}</dd>
+                      <dd className="min-w-0 wrap-anywhere font-medium text-right">{k === 'uptime' ? formatDeviceSpan(v) : formatValue(v)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -356,6 +360,7 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
           const settings = tg;
 
           const tEnabled = flagOn(settings.enabled);
+          const outputs = [settings.output_influxdb && 'InfluxDB', settings.output_graphite && 'Graphite', settings.output_prometheus && 'Prometheus'].filter(Boolean).join(', ');
           return (
             <CardContent noOffset>
               <dl className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
@@ -367,28 +372,28 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                   <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.service')}</dt>
                   <dd><Badge variant={tg.running ? 'default' : 'secondary'}>{tg.running ? t('GatewayLiveRead.running') : t('GatewayLiveRead.stopped')}</Badge></dd>
                 </div>
-                {settings.graphite_server && (
+                {outputs && (
                   <div>
-                    <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.graphiteServer')}</dt>
-                    <dd className="font-mono text-xs">{settings.graphite_server}</dd>
+                    <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.outputs')}</dt>
+                    <dd>{outputs}</dd>
                   </div>
                 )}
                 {settings.influx_url && (
                   <div>
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.influxUrl')}</dt>
-                    <dd className="font-mono text-xs">{settings.influx_url}</dd>
+                    <dd className="wrap-anywhere font-mono text-xs">{settings.influx_url}</dd>
                   </div>
                 )}
                 {settings.influx_v2_url && (
                   <div>
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.influxV2Url')}</dt>
-                    <dd className="font-mono text-xs">{settings.influx_v2_url}</dd>
+                    <dd className="wrap-anywhere font-mono text-xs">{settings.influx_v2_url}</dd>
                   </div>
                 )}
                 {settings.influx_database && (
                   <div>
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.influxDatabase')}</dt>
-                    <dd className="font-mono text-xs">{settings.influx_database}</dd>
+                    <dd className="wrap-anywhere font-mono text-xs">{settings.influx_database}</dd>
                   </div>
                 )}
               </dl>
@@ -426,19 +431,13 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                 {settings.interfaces && (
                   <div>
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.netflow.interfaces')}</dt>
-                    <dd className="font-mono text-xs">{settings.interfaces}</dd>
+                    <dd className="wrap-anywhere font-mono text-xs">{settings.interfaces}</dd>
                   </div>
                 )}
                 {settings.version && (
                   <div>
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.netflow.version')}</dt>
                     <dd className="font-medium">v{settings.version}</dd>
-                  </div>
-                )}
-                {settings.collect_port && (
-                  <div>
-                    <dt className="text-muted-foreground">{t('GatewayMonitoringTab.netflow.listenPort')}</dt>
-                    <dd className="font-mono text-xs">{settings.collect_port}</dd>
                   </div>
                 )}
               </dl>

@@ -1084,6 +1084,61 @@ class BaseAdapter(ABC):
             error_code="NOT_SUPPORTED",
         )
 
+    # The names below are no prefix of ``__getattr__`` (code asks whether an adapter has a
+    # ``set_active_site`` at all), so without these a missing one was an AttributeError,
+    # which the routes answered as a controller that failed (E1702).
+
+    async def forget_device(self, device_mac: str) -> AdapterResult:
+        """Remove a device from the controller."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support forgetting a device",
+            error_code="NOT_SUPPORTED",
+        )
+
+    async def set_device_led(self, device_id: str, setting: int = 1) -> AdapterResult:
+        """Switch a device's status light."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support switching a device's light",
+            error_code="NOT_SUPPORTED",
+        )
+
+    async def set_ap_mesh(self, device_mac: str, enabled: bool) -> AdapterResult:
+        """Switch the mesh of one access point."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support access point mesh",
+            error_code="NOT_SUPPORTED",
+        )
+
+    async def set_ap_location(
+        self, device_mac: str, latitude: float, longitude: float
+    ) -> AdapterResult:
+        """Save where an access point stands."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support access point locations",
+            error_code="NOT_SUPPORTED",
+        )
+
+    async def batch_reboot(self, device_macs: list[str]) -> Any:
+        """Reboot several devices: a result per device, or one for all of them."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support rebooting several devices",
+            error_code="NOT_SUPPORTED",
+        )
+
+    async def batch_firmware_upgrade(self, device_macs: list[str]) -> Any:
+        """Upgrade several devices: a result per device, or one for all of them."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support upgrading several devices",
+            error_code="NOT_SUPPORTED",
+        )
+
+    async def batch_firmware_check(self) -> Any:
+        """Look for firmware updates of every device: a row per device."""
+        return AdapterResult.fail(
+            f"{self.__class__.__name__} does not support a firmware check of every device",
+            error_code="NOT_SUPPORTED",
+        )
+
     # -------------------------------------------------------------------------
     # 802.1X / RADIUS Methods
     # -------------------------------------------------------------------------

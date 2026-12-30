@@ -105,7 +105,7 @@ export function SiteMappingDialog({ controllerId, open, onOpenChange }: SiteMapp
               const sites = data?.freesdn_sites ?? [];
               return (
                 <div key={row.id} className="space-y-2 rounded-lg border p-3">
-                  <Label htmlFor={`site-mapping-${row.id}`} className="break-all">
+                  <Label htmlFor={`site-mapping-${row.id}`} className="wrap-anywhere">
                     {row.name}
                     {distinctLabel(row.name, row.id) && (
                       <span className="ml-2 text-xs font-normal text-muted-foreground">{row.id}</span>

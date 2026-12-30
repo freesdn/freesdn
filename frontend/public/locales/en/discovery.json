@@ -2,7 +2,7 @@
   "DiscoveryPage": {
     "header": {
       "title": "Device Discovery",
-      "subtitle": "Scan your network, query controllers, or dispatch agent probes to find and adopt devices"
+      "subtitle": "Scan your network, query controllers, or let an agent scan to find and adopt devices"
     },
     "status": {
       "live": "Live",
@@ -37,7 +37,8 @@
       "wizard": "Wizard",
       "probeServices": "Probe services",
       "resolveHostnames": "Resolve hostnames",
-      "ports": "Ports:"
+      "ports": "Ports:",
+      "noSubnets": "{{site}} has no subnets. Add them on the page of the site, or enter the addresses here."
     },
     "scanProgress": {
       "scanning": "Scanning…"
@@ -56,7 +57,9 @@
       "selectedOther": "{{count}} devices selected",
       "bulkAdopt": "Bulk adopt",
       "emptyTitle": "No devices found",
-      "emptyDescription": "No devices found matching your criteria. Try adjusting your filters or running a new scan."
+      "emptyDescription": "No devices found matching your criteria. Try adjusting your filters or running a new scan.",
+      "adoptNeedsSite": "Choose a site at the top of the page: an adopted device is added to it.",
+      "probeNeeds": "Probing a host needs the right to change agents."
     },
     "ready": {
       "title": "Ready to scan",
@@ -102,7 +105,7 @@
       "agentPlaceholder": "Select an online agent…",
       "noAgentsTitle": "No online agents",
       "noAgentsDescription": "Agent scans need an online agent. Install and connect an agent for this site, then try again.",
-      "dispatch": "Dispatch agent scan",
+      "dispatch": "Start agent scan",
       "inProgress": "Agent scan in progress",
       "taskId": "Task ID: {{id}}",
       "l2Probes": {
@@ -125,7 +128,9 @@
         "description_one": "Discovered {{count}} device"
       },
       "scanStarted": {
-        "title": "Scan started"
+        "title": "Scan started",
+        "description": "Scan started for {{count}} addresses",
+        "description_one": "Scan started for {{count}} address"
       },
       "scanFailed": {
         "title": "Scan failed",
@@ -144,7 +149,7 @@
       },
       "agentScanFailed": {
         "title": "Agent scan failed",
-        "description": "Could not dispatch agent scan"
+        "description": "The agent scan could not be started"
       },
       "agentScanComplete": {
         "title": "Agent scan complete",
@@ -166,6 +171,7 @@
         "title": "Device adopted",
         "description": "{{ip}} adopted successfully"
       }
-    }
+    },
+    "actionOn": "{{action}}: {{name}}"
   }
 }

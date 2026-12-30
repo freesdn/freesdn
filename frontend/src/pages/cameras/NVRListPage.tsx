@@ -113,7 +113,6 @@ interface NVRDevice {
   status: 'online' | 'offline' | 'recording' | 'error' | 'unknown';
   last_seen?: string;
   last_synced_at?: string;
-  cameras?: { id: string; name: string; status: string }[];
   created_at?: string;
   updated_at?: string;
 }
@@ -195,8 +194,7 @@ function NVRCard({
   const { t } = useTranslation('cameras');
   const mayWriteAt = useMayWriteAt();
   const mayWrite = mayWriteAt('cameras.nvr', nvr.site_id);
-  const cameraCount = nvr.channel_count || nvr.cameras?.length || 0;
-  const onlineCameras = nvr.cameras?.filter((c) => c.status === 'online').length ?? 0;
+  const cameraCount = nvr.channel_count || 0;
 
   return (
     <Card
@@ -220,7 +218,7 @@ function NVRCard({
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+              <Button aria-label={t('NVRListPage.actions.menuFor', { name: nvr.name })} title={t('NVRListPage.actions.menuFor', { name: nvr.name })} variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -258,9 +256,6 @@ function NVRCard({
             {cameraCount === 1
               ? t('NVRListPage.card.channel', { count: cameraCount })
               : t('NVRListPage.card.channels', { count: cameraCount })}
-            {nvr.cameras && nvr.cameras.length > 0 && (
-              <> · <span className="text-success">{t('NVRListPage.card.online', { count: onlineCameras })}</span></>
-            )}
           </span>
         </div>
 
@@ -329,7 +324,7 @@ export default function NVRListPage() {
     staleTime: 10_000,
   });
 
-  const { data: statsData } = useQuery({
+  const { data: statsData, refetch: refetchStats } = useQuery({
     queryKey: ['nvr-stats', { siteId: selectedSiteId }],
     queryFn: async () => (await nvrApi.getStats({ site_id: selectedSiteId || undefined })).data,
     refetchInterval: pollUntilFinal(30_000),
@@ -482,7 +477,7 @@ export default function NVRListPage() {
         title={t('NVRListPage.header.title')}
         description={statsData ? t('NVRListPage.header.description', { count: stats.total, total: stats.total, online: stats.online }) : undefined}
         icon={Server}
-        onRefresh={() => refetch()}
+        onRefresh={() => { void refetch(); void refetchStats(); }}
         refreshing={isLoading}
         secondaryActions={[{ label: t('NVRListPage.actions.export'), icon: Download, onClick: handleExport }]}
         primaryAction={{ label: t('NVRListPage.actions.addNvr'), icon: Plus, onClick: () => setAddDialogOpen(true), disabled: !mayWrite }}
@@ -717,7 +712,7 @@ export default function NVRListPage() {
                 <div className="flex items-center justify-end">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-7 w-7">
+                      <Button aria-label={t('NVRListPage.actions.menuFor', { name: nvr.name })} title={t('NVRListPage.actions.menuFor', { name: nvr.name })} variant="ghost" size="icon" className="h-7 w-7">
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>

@@ -48,7 +48,10 @@ const REPLIES: Array<[RegExp, unknown]> = [
   [/firewall-rules$/, page([rule('a', 'pass'), rule('b', 'block')])],
 ];
 
+const demoReplies = [...REPLIES];
+
 beforeEach(() => {
+  REPLIES.splice(0, REPLIES.length, ...demoReplies);
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const hit = config.method === 'get' && REPLIES.find(([path]) => path.test(String(config.url).split('?')[0]));
     return hit
@@ -77,6 +80,23 @@ it.each([
   await user.type(screen.getByRole('textbox'), typed);
   await waitFor(() => expect(screen.queryByText(goes)).not.toBeInTheDocument());
   expect(screen.getByText(stays)).toBeInTheDocument();
+});
+
+it('names what a drift event is about in the language on screen', async () => {
+  // drift_service.py: vlan, dhcp_scope, dns_record and dhcp (a suppression).
+  const kinds = [['vlan', 'VLAN'], ['dhcp_scope', 'Ámbito DHCP'], ['dns_record', 'Registro DNS'], ['dhcp', 'DHCP']];
+  REPLIES.unshift([/^\/firewall\/drift\/events$/, page(kinds.map(([kind], i) => ({ ...event(`k${i}`, 'resource_missing'), resource_type: kind })))]);
+  i18n.addResourceBundle('es', 'gateway', es);
+  await i18n.changeLanguage('es');
+  try {
+    renderWithProviders(<I18nextProvider i18n={i18n}><GatewayPage /></I18nextProvider>, { initialPath: '/firewall/orchestration/drift', routePath: '/firewall/orchestration/*' });
+    for (const [i, [, name]] of kinds.entries()) {
+      const row = (await screen.findByText(`message k${i}`)).closest('tr')!;
+      expect(within(row).getByText(name)).toBeInTheDocument();
+    }
+  } finally {
+    await i18n.changeLanguage('en');
+  }
 });
 
 it('reads the labels of the language on screen', async () => {

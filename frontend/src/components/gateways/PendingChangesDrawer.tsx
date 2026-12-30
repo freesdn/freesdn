@@ -24,12 +24,15 @@
  *   - A change the server asks about (409 confirmation_required) stays
  *     pending: the dialog shows its question and takes the same typed
  *     confirmation.
+ *   - Some deletes on a MikroTik router (``checkedOnTheRouter``) are sent
+ *     without it first: the server then reads the router, changes nothing
+ *     and asks with what the delete may cut off.
  *   - Bulk apply requires ``APPLY ALL`` typed, then runs sequentially
  *     and stops on first error so the operator sees exactly where it
  *     broke. A change the server asks about is no error: it is left
  *     pending and named at the end.
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useMayRead, useMayWriteAt } from '@/components/auth/writeAccess';
@@ -88,7 +91,8 @@ import { cn } from '@/lib/utils';
 import { canResolveUnknownOutcome, payloadForDisplay, stagedOperationKind } from '@/lib/stagedOperation';
 import { formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, isOutcomeUnknown } from '@/lib/api/errors';
+import { checkedOnTheRouter } from '@/lib/api/pendingChanges';
 import { applyPermission } from '@/lib/applyPermission';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { disksErasedBy, ErasedDisks } from './ErasedDisks';
@@ -248,7 +252,8 @@ export function PendingChangesDrawer({
 }: PendingChangesDrawerProps) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
-  const { t } = useTranslation('common');
+  // The second namespace is read in the background: a page with this drawer must not wait for it.
+  const { t } = useTranslation(['common', 'pendingChanges'], { useSuspense: false });
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -333,8 +338,12 @@ export function PendingChangesDrawer({
   // The question the open dialog got for its own request. Only that one is answered with ``confirmed: true``: an
   // earlier one may ask about a state of the device that is gone, so the server is asked again first.
   const [question, setQuestion] = useState<string | null>(null);
+  // The device was busy (503): what the server said, until the next try.
+  const [notSent, setNotSent] = useState<string | null>(null);
+  // The first request only has the server look at the router (see checkedOnTheRouter).
+  const checksFirst = confirmTarget !== null && question === null && checkedOnTheRouter(confirmTarget);
   const confirmRequiresTyped = confirmTarget
-    ? isCatastrophic(confirmTarget) || question !== null
+    ? question !== null || (isCatastrophic(confirmTarget) && !checksFirst)
     : false;
   const confirmReady = confirmRequiresTyped
     ? confirmText === TYPED_APPLY
@@ -370,6 +379,8 @@ export function PendingChangesDrawer({
 
   // ── Apply ──────────────────────────────────────────────────────────
 
+  // A second press before the button is off sends nothing.
+  const sending = useRef(false);
   const applyMutation = useMutation({
     // Destructive/catastrophic changes (any delete + device restart/disable/
     // upgrade + client forget) and those the server asked about ride the
@@ -404,11 +415,18 @@ export function PendingChangesDrawer({
         setConfirmText('');
         return;
       }
+      const checked = checkedOnTheRouter(change) && !isOutcomeUnknown(err);
+      if (checked && info.status === 503) {
+        setNotSent(info.message);
+        invalidate();
+        return;
+      }
       if (info.isReadOnly) {
         setReadOnlyBanner(info.message);
       }
       toast({
-        title: t('PendingChangesDrawer.toasts.applyFailed.title'),
+        // Unconfirmed, the server never carries out such a delete, whatever it answers.
+        title: checked && !confirmed ? t('pendingChanges:CheckFirst.nothingChanged') : t('PendingChangesDrawer.toasts.applyFailed.title'),
         description: info.vendorError || info.message,
         variant: 'destructive',
       });
@@ -416,6 +434,7 @@ export function PendingChangesDrawer({
       setConfirmTarget(null);
       setConfirmText('');
     },
+    onSettled: () => { sending.current = false; },
   });
 
   // ── Discard ────────────────────────────────────────────────────────
@@ -466,7 +485,9 @@ export function PendingChangesDrawer({
       try {
         // Bulk is disabled when any catastrophic change is queued, so these are
         // all non-destructive; pass confirmed for parity with the per-row path.
-        const response = await applyPendingChange(change.id, { confirmed: isCatastrophic(change) });
+        // One staged while this dialog was open can still be among them: a
+        // delete the router is looked at for is asked about, not confirmed.
+        const response = await applyPendingChange(change.id, { confirmed: isCatastrophic(change) && !checkedOnTheRouter(change) });
         // The section with what was applied shows the note on its change.
         if (noteOf(response.data)) setAppliedOpen(true);
         if (response.data.provider_task && response.data.provider_task.status !== 'succeeded') {
@@ -532,7 +553,7 @@ export function PendingChangesDrawer({
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <OperationBadge operation={change.operation} feature={change.feature} />
-              <code className="text-xs font-mono text-foreground break-all">
+              <code className="text-xs font-mono text-foreground wrap-anywhere">
                 {change.feature}
               </code>
             </div>
@@ -540,7 +561,7 @@ export function PendingChangesDrawer({
               {change.target_id ? (
                 <span>
                   {t('PendingChangesDrawer.change.targetLabel')}{' '}
-                  <code className="font-mono">{change.target_id}</code>
+                  <code className="font-mono wrap-anywhere">{change.target_id}</code>
                 </span>
               ) : (
                 <span>{t('PendingChangesDrawer.change.noTargetId')}</span>
@@ -560,6 +581,7 @@ export function PendingChangesDrawer({
                   setConfirmTarget(change);
                   setConfirmText('');
                   setQuestion(null);
+                  setNotSent(null);
                 }}
                 aria-label={t('PendingChangesDrawer.change.applyAria', {
                   feature: change.feature,
@@ -603,7 +625,7 @@ export function PendingChangesDrawer({
             <Badge variant={change.provider_task.status === 'succeeded' ? 'success' : 'secondary'}>
               {t(`PendingChangesDrawer.provider.status.${change.provider_task.status}`)}
             </Badge>
-            {change.provider_task.id && <p className="font-mono break-all">{change.provider_task.id}</p>}
+            {change.provider_task.id && <p className="font-mono wrap-anywhere">{change.provider_task.id}</p>}
             {change.provider_task.checked_at && <p>
               {t('PendingChangesDrawer.provider.checked', { when: formatDateTime(new Date(change.provider_task.checked_at)) })}
             </p>}
@@ -614,7 +636,7 @@ export function PendingChangesDrawer({
           <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
             {t('PendingChangesDrawer.change.payload')}
           </summary>
-          <pre className="mt-2 p-2 rounded bg-muted text-xs overflow-x-auto whitespace-pre-wrap break-all">
+          <pre className="mt-2 p-2 rounded bg-muted text-xs overflow-x-auto whitespace-pre-wrap wrap-anywhere">
             {JSON.stringify(payloadForDisplay(change.payload), null, 2)}
           </pre>
         </details>
@@ -664,7 +686,7 @@ export function PendingChangesDrawer({
             <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
               {t('PendingChangesDrawer.change.applyResponse')}
             </summary>
-            <pre className="mt-2 p-2 rounded bg-muted text-xs overflow-x-auto whitespace-pre-wrap break-all">
+            <pre className="mt-2 p-2 rounded bg-muted text-xs overflow-x-auto whitespace-pre-wrap wrap-anywhere">
               {JSON.stringify(change.applied_response, null, 2)}
             </pre>
           </details>
@@ -691,7 +713,7 @@ export function PendingChangesDrawer({
               size="sm"
               variant="ghost"
               onClick={() => query.refetch()}
-              disabled={query.isFetching}
+              busy={query.isFetching}
               aria-label={t('PendingChangesDrawer.refreshAria')}
             >
               <RefreshCw
@@ -955,24 +977,32 @@ export function PendingChangesDrawer({
               {confirmRequiresTyped && (
                 <AlertTriangle className="h-4 w-4 text-destructive" />
               )}
-              {t('PendingChangesDrawer.confirmApply.title')}
+              {t(checksFirst ? 'pendingChanges:CheckFirst.title' : 'PendingChangesDrawer.confirmApply.title')}
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2">
-                <p>
-                  {t('PendingChangesDrawer.confirmApply.bodyBefore')}{' '}
-                  <span className="font-medium">{gatewayName}</span>
-                  {t('PendingChangesDrawer.confirmApply.bodyAfter')}
-                </p>
+                {checksFirst ? <p>{t('pendingChanges:CheckFirst.body')}</p> : (
+                  <p>
+                    {t('PendingChangesDrawer.confirmApply.bodyBefore')}{' '}
+                    <span className="font-medium">{gatewayName}</span>
+                    {t('PendingChangesDrawer.confirmApply.bodyAfter')}
+                  </p>
+                )}
                 {confirmTarget && <StagedChangeSummary change={confirmTarget} />}
                 {confirmTarget && <ErasedDisks names={disksErasedBy(confirmTarget)} />}
                 {question && <ServerQuestion text={question} />}
+                {notSent && <NothingChanged text={notSent} />}
                 {confirmRequiresTyped && (
                   <TypedApplyConfirm
                     value={confirmText}
                     onChange={setConfirmText}
                     asked={question !== null}
                   />
+                )}
+                {checksFirst && (
+                  <p role="status" className="sr-only">
+                    {applyMutation.isPending ? t('pendingChanges:CheckFirst.working') : ''}
+                  </p>
                 )}
               </div>
             </AlertDialogDescription>
@@ -991,7 +1021,9 @@ export function PendingChangesDrawer({
               onClick={(e) => {
                 // Stays open until the answer: the server may ask for the typed confirmation first.
                 e.preventDefault();
-                if (confirmTarget && confirmReady) {
+                if (confirmTarget && confirmReady && !sending.current) {
+                  sending.current = true;
+                  setNotSent(null);
                   applyMutation.mutate({ change: confirmTarget, confirmed: confirmRequiresTyped });
                 }
               }}
@@ -999,7 +1031,9 @@ export function PendingChangesDrawer({
               {applyMutation.isPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
               ) : null}
-              {t('PendingChangesDrawer.actions.apply')}
+              {checksFirst
+                ? t(applyMutation.isPending ? 'pendingChanges:CheckFirst.working' : 'pendingChanges:CheckFirst.action')
+                : t('PendingChangesDrawer.actions.apply')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1237,27 +1271,42 @@ export function StagedChangeSummary({ change }: { change: PendingChangeResponse 
     <div className="rounded border border-border p-2 bg-muted">
       <div className="flex items-center gap-2 mb-1">
         <OperationBadge operation={change.operation} feature={change.feature} />
-        <code className="text-xs font-mono break-all">{change.feature}</code>
+        <code className="text-xs font-mono wrap-anywhere">{change.feature}</code>
       </div>
       {change.target_id && (
         <p className="text-xs text-muted-foreground">
           {t('PendingChangesDrawer.change.targetLabel')}{' '}
-          <code className="font-mono break-all">{change.target_id}</code>
+          <code className="font-mono wrap-anywhere">{change.target_id}</code>
         </p>
       )}
     </div>
   );
 }
 
-/** What the server asks before it applies a change (``ApplyErrorInfo.asks``), in its own words. */
-export function ServerQuestion({ text }: { text: string }) {
-  const { t } = useTranslation('common');
+/** An answer that came while the dialog was open: read out, and it takes the focus, so it is read before going on. */
+function ServerAnswer({ id, title, text }: { id?: string; title: string; text: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { box.current?.focus(); }, []);
   return (
-    <div role="alert" className="rounded border border-warning/40 bg-warning/10 p-2 text-sm text-foreground">
-      <p className="font-medium">{t('PendingChangesDrawer.confirmApply.askedTitle')}</p>
+    <div id={id} ref={box} tabIndex={-1} role="alert" className="rounded border border-warning/40 bg-warning/10 p-2 text-sm text-foreground">
+      <p className="font-medium">{title}</p>
       <p className="break-words">{text}</p>
     </div>
   );
+}
+
+const QUESTION_ID = 'apply-question';
+
+/** What the server asks before it applies a change (``ApplyErrorInfo.asks``), in its own words. */
+export function ServerQuestion({ text }: { text: string }) {
+  const { t } = useTranslation('common');
+  return <ServerAnswer id={QUESTION_ID} title={t('PendingChangesDrawer.confirmApply.askedTitle')} text={text} />;
+}
+
+/** The device was busy and nothing was sent to it, in the server's words: the dialog stays open for another try. */
+export function NothingChanged({ text }: { text: string }) {
+  const { t } = useTranslation('pendingChanges', { useSuspense: false });
+  return <ServerAnswer title={t('CheckFirst.nothingChanged')} text={text} />;
 }
 
 /** The word a destructive change asks for; the dialog enables Apply when it is typed. */
@@ -1284,6 +1333,7 @@ export function TypedApplyConfirm({
       </Label>
       <Input verbatim
         id="apply-confirm-text"
+        aria-describedby={asked ? QUESTION_ID : undefined}
         autoComplete="off"
         spellCheck={false}
         value={value}

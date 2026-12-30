@@ -15,8 +15,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
+from app.core.required_fields import refuse_null
 from app.core.site_access import reachable_site_ids
 from app.db import get_session
+from app.modules.firewall.models import NATRule, VPNTunnel
 from app.modules.firewall.schemas import (
     FirewallLogListResponse,
     FirewallLogResponse,
@@ -240,7 +242,9 @@ async def update_nat_rule(
     """Update a NAT rule."""
     try:
         service = _get_service(session, current_user)
-        rule = await service.update_nat_rule(nat_id, body.model_dump(exclude_unset=True))
+        changes = body.model_dump(exclude_unset=True)
+        refuse_null(changes, NATRule)
+        rule = await service.update_nat_rule(nat_id, changes)
         return NATRuleResponse.model_validate(rule)
     except NATNotFoundError:
         raise HTTPException(
@@ -347,7 +351,9 @@ async def update_vpn_tunnel(
     """Update a VPN tunnel."""
     try:
         service = _get_service(session, current_user)
-        tunnel = await service.update_vpn_tunnel(vpn_id, body.model_dump(exclude_unset=True))
+        changes = body.model_dump(exclude_unset=True)
+        refuse_null(changes, VPNTunnel)
+        tunnel = await service.update_vpn_tunnel(vpn_id, changes)
         return VPNTunnelResponse.model_validate(tunnel)
     except VPNNotFoundError:
         raise HTTPException(
@@ -391,7 +397,8 @@ async def search_alerts(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> Any:
-    """Search IDS/IPS alerts."""
+    """Search the IDS/IPS alerts FreeSDN holds itself. Nothing fills them yet, so the list is
+    empty: read a device's alerts at ``/firewall/gateways/{gateway_id}/ids/alerts``."""
     service = _get_service(session, current_user)
     alerts, total = await service.search_alerts(
         device_id=device_id,
@@ -404,6 +411,9 @@ async def search_alerts(
         offset=offset,
     )
     items = [IDSAlertResponse.model_validate(a) for a in alerts]
+    sites = await service.sites_of_devices({a.device_id for a in items if a.device_id})
+    for item in items:
+        item.site_id = sites.get(item.device_id) if item.device_id else None
     return IDSAlertListResponse(items=items, total=total)
 
 
@@ -415,7 +425,8 @@ async def get_alert_stats(
     end_time: datetime | None = None,
     site_id: UUID | None = None,
 ) -> Any:
-    """Get IDS alert statistics."""
+    """Count the IDS/IPS alerts FreeSDN holds itself. Nothing fills them yet: a zero says
+    nothing about what the devices saw."""
     service = _get_service(session, current_user)
     stats = await service.get_alert_stats(
         start_time=start_time,
@@ -462,7 +473,8 @@ async def search_logs(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> Any:
-    """Search firewall logs."""
+    """Search the firewall log entries FreeSDN holds itself. Nothing fills them yet, so the
+    list is empty: read a device's log at ``/firewall/gateways/{gateway_id}/logs/firewall``."""
     service = _get_service(session, current_user)
     logs, total = await service.search_logs(
         device_id=device_id,

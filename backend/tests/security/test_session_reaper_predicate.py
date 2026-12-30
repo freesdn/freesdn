@@ -137,13 +137,30 @@ def test_a_revoked_row_outlives_the_refresh_token_it_revokes(db: Session) -> Non
     assert _reap(db) == {"revoked-recent"}
 
 
+@pytest.mark.parametrize("days", [_MAX_REFRESH_DAYS + 1, 200, 800])
+def test_a_revoked_row_without_an_end_outlives_a_token_made_under_longer_settings(
+    db: Session, days: int
+) -> None:
+    """E1569: rows from before 26.09.0 do not say when their token ends. They went by the
+    lifetime set today, so a shorter setting removed the row of a token that was made to live
+    for a year, and the token was no longer refused. An unrevoked one still goes by its
+    idle time: it refuses nothing."""
+    seen = _NOW - timedelta(days=days)
+    _add(db, "revoked-old", expires_at=None, last_used_at=seen, revoked=True)
+    _add(db, "never-used", expires_at=None, last_used_at=None, created_at=seen, revoked=True)
+    _add(db, "idle-old", expires_at=None, last_used_at=seen)
+    db.commit()
+    assert _reap(db) == {"revoked-old", "never-used"}
+
+
 def test_a_revoked_row_leaves_once_its_token_cannot_be_presented(db: Session) -> None:
-    """...but it does not stay forever, or the table still grows without bound."""
+    """...but it does not stay forever, or the table still grows without bound. Its end is
+    not known, so that takes years (E1569)."""
     _add(
         db,
         "revoked-ancient",
         expires_at=None,
-        last_used_at=_NOW - timedelta(days=_MAX_REFRESH_DAYS + 1),
+        last_used_at=_NOW - timedelta(days=5 * 365 + 1),
         revoked=True,
     )
     db.commit()

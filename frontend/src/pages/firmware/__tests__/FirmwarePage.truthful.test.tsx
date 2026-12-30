@@ -117,7 +117,7 @@ describe('the devices of an upgrade job', () => {
       : res);
     const user = userEvent.setup();
     render('/firmware/jobs');
-    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('button', { name: /^Actions for / }));
     await user.click(await screen.findByRole('menuitem', { name: 'View details' }));
     return (await screen.findByText('Staged rollout progress')).parentElement as HTMLElement;
   }
@@ -201,7 +201,7 @@ it.each([
     expect(screen.queryByText(/Your access lets you view this page/)).toBeNull();
     const upload = screen.getByRole('button', { name: 'Upload firmware' });
     if (uploads) expect(upload).toBeEnabled(); else expect(upload).toBeDisabled();
-    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    await user.click(within(row).getByRole('button', { name: 'Actions for OLD-SW-01' }));
     expect((await screen.findByRole('menuitem', { name: 'Upgrade now' })).hasAttribute('data-disabled')).toBe(!upgrades);
   } finally {
     act(() => useAuthStore.setState({ user: before }));
@@ -213,7 +213,7 @@ it('says in the upgrade dialog why an upgrade cannot be started', async () => {
   answer = (path, res) => (isDevices(path) ? devices(res, [{ ...res.data.items[0], device_name: 'OLD-SW-01', update_available: true }]) : res);
   render();
   const row = (await screen.findByText('OLD-SW-01')).closest('tr') as HTMLElement;
-  await user.click(within(row).getByRole('button', { name: 'More actions' }));
+  await user.click(within(row).getByRole('button', { name: 'Actions for OLD-SW-01' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Upgrade now' }));
   const dialog = await screen.findByRole('dialog', { name: 'Upgrade firmware' });
   expect(within(dialog).getByRole('button', { name: 'Start upgrade' })).toBeDisabled();
@@ -229,7 +229,7 @@ it('offers no change to an account that is no organization admin', async () => {
     render();
     const row = (await screen.findByText('OLD-SW-01')).closest('tr') as HTMLElement;
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
-    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    await user.click(within(row).getByRole('button', { name: 'Actions for OLD-SW-01' }));
     expect(await screen.findByRole('menuitem', { name: 'Upgrade now' })).toHaveAttribute('data-disabled');
     // Looking for updates changes nothing: the server takes it from everyone who may read.
     expect(screen.getByRole('menuitem', { name: 'Check for updates' })).not.toHaveAttribute('data-disabled');
@@ -254,20 +254,22 @@ it('reads the devices and the counts again when an upgrade has ended', async () 
   expect(asked.filter((path) => path.includes('/firmware/summary'))).toHaveLength(2);
 }, 30_000);
 
-it('does not call a retry a success that the server ended as failed, and says why', async () => {
+it('the buttons of a stored firmware name it: 49 cards had the same two', async () => {
+  render('/firmware/repository');
+  const notes = (await screen.findAllByRole('button', { name: /^Release notes: ./ })).map((button) => button.getAttribute('aria-label'));
+  expect(new Set(notes).size).toBe(notes.length);
+  expect(screen.getAllByRole('button', { name: /^Download: ./ })[0]).toHaveAttribute('title', 'Download');
+}, 20_000);
+
+it('says why a job failed, and offers no retry of it: the server ends every such job as failed at once', async () => {
   const why = 'Catalog firmware execution is unavailable.';
   answer = (path, res) => (path.endsWith('/firmware/jobs')
     ? { ...res, data: { ...res.data, items: [{ ...res.data.items[0], id: 'j-1', status: 'failed', error_message: why }], total: 1 } }
     : res);
-  const retry = vi.spyOn(firmwareApi, 'retryJob').mockResolvedValue({ data: { id: 'j-2', status: 'failed', error_message: why } } as never);
   const user = userEvent.setup();
   render('/firmware/jobs');
-  // The job says why it failed.
-  await user.click((await screen.findByRole('button', { name: 'More actions' })).closest('tr') as HTMLElement);
+  await user.click((await screen.findByRole('button', { name: /^Actions for / })).closest('tr') as HTMLElement);
   expect(within((await screen.findByText('Staged rollout progress')).closest('td') as HTMLElement).getByText(why)).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'More actions' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Retry failed' }));
-  await waitFor(() => expect(retry).toHaveBeenCalled());
-  expect(await screen.findByText('Operation failed')).toBeInTheDocument();
-  expect(screen.queryByText('Success')).toBeNull();
+  await user.click(screen.getByRole('button', { name: /^Actions for / }));
+  expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Hide details']);
 }, 20_000);

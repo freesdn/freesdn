@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiRadioEntry {
@@ -132,6 +133,7 @@ export function UniFiRadiosTab({
   isActive,
 }: UniFiRadiosTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_radios.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -163,7 +165,7 @@ export function UniFiRadiosTab({
     onSuccess: (_data, vars) => {
       toast({
         title: t('UniFiRadiosTab.toast.staged.title'),
-        description: `${vars.mac} · ${vars.radio}`,
+        description: `${vars.mac} · ${bandName(vars.radio)}`,
       });
       setConfirm(null);
       queryClient.invalidateQueries({ queryKey: LIST_KEY });
@@ -180,7 +182,10 @@ export function UniFiRadiosTab({
   const devices = query.data?.data?.items ?? [];
   // The rest of "36abc" was dropped, and channel 36 staged.
   const badChannel = !/^(auto|\d{1,3})?$/i.test(form.channel.trim());
-  const canStage = form.mac.trim().length > 0 && !netProblem('mac', form.mac) && !badChannel;
+  const changesSomething = !!(form.channel.trim() || form.ht || form.tx_power_mode || form.tx_power);
+  const canStage = form.mac.trim().length > 0 && !netProblem('mac', form.mac) && !badChannel && changesSomething;
+  const bandName = (radio?: string) => (radio && ['ng', 'na', '6e'].includes(radio) ? t(`UniFiRadiosTab.bands.${radio}`) : radio || '?');
+  const powerName = (mode: string) => t(`UniFiRadiosTab.power.${mode}`, { defaultValue: mode });
 
   return (
     <Card>
@@ -200,7 +205,7 @@ export function UniFiRadiosTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -261,7 +266,7 @@ export function UniFiRadiosTab({
               <Label htmlFor="radio-channel" className="text-xs">
                 {t('UniFiRadiosTab.fields.channel')}
               </Label>
-              <Input
+              <Input verbatim
                 id="radio-channel"
                 placeholder={t('UniFiRadiosTab.fields.channelPlaceholder')}
                 value={form.channel}
@@ -320,11 +325,11 @@ export function UniFiRadiosTab({
                   <SelectItem value="unset">
                     {t('UniFiRadiosTab.fields.unset')}
                   </SelectItem>
-                  <SelectItem value="auto">auto</SelectItem>
-                  <SelectItem value="high">high</SelectItem>
-                  <SelectItem value="medium">medium</SelectItem>
-                  <SelectItem value="low">low</SelectItem>
-                  <SelectItem value="custom">custom</SelectItem>
+                  <SelectItem value="auto">{powerName('auto')}</SelectItem>
+                  <SelectItem value="high">{powerName('high')}</SelectItem>
+                  <SelectItem value="medium">{powerName('medium')}</SelectItem>
+                  <SelectItem value="low">{powerName('low')}</SelectItem>
+                  <SelectItem value="custom">{powerName('custom')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -345,7 +350,7 @@ export function UniFiRadiosTab({
           <div className="flex justify-end pt-2 border-t border-border">
             <Button
               size="sm"
-              onClick={() => setConfirm({ ...form })}
+              onClick={() => setConfirm({ ...form, mac: form.mac.trim() })}
               disabled={!mayWrite || !canStage}
             >
               <RadioTower className="h-4 w-4 mr-1" />{' '}
@@ -355,7 +360,7 @@ export function UniFiRadiosTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiRadiosTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiRadiosTab.unknownError'))}
           </div>
@@ -389,9 +394,14 @@ export function UniFiRadiosTab({
                       </div>
                     </div>
                     <Button
+                      {...named(t('UniFiRadiosTab.actions.select'), label)}
                       size="sm"
                       variant="outline"
-                      onClick={() => setForm((f) => ({ ...f, mac: d.mac }))}
+                      onClick={() => {
+                        setForm((f) => ({ ...f, mac: d.mac }));
+                        // The form stands above the list, out of sight of a row further down.
+                        document.getElementById('radio-channel')?.focus();
+                      }}
                       disabled={stageMut.isPending}
                     >
                       {t('UniFiRadiosTab.actions.select')}
@@ -401,10 +411,10 @@ export function UniFiRadiosTab({
                     <div className="flex flex-wrap gap-1">
                       {(d.radio_table ?? []).map((r, i) => (
                         <Badge key={r.radio || i} variant="secondary">
-                          {r.radio || '?'}
+                          {bandName(r.radio)}
                           {r.channel != null ? ` · ch ${r.channel}` : ''}
-                          {r.ht != null ? ` · ${r.ht}MHz` : ''}
-                          {r.tx_power_mode ? ` · ${r.tx_power_mode}` : ''}
+                          {r.ht != null ? ` · ${r.ht} MHz` : ''}
+                          {r.tx_power_mode ? ` · ${powerName(r.tx_power_mode)}` : ''}
                         </Badge>
                       ))}
                     </div>
@@ -426,7 +436,7 @@ export function UniFiRadiosTab({
               {t('UniFiRadiosTab.dialog.title')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('UniFiStage.update', { name: `${confirm?.mac} (${confirm?.radio})` })}
+              {t('UniFiStage.update', { name: `${confirm?.mac} · ${bandName(confirm?.radio)}` })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

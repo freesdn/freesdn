@@ -22,6 +22,11 @@
   "confirm": "Confirm",
   "cancel": "Cancel",
   "save": "Save",
+  "changesSaved": "Changes saved",
+  "nameCreated": "\"{{name}}\" created",
+  "nameDeleted": "\"{{name}}\" deleted",
+  "exportDone": "Export downloaded",
+  "reviewSent": "Review sent",
   "delete": "Delete",
   "edit": "Edit",
   "create": "Create",
@@ -97,7 +102,27 @@
     "username": "amorgan",
     "fullName": "Alex Morgan"
   },
+  "NotReportedBadge": {
+    "why": "This recorder does not report whether a camera is online."
+  },
+  "fieldLabels": {
+    "status": "Status",
+    "enabled": "Enabled",
+    "type": "Type",
+    "mode": "Mode",
+    "name": "Name",
+    "version": "Version",
+    "interface": "Interface",
+    "gateway": "Gateway",
+    "channel": "Channel",
+    "channel_width": "Channel width",
+    "tx_power": "Transmit power",
+    "tx_power_mode": "Transmit power mode",
+    "tx_power_level": "Transmit power level",
+    "radio_enable": "Radio on"
+  },
   "statusValues": {
+    "not_reported": "Not reported",
     "io-error": "I/O error",
     "internal-error": "Internal error",
     "fence": "Fencing",
@@ -240,17 +265,7 @@
   },
   "alertTypes": {
     "threshold": "Threshold",
-    "backup_job_failed": "Backup failed",
-    "camera_motion_detected": "Motion detected",
-    "firmware_update_available": "Firmware update available",
-    "hypervisor_node_memory": "Node memory",
-    "network_device_offline": "Device offline",
-    "network_rf_utilization": "Channel utilization",
-    "network_uplink_flap": "Uplink flapping",
-    "network_wan_latency": "WAN latency",
-    "power_poe_budget": "PoE budget",
-    "storage_pool_capacity": "Pool capacity",
-    "voip_registration_lost": "Registration lost"
+    "pattern": "Pattern"
   },
   "notificationCategories": {
     "system": "System",
@@ -638,7 +653,7 @@
     "toast": {
       "cancelRequested": "Scan cancellation requested",
       "cancelFailed": "Cancel failed",
-      "dispatched": "Scan dispatched",
+      "dispatched": "Scan sent to the agent",
       "dispatchedDescription": "{{scanType}} scan running on {{agentName}}",
       "failedToStart": "Scan failed to start"
     },
@@ -648,7 +663,8 @@
       "scanTypeFilterNote": "Filtered by this agent's advertised capabilities.",
       "targetsLabel": "Targets (optional, one per line or comma-separated)",
       "targetsHint": "Leave empty to scan the agent's auto-detected interfaces.",
-      "timeoutLabel": "Timeout (seconds)"
+      "timeoutLabel": "Timeout (seconds)",
+      "fullScanTime": "A full scan takes about 4 minutes for each /24 network, and more than 8 with an agent older than 1.0.7. Allow about 300 seconds per /24 (600 with an older agent), 1800 at most."
     },
     "result": {
       "discoveredHostsPrefix": "Discovered hosts are pushed into",
@@ -760,9 +776,9 @@
       "lastChecked": "Last checked"
     },
     "cards": {
-      "bitrateHistory": "Bitrate History (24 h)",
+      "bitrateHistory": "Bitrate history (24 h)",
       "noHistoryData": "No history data available.",
-      "statusTimeline": "Status Timeline (24 h)",
+      "statusTimeline": "Status timeline (24 h)",
       "noStatusData": "No status data available."
     },
     "errors": {
@@ -889,6 +905,61 @@
   "ContextActionsMenu": {
     "loading": "Loading…"
   },
+  "ControllerLogin": {
+    "apiKey": "API key *",
+    "apiSecret": "API secret *",
+    "apiKeyOwner": "API key owner *",
+    "hint": {
+      "omada": "Use an administrator account of the controller itself, not your TP-Link ID.",
+      "openwrt": "The user root works. Another user needs a rights file (rpcd ACL) on the router first, see the OpenWrt page of the documentation.",
+      "proxmox": "Enter the user without its realm: root for root@pam. An API token works too, for any realm: its ID (user@realm!name) here and its secret as the password.",
+      "opnsense": "Make the key on OPNsense under System → Access → Users. The password you sign in with there does not work here.",
+      "truenas": "Make the key in TrueNAS under API Keys. Its owner is the account it belongs to, for example truenas_admin.",
+      "pfsense": "Install the REST API package on pfSense first. Then enter a local pfSense user.",
+      "unifi": "Use a local account of the UniFi controller, not your Ubiquiti cloud account.",
+      "mikrotik": "Needs RouterOS 7.1 or later. Switch its web service on first: /ip/service/enable www-ssl"
+    },
+    "port": {
+      "omada": "Port: 8043 for the Omada software, 443 for a hardware controller such as the OC200",
+      "unifi": "Port: 8443 for a UniFi Network Application you host yourself, 443 for a UniFi console such as a UDM or Cloud Key"
+    }
+  },
+  "ConnectionReason": {
+    "auth": "The login was refused. Check the username and password, and that this account has the rights FreeSDN needs.",
+    "authOpnsense": "OPNsense refused the login. Check the API key and its secret, and that the user of the key has the rights FreeSDN needs.",
+    "authTruenas": "TrueNAS refused the login. Check the API key and its owner: the account the key belongs to, which must be allowed to sign in.",
+    "authProxmox": "Proxmox refused the login. For an API token check its ID (user@realm!name) and its secret, for a password the user, the password and the realm (pam or pve).",
+    "deniedProxmox": "Proxmox refused access. The user or API token lacks rights: reading takes at least the role PVEAuditor.",
+    "authCloud": "The Omada cloud refused the login. Check the client ID, the client secret and the Omada controller ID.",
+    "unreachable": "No connection. Check the address, the port, and that FreeSDN may reach this network.",
+    "unreachableCloud": "No connection to the Omada cloud. Check the cloud region, and that FreeSDN may open HTTPS connections (port 443) to the internet.",
+    "timeout": "No answer in time. Check the address and the port. The device may also be busy.",
+    "failed": "No connection. Check the address, the port and the login.",
+    "failedLog": "No connection. Check the address, the port and the login. The server log has the exact reason.",
+    "unexpected": "Something unexpected went wrong. The server log has the exact reason.",
+    "blockedAddress": "FreeSDN does not connect to this address: it belongs to the server itself or to a cloud metadata service.",
+    "noAddress": "This host name has no address. Check its spelling, or enter the IP address.",
+    "operation": "The last request to this controller failed. Check the connection, the login and the settings.",
+    "discovery": "The devices could not be read. Check the connection and the settings.",
+    "detailsNotRead": "The devices were read, but not their ports, networks, Wi-Fi and clients. The next sync asks again.",
+    "nothingContacted": "Nothing was contacted. Phones are added under VoIP, not as a controller.",
+    "proxmox": "Proxmox answered with an error.",
+    "proxmoxStatus": "Proxmox answered with an error (HTTP {{status}}).",
+    "loginLimit": "The console allows only a few logins per minute, so FreeSDN waits before it signs in again. Your login is not the cause.",
+    "defaultUser": "No username was entered, so the test signed in as \"{{user}}\". Enter the user of AMI and the web page if it is another one.",
+    "certificate": "The certificate of the device was not accepted: {{reason}}. Install a trusted certificate on the device, or switch off the certificate check for it.",
+    "certificateReason": {
+      "issuer": "its issuer is unknown",
+      "notYet": "it is not valid yet",
+      "expired": "it has expired",
+      "selfSigned": "it is self-signed",
+      "selfSignedChain": "its chain ends in a self-signed certificate",
+      "revoked": "it was revoked",
+      "otherName": "it was issued for another host name",
+      "otherAddress": "it was issued for another IP address",
+      "unverified": "it could not be verified"
+    }
+  },
   "AddControllerModal": {
     "title": {
       "omada": "Add Omada controller",
@@ -896,7 +967,7 @@
     },
     "description": {
       "omada": "Connect an Omada controller and map its sites to FreeSDN sites.",
-      "default": "Connect an SDN controller to manage network devices. For firewalls, cameras, PBX, or hypervisors use their dedicated pages."
+      "default": "Connect a network controller or a gateway. Cameras, PBX, hypervisors and storage have their own pages."
     },
     "submitLabel": "Add controller",
     "steps": {
@@ -978,7 +1049,7 @@
       "failedTitle": "Connection failed",
       "details": {
         "latency": "Latency",
-        "latencyValue": "{{ms}}ms",
+        "latencyValue": "{{ms}} ms",
         "version": "Version",
         "mode": "Mode"
       }
@@ -1033,7 +1104,8 @@
       "tabArchive": "Archive",
       "empty": "No notifications",
       "emptyArchive": "No archived notifications",
-      "dismissAria": "Dismiss notification",
+      "dismissAria": "Dismiss notification: {{title}}",
+      "unread": "unread",
       "loadMore": "Load more"
     },
     "userMenu": {
@@ -1229,7 +1301,7 @@
   },
   "vendorSupport": {
     "tiers": {
-      "native": "Native, full support",
+      "native": "Built in, full support",
       "onvif": "ONVIF (generic), live view only"
     },
     "addHint": "Only Hikvision is natively supported in this release (live, recordings, playback, zones). Other vendors connect via generic ONVIF, live view only; recordings, playback and zones aren't available yet.",
@@ -1880,8 +1952,14 @@
     },
     "error": {
       "title": "Error",
+      "pageTitle": "This page could not be loaded",
       "description": "Something went wrong",
       "retry": "Try again"
+    },
+    "notOffered": {
+      "title": "Not available here",
+      "description": "FreeSDN cannot read this from this controller or device.",
+      "omadaVersion": "FreeSDN cannot read this from this version of the Omada controller."
     },
     "inlineError": {
       "retry": "Retry"
@@ -2128,7 +2206,7 @@
       "webhookLabel": "Webhook URL"
     },
     "lastAlert": {
-      "title": "Last alert dispatched",
+      "title": "Last alert sent",
       "detail": "{{timestamp}}. Will reset when the agent reconnects."
     },
     "actions": {
@@ -2212,6 +2290,8 @@
     "feed": {
       "title": "Camera events",
       "ackAll": "Ack all",
+      "leftOut_one": "{{count}} was left out: you may not change it, or it is gone.",
+      "leftOut_other": "{{count}} were left out: you may not change them, or they are gone.",
       "hideAcknowledged": "Hide acknowledged",
       "hideAcknowledgedAria": "Hide acknowledged events",
       "showAllEvents": "Show all events",
@@ -2657,7 +2737,7 @@
       "memory": "Memory"
     },
     "service": {
-      "latencyMs": "{{latency}}ms"
+      "latencyMs": "{{latency}} ms"
     }
   },
   "BatchProgressDialog": {
@@ -2996,6 +3076,12 @@
       "portRange": "Port must be 1-65535",
       "minSeconds": "Minimum 60 seconds"
     },
+    "account": {
+      "username": "Username",
+      "client_id": "Client ID",
+      "token_id": "API token ID",
+      "required": "Enter the account this controller signs in with"
+    },
     "secret": {
       "label": {
         "password": "Password",
@@ -3003,6 +3089,7 @@
         "token_secret": "API token secret"
       },
       "description": "A new address needs the secret again: the stored one is never sent to a new address.",
+      "keep": "Leave empty to keep the saved one.",
       "required": "Enter the secret to save the new address"
     }
   },
@@ -3341,10 +3428,10 @@
   },
   "FlowLabels": {
     "overlayOffline": "{{provider}} (offline)",
-    "nodeDescription": "Press enter or space to select a node. Press delete to remove it and escape to cancel.",
-    "nodeDescriptionKeyboard": "Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.",
+    "nodeDescription": "Press enter or space to select a node, and escape to cancel.",
+    "nodeDescriptionKeyboard": "Press enter or space to select a node. You can then use the arrow keys to move it. Press escape to cancel.",
     "nodeMoved": "Moved the selected node. New position, x: {{x}}, y: {{y}}",
-    "edgeDescription": "Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.",
+    "edgeDescription": "Press enter or space to select a link, and escape to cancel.",
     "controls": "Map controls",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
@@ -3360,7 +3447,8 @@
     "docs": "Docs",
     "getFreeSDN": "Get FreeSDN",
     "blockedTitle": "Read-only demo",
-    "blockedMessage": "Demo mode: changes are disabled"
+    "blockedMessage": "Demo mode: changes are disabled",
+    "notHere": "This is not available in the demo."
   },
   "DemoStart": {
     "title": "One place for equipment from different vendors",
@@ -3465,6 +3553,9 @@
     "camera": "Camera"
   },
   "netInput": {
+    "hostAddress": "Use one IP address, without a prefix such as /24.",
+    "netmask": "Use a netmask such as 255.255.255.0.",
+    "networkList": "Use networks such as 192.0.2.0/24, with commas between them.",
     "address": "Not a valid IP address or network.",
     "port": "Use a port from 1 to 65535, or a range such as 8000-8080.",
     "mac": "Use a MAC address such as 02:00:00:aa:bb:cc.",
@@ -3519,7 +3610,9 @@
     "ahead": "The recorder's clock is {{amount}} ahead of FreeSDN's; playback allows for it, so the times shown are FreeSDN's.",
     "measured": "Measured {{when}}.",
     "notMeasured": "The recorder's clock has not been measured; the times shown are the recorder's own.",
-    "holdWindow": "On the recorder's clock: {{window}} (moved {{amount}})"
+    "holdWindow": "On the recorder's clock: {{window}} (moved {{amount}})",
+    "daylightUnread": "The recorder's daylight-saving time could not be read. Footage from before its clock was last changed may be one hour off: compare the clock in the picture.",
+    "shownTwice": "The recorder's clock was put back in that night. The clip may also hold footage from the same hour before or after."
   },
   "IntegerInput": {
     "range": "Use a whole number from {{min}} to {{max}}.",

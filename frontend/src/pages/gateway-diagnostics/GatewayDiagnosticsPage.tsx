@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Gateway Diagnostics page, live telemetry for a specific gateway:
- * speed test, session stats and active sessions. The speed-test
+ * Gateway Diagnostics page: the WAN speed test of one gateway. The
  * trigger is a non-mutating measurement (the backend explicitly
- * classifies it as such) so the button does not stage anything.
+ * classifies it as such) so the button does not stage anything. No
+ * Omada controller lists a gateway's sessions.
  */
 
 import { useEffect, useState } from 'react';
@@ -14,15 +14,12 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   Gauge,
   Zap,
-  BarChart3,
-  Users,
   Play,
   RefreshCw,
 } from 'lucide-react';
-import { useMayWrite } from '@/components/auth/writeAccess';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import {
   Card,
@@ -31,32 +28,18 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '@/components/ui/tabs';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayDiagnosticsApi } from '@/lib/api/gatewayDiagnostics';
 import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
-import { controllerBytes, controllerMeasure } from '../gateway-firmware/controllerValue';
+import { controllerMeasure } from '../gateway-firmware/controllerValue';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
 import { ObjectView } from '@/components/object-view/ObjectView';
 
-/** This page's tabs, first is the default (see useGatewayScope). */
-const SCOPE_TABS = ['speed', 'stats', 'active'] as const;
+/** One view only: an old link to the session tabs opens it too (see useGatewayScope). */
+const SCOPE_TABS = ['speed'] as const;
 
 /** A started speed test: how often its result is read, and for how long. */
 const SPEED_TEST_POLL_MS = 3_000;
@@ -70,12 +53,13 @@ export default function GatewayDiagnosticsPage() {
     setControllerId,
     siteId,
     setSiteId,
-    tab,
-    setTab,
     device: gatewayMac,
     setDevice: setGatewayMac,
   } = useGatewayScope(SCOPE_TABS);
   const [gatewayMacInput, setGatewayMacInput] = useState(gatewayMac ?? '');
+
+  // The speed test is the page's one change (its card asks the same).
+  const mayWrite = useMayWrite('network:write');
 
   const ready = !!(controllerId && siteId);
   const gatewayReady = ready && !!gatewayMac;
@@ -96,6 +80,8 @@ export default function GatewayDiagnosticsPage() {
         description={t('GatewayDiagnosticsPage.description')}
         icon={Gauge}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       <Card>
         <CardHeader>
@@ -169,43 +155,12 @@ export default function GatewayDiagnosticsPage() {
       )}
 
       {gatewayReady && (
-        <Tabs value={tab} onValueChange={setTab} className="w-full">
-          <TabsList>
-            <TabsTrigger value="speed">
-              <Zap className="mr-2 h-4 w-4" /> {t('GatewayDiagnosticsPage.tabs.speed')}
-            </TabsTrigger>
-            <TabsTrigger value="stats">
-              <BarChart3 className="mr-2 h-4 w-4" /> {t('GatewayDiagnosticsPage.tabs.stats')}
-            </TabsTrigger>
-            <TabsTrigger value="active">
-              <Users className="mr-2 h-4 w-4" /> {t('GatewayDiagnosticsPage.tabs.active')}
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="speed">
-            <SpeedTestCard
-              controllerId={controllerId!}
-              siteId={siteId!}
-              gatewayMac={gatewayMac!}
-            />
-          </TabsContent>
-
-          <TabsContent value="stats">
-            <SessionStatsCard
-              controllerId={controllerId!}
-              siteId={siteId!}
-              gatewayMac={gatewayMac!}
-            />
-          </TabsContent>
-
-          <TabsContent value="active">
-            <ActiveSessionsCard
-              controllerId={controllerId!}
-              siteId={siteId!}
-              gatewayMac={gatewayMac!}
-            />
-          </TabsContent>
-        </Tabs>
+        <SpeedTestCard
+          key={`${controllerId}/${siteId}/${gatewayMac}`}
+          controllerId={controllerId!}
+          siteId={siteId!}
+          gatewayMac={gatewayMac!}
+        />
       )}
     </div>
   );
@@ -312,7 +267,7 @@ function SpeedTestCard({
           <EmptyState
             icon={Zap}
             title={t('GatewayDiagnosticsPage.speedTest.empty.title')}
-            description={t('GatewayDiagnosticsPage.speedTest.empty.description')}
+            description={mayWrite ? t('GatewayDiagnosticsPage.speedTest.empty.description') : undefined}
           />
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -321,141 +276,6 @@ function SpeedTestCard({
             <Stat label={t('GatewayDiagnosticsPage.speedTest.latency')} value={controllerMeasure(item.latency ?? item.latencyMs ?? item.ping, 'ms')} />
             <div className="sm:col-span-3"><ObjectView value={item} /></div>
           </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function SessionStatsCard({
-  controllerId,
-  siteId,
-  gatewayMac,
-}: {
-  controllerId: string;
-  siteId: string;
-  gatewayMac: string;
-}) {
-  const { t } = useTranslation('gateway');
-  const query = useQuery({
-    queryKey: ['gw-diag-session-stats', controllerId, siteId, gatewayMac],
-    queryFn: () =>
-      gatewayDiagnosticsApi.getSessionStats(controllerId, siteId, gatewayMac),
-  });
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t('GatewayDiagnosticsPage.sessionStats.title')}</CardTitle>
-        <CardDescription className="font-mono text-xs">
-          {gatewayMac}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {query.isLoading ? (
-          <Skeleton className="h-32 w-full" />
-        ) : query.isError ? (
-          <ErrorState
-            error={query.error}
-            message={
-              isControllerUnreachable(query.error)
-                ? t('GatewayControllerSitePicker.unreachable')
-                : t('GatewayDiagnosticsPage.sessionStats.loadError')
-            }
-            onRetry={() => {
-              query.refetch();
-            }}
-          />
-        ) : (
-          <ObjectView value={(query.data?.data as { data?: unknown })?.data ?? {}} />
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function ActiveSessionsCard({
-  controllerId,
-  siteId,
-  gatewayMac,
-}: {
-  controllerId: string;
-  siteId: string;
-  gatewayMac: string;
-}) {
-  const { t } = useTranslation('gateway');
-  const query = useQuery({
-    queryKey: ['gw-diag-active-sessions', controllerId, siteId, gatewayMac],
-    queryFn: () =>
-      gatewayDiagnosticsApi.listActiveSessions(controllerId, siteId, gatewayMac, {
-        limit: 200,
-      }),
-  });
-
-  const items = ((query.data?.data as { data?: unknown[] })?.data ?? []) as Array<
-    Record<string, unknown>
-  >;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{t('GatewayDiagnosticsPage.activeSessions.title')}</CardTitle>
-        <CardDescription className="font-mono text-xs">
-          {gatewayMac}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {query.isLoading ? (
-          <Skeleton className="h-32 w-full" />
-        ) : query.isError ? (
-          <ErrorState
-            error={query.error}
-            message={
-              isControllerUnreachable(query.error)
-                ? t('GatewayControllerSitePicker.unreachable')
-                : t('GatewayDiagnosticsPage.activeSessions.loadError')
-            }
-            onRetry={() => {
-              query.refetch();
-            }}
-          />
-        ) : items.length === 0 ? (
-          <EmptyState icon={Users} title={t('GatewayDiagnosticsPage.activeSessions.empty')} />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('GatewayDiagnosticsPage.activeSessions.columns.client')}</TableHead>
-                <TableHead>{t('GatewayDiagnosticsPage.activeSessions.columns.source')}</TableHead>
-                <TableHead>{t('GatewayDiagnosticsPage.activeSessions.columns.destination')}</TableHead>
-                <TableHead>{t('GatewayDiagnosticsPage.activeSessions.columns.proto')}</TableHead>
-                <TableHead>{t('GatewayDiagnosticsPage.activeSessions.columns.bytes')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((it, i) => (
-                <TableRow key={i}>
-                  <TableCell className="font-mono text-xs">
-                    {String(it.clientMac ?? it.client_mac ?? it.client ?? '-')}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {String(it.src ?? it.source ?? '-')}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {String(it.dst ?? it.destination ?? '-')}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">
-                      {String(it.protocol ?? it.proto ?? '-')}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {controllerBytes(it.bytes ?? it.totalBytes)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
         )}
       </CardContent>
     </Card>

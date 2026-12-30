@@ -76,7 +76,9 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatDateTime } from '@/lib/formatLocale';
+import { relativeTime } from '@/lib/relativeTime';
+import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
 import { wholeList } from '@/lib/api/readAllPages';
@@ -105,7 +107,7 @@ type TFunc = (key: string, options?: Record<string, unknown>) => string;
 const buildRegisterSchema = (t: TFunc) =>
   z.object({
     site_id: z.string().min(1, t('AgentsPage.register.validation.siteRequired')),
-    name: z.string().min(1, t('AgentsPage.register.validation.nameRequired')),
+    name: z.string().trim().min(1, t('AgentsPage.register.validation.nameRequired')),
     agent_type: z.enum(['site', 'scanner', 'collector', 'gateway']),
     description: z.string(),
   });
@@ -270,6 +272,7 @@ export default function AgentsPage() {
   // A row goes by its own site.
   const mayWriteAt = useMayWriteAt();
   const queryClient = useQueryClient();
+  useMinuteTick();
   const { toast } = useToast();
   const confirmAction = useConfirm();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -711,17 +714,10 @@ export default function AgentsPage() {
           },
           {
             title: t('AgentsPage.fleet.lastRun.title'),
-            value: fleet?.last_run_at
-              ? new Date(fleet.last_run_at).toLocaleString(formatLocale(), {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : '-',
+            value: relativeTime(fleet?.last_run_at) ?? '-',
             icon: AlertTriangle,
             variant: 'default',
-            description: fleet?.last_run_at ? t('AgentsPage.fleet.lastRun.mostRecent') : t('AgentsPage.fleet.lastRun.noRuns'),
+            description: fleet?.last_run_at ? formatDateTime(new Date(fleet.last_run_at)) : t('AgentsPage.fleet.lastRun.noRuns'),
           },
         ]}
       />

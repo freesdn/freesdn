@@ -170,7 +170,7 @@ export function VlanManageDialog({ vlan, onOpenChange, notCreated = false }: Vla
 
         <DialogFooter>
           {(preview.isError || (data && !data.managed && rows.length === 0)) && (
-            <Button variant="outline" onClick={() => { setSubmitError(null); void preview.refetch(); }} disabled={preview.isFetching}>
+            <Button variant="outline" onClick={() => { setSubmitError(null); void preview.refetch(); }} busy={preview.isFetching}>
               {t('VlansPage.manage.retry')}
             </Button>
           )}

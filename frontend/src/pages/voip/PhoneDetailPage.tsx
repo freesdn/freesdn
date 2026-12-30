@@ -68,12 +68,13 @@ import { Checkbox } from '@/components/ui/checkbox';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
 import { readAllPages } from '@/lib/api/readAllPages';
+import { runningFigure } from '@/lib/runningFigure';
 import { everyPhoneTemplate } from './voipQueries';
 function InfoRow({ label, value, mono }: { label: string; value?: string | number | null; mono?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-4 py-2 border-b last:border-0">
       <span className="text-sm text-muted-foreground shrink-0">{label}</span>
-      <span className={cn('min-w-0 text-sm text-right break-words', mono && 'font-mono break-all')}>{value === '' || value == null ? '-' : value}</span>
+      <span className={cn('min-w-0 text-sm text-right wrap-anywhere', mono && 'font-mono')}>{value === '' || value == null ? '-' : value}</span>
     </div>
   );
 }
@@ -417,13 +418,13 @@ export default function PhoneDetailPage() {
 
   // Only a 404 means it does not exist; any other failure is a load error with a retry.
   if (phoneError && !phone && !isNotFoundError(phoneLoadError)) {
-    return <ErrorState error={phoneLoadError} onRetry={() => void refetch()} />;
+    return <ErrorState error={phoneLoadError} onRetry={() => void refetch()} back={{ label: t('PhoneDetailPage.notFound.back'), to: '/voip/phones' }} />;
   }
 
   if (!phone) {
     return (
       <div className="flex flex-col items-center justify-center h-64 gap-4">
-        <p className="text-muted-foreground">{t('PhoneDetailPage.notFound.title')}</p>
+        <h1 className="text-muted-foreground">{t('PhoneDetailPage.notFound.title')}</h1>
         <Button asChild variant="outline"><Link to="/voip/phones">
           <ArrowLeft className="h-4 w-4 mr-2" /> {t('PhoneDetailPage.notFound.back')}
         </Link></Button>
@@ -472,7 +473,7 @@ export default function PhoneDetailPage() {
       <ViewOnlyNote show={!mayWrite} />
 
       {hasQueryError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('PhoneDetailPage.errorBanner')}</span>
@@ -576,7 +577,7 @@ export default function PhoneDetailPage() {
                   <SIPIndicator registered={phone.sip_registered} />
                 </div>
                 <Separator />
-                {phone.uptime_seconds != null && (
+                {runningFigure(phone, phone.uptime_seconds) != null && (
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground flex items-center gap-1.5">
                       <Clock className="h-3.5 w-3.5" /> {t('PhoneDetailPage.fields.uptime')}
@@ -584,7 +585,7 @@ export default function PhoneDetailPage() {
                     <span className="text-sm font-mono">{formatUptime(phone.uptime_seconds)}</span>
                   </div>
                 )}
-                {phone.cpu_usage != null && (
+                {runningFigure(phone, phone.cpu_usage) != null && (
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-sm">
                       <span className="text-muted-foreground flex items-center gap-1.5">
@@ -595,7 +596,7 @@ export default function PhoneDetailPage() {
                     <Progress value={phone.cpu_usage} />
                   </div>
                 )}
-                {phone.memory_usage != null && (
+                {runningFigure(phone, phone.memory_usage) != null && (
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-sm">
                       <span className="text-muted-foreground flex items-center gap-1.5">
@@ -644,7 +645,7 @@ export default function PhoneDetailPage() {
 
         {/* Config Tab */}
         <TabsContent value="config" className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
             <div className="space-y-4">
               <Card>
                 <CardHeader><CardTitle className="text-base">{t('PhoneDetailPage.config.templateAssignment')}</CardTitle></CardHeader>
@@ -677,9 +678,9 @@ export default function PhoneDetailPage() {
               </Card>
             </div>
 
-            <div className="lg:col-span-2">
+            <div className="xl:col-span-2">
               <Card>
-                <CardHeader className="flex flex-row items-center justify-between space-y-0">
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
                   <div>
                     <CardTitle className="text-base">{t('PhoneDetailPage.config.configPreview')}</CardTitle>
                     <CardDescription>{t('PhoneDetailPage.config.configPreviewDesc')}</CardDescription>
@@ -889,7 +890,7 @@ export default function PhoneDetailPage() {
                   )}
                 </p>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Switch
                     id="save-creds"
@@ -920,7 +921,7 @@ export default function PhoneDetailPage() {
 
               {/* Connection Test Result */}
               {connTestResult && (
-                <div className="space-y-3 pt-2">
+                <div role="status" className="space-y-3 pt-2">
                   <Card className={cn(
                     'border',
                     connTestResult.authenticated
@@ -1333,7 +1334,7 @@ export default function PhoneDetailPage() {
           <DialogHeader>
             <DialogTitle>{t('PhoneDetailPage.migrate.title')}</DialogTitle>
             <DialogDescription>
-              {t('PhoneDetailPage.migrate.description', { ip: phone.ip_address, model: phone.model || phone.vendor })}
+              {t('PhoneDetailPage.migrate.description', { ip: phone.ip_address, model: phone.model || vendorLabel(phone.vendor) })}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -1409,7 +1410,7 @@ export default function PhoneDetailPage() {
           <DialogHeader>
             <DialogTitle>{t('PhoneDetailPage.reboot.title')}</DialogTitle>
             <DialogDescription>
-              {t('PhoneDetailPage.reboot.description', { ip: phone.ip_address, model: phone.model || phone.vendor })}
+              {t('PhoneDetailPage.reboot.description', { ip: phone.ip_address, model: phone.model || vendorLabel(phone.vendor) })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -53,7 +53,7 @@ function AttachmentPanel({ controllerId }: { controllerId: string }) {
     <CardHeader><CardTitle>{t('SdnAttachments.title')}</CardTitle></CardHeader>
     <CardContent className="space-y-4">
       <p className="text-sm text-muted-foreground">{t('SdnAttachments.boundary')}</p>
-      <Button variant="outline" disabled={!controllerId || query.isFetching} onClick={() => {
+      <Button variant="outline" className="max-sm:h-auto max-sm:whitespace-normal" disabled={!controllerId} busy={query.isFetching} onClick={() => {
         if (requested) void query.refetch(); else setRequested(true);
       }}>{t(requested ? 'SdnAttachments.refresh' : 'SdnAttachments.inspect')}</Button>
       {requested && query.isFetching && <p role="status">{t('SdnInspection.refreshing')}</p>}
@@ -94,9 +94,9 @@ function AttachmentPanel({ controllerId }: { controllerId: string }) {
           {guest.status === 'available' && guest.nics != null && <>
             {guest.nics.length === 0 && <p>{t('SdnAttachments.noNics')}</p>}
             {guest.nics.map(nic => <div key={nic.key} className="space-y-1 rounded bg-muted p-3 text-sm">
-              <p className="font-medium break-all">{nic.key} → {nic.bridge ?? t('SdnAttachments.noBridge')}</p>
+              <p className="font-medium wrap-anywhere">{nic.key} → {nic.bridge ?? t('SdnAttachments.noBridge')}</p>
               {nic.tag != null && <p>{t('SdnAttachments.tag', { tag: nic.tag })}</p>}
-              {nic.trunks != null && <p className="break-all">{t('SdnAttachments.trunks', { trunks: nic.trunks })}</p>}
+              {nic.trunks != null && <p className="wrap-anywhere">{t('SdnAttachments.trunks', { trunks: nic.trunks })}</p>}
               {(['link_down', 'firewall'] as const).map(key => nic[key] != null && <p key={key}>{t(`SdnAttachments.${key}`, { value: t(nic[key] ? 'SdnAttachments.yes' : 'SdnAttachments.no') })}</p>)}
               {(['configured_vnet', 'running_vnet', 'host_interface'] as const).map(key => <p key={key}>{t(`SdnAttachments.targets.${key}`)}: {t(`SdnAttachments.match.${nic[key] ?? 'not_observed'}`)}</p>)}
               {!!nic.omitted_options && <p className="text-muted-foreground">{t('SdnAttachments.omittedOptions', { count: nic.omitted_options })}</p>}
@@ -114,10 +114,10 @@ function AttachmentPanel({ controllerId }: { controllerId: string }) {
           {host.status === 'available' && host.interfaces != null && <>
             {host.interfaces.length === 0 && <p>{t('SdnInspection.empty')}</p>}
             {host.interfaces.slice(0, 50).map(iface => <div key={iface.iface} className="rounded bg-muted p-3 text-sm">
-              <p className="font-medium break-all">{iface.iface} · {iface.interface_type}</p>
+              <p className="font-medium wrap-anywhere">{iface.iface} · {iface.interface_type}</p>
               {(['active', 'exists'] as const).map(key => iface[key] != null && <p key={key}>{t(`SdnAttachments.${key}`, { value: t(iface[key] ? 'SdnAttachments.yes' : 'SdnAttachments.no') })}</p>)}
-              {(['bridge_ports', 'slaves', 'ovs_ports', 'ovs_bonds'] as const).map(key => iface[key] != null && <p key={key} className="break-all">{key}: {iface[key]?.join(', ') || t('SdnAttachments.noMembers')}</p>)}
-              {iface.vlan_raw_device && <p className="break-all">vlan-raw-device: {iface.vlan_raw_device}</p>}
+              {(['bridge_ports', 'slaves', 'ovs_ports', 'ovs_bonds'] as const).map(key => iface[key] != null && <p key={key} className="wrap-anywhere">{key}: {iface[key]?.join(', ') || t('SdnAttachments.noMembers')}</p>)}
+              {iface.vlan_raw_device && <p className="wrap-anywhere">vlan-raw-device: {iface.vlan_raw_device}</p>}
             </div>)}
             {host.interfaces.length > 50 && <p>{t('SdnDependencies.displayLimit', { limit: 50, total: host.interfaces.length })}</p>}
           </>}

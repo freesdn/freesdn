@@ -25,7 +25,7 @@ it.each([['Disable', 'Stage disable', 'false', false], ['Enable', 'Stage enable'
   disabled = now;
   const user = userEvent.setup();
   open();
-  await user.click(await screen.findByRole('button', { name: button }));
+  await user.click(await screen.findByRole('button', { name: `${button}: bridge-lan` }));
   const dialog = await screen.findByRole('dialog', { name: `${confirm} for bridge?` });
   expect(dialog).toHaveTextContent('bridge-lan');
   await user.click(within(dialog).getByRole('button', { name: confirm }));

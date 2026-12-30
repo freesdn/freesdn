@@ -59,6 +59,7 @@ from app.adapters.grandstream.constants import (
     sip_account_p_values,
 )
 from app.core.url_host import url_host
+from app.core.url_secrets import reply_text
 from app.services.backup_contributors import (
     ContributorPayload,
     NullableFK,
@@ -420,6 +421,11 @@ class _KeptTogether:
         self.unfit: set[str] = set()
         #: The phones that come back without their extension.
         self.apart: set[str] = set()
+        #: A phone system and a server that only phones of today have together, while another
+        #: phone system has no phones: the name may be of that one (E767).
+        self.unsure: set[tuple[str, tuple[str, str]]] = set()
+        #: By the same two, the phones that the restore brings there.
+        self.to_check: dict[tuple[str, tuple[str, str]], list[str]] = {}
         #: The accounts in the backup that do not get the server that their password is for.
         self.waiting: set[tuple[str, int]] = set()
         #: What the report says of the phones, and which phones it says that of.
@@ -543,14 +549,19 @@ class _KeptTogether:
         for system, server in had:
             self._belongs(system, server, then, now, ever)
         used = users(have)
+        #: The phone systems here that no phone uses, so nothing shows what name they have.
+        self.idle = self.usable["pbx_id"] - {system for system, _ in have}
         for i in self.live:
             if not (here := self._system_now(i)):
                 continue
             server = self._server_now(i)
             # A name says nothing of whose it is. Phones of two systems there: one is wrong.
             shared = len(used.get(server[0] or server[1], ())) > 1
-            if not shared or (here, server) in had or _is_at(server[0], now.get(here, "")):
+            proven = (here, server) in had or _is_at(server[0], now.get(here, ""))
+            if not shared or proven:
                 self._belongs(here, server, now, then, ever)
+            if self.idle and any(server) and not proven:
+                self.unsure.add((here, server))
 
     def _belongs(
         self,
@@ -800,12 +811,14 @@ class _KeptTogether:
             if elsewhere and (own & self.staying or as_now):
                 self.staying |= own
 
+    def _phone_name(self, i: str) -> str:
+        here, rec = self.live.get(i), self.old_phones.get(i, {})
+        return record_name({"id": i, "name": here.name if here is not None else rec.get("name")})
+
     def _hold(self, i: str, names: Collection[str], phone: str, *, because: bool) -> None:
         self.held.setdefault(i, set()).update(names)
         if because:
-            here, rec = self.live.get(phone), self.old_phones.get(phone, {})
-            name = here.name if here is not None else rec.get("name")
-            self.used_by.setdefault(i, set()).add(record_name({"id": phone, "name": name}))
+            self.used_by.setdefault(i, set()).add(self._phone_name(phone))
 
     def _hold_servers(self) -> None:
         """A template and a phone system keep the address that a password goes to."""
@@ -833,7 +846,7 @@ class _KeptTogether:
     def _check_every_phone(self) -> None:
         """Every phone that gets its password from a phone system after the restore: that system
         and the server that the phone will really have then, whatever led to them."""
-        self.apart = set()
+        self.apart, self.to_check = set(), {}
         for i in self.live.keys() | self.written.keys():
             phone, rec = self.live.get(i), self._record(i) if i in self.written else {}
             stays = phone is not None and (i not in self.written or i in self.borrowing)
@@ -865,7 +878,12 @@ class _KeptTogether:
             system = self._lends(rec.get("vendor"), str(extension["pbx_id"]))
             was = self._server_now(i) if stays else self._server_then(self.old_phones[i])
             server = _registers_at(settings, self._template_after(str(rec["config_template_id"])))
-            if system is None or self._fits(system, server, was):
+            if system is None:
+                continue
+            if self._fits(system, server, was):
+                as_now = phone and (self._system_now(i), self._server_now(i)) == (system, server)
+                if (system, server) in self.unsure and not as_now:
+                    self.to_check.setdefault((system, server), []).append(i)
                 continue
             if stays:
                 self._hold_all(i)
@@ -968,6 +986,19 @@ class _KeptTogether:
             )
         for text, names in incomplete.items():
             self.notes.append(f"These phones came back incomplete: {listed(names)}. {text}")
+        for (system, server), ids in self.to_check.items():
+            # Every name comes first: a reply hides a text with "password" before a colon.
+            of, *idle = (
+                record_name({"id": one, "name": self.systems[one].name})
+                for one in (system, *sorted(self.idle))
+            )
+            self.notes.append(
+                f"Check these phones before you provision them: "
+                f"{listed(sorted(map(self._phone_name, ids)))}. They will register at "
+                f"{reply_text(server[0] or server[1])[:100]}. That may be the server of "
+                f"{listed(idle)}, which no phone here uses, and not the one of {of}, where their "
+                "password is from. If so, choose the extension of each phone again."
+            )
         if typed:
             self.notes.append(
                 f"These came back as in the backup: {listed(typed)}. A login that was entered "

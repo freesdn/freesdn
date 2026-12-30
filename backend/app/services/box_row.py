@@ -21,6 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.device_slot import normalize_host
 from app.core.site_access import resolve_actor_site_grants
 
+#: In ``Device.discovery_data``: the controller that did not list the device any more. The
+#: discovery writes it and takes it off again.
+UNLISTED_BY = "unlisted_by"
+
 
 class NotTheBoxError(HTTPException):
     """An action asked for on a row that is not the box it would reach. Nothing was sent."""
@@ -62,9 +66,11 @@ async def why_not_the_box(
     """Why an action for ``device`` would reach another row's box; None when it is this
     row's own, and for a controller that tells its devices apart.
 
-    The box is the row at the controller's address, before one that discovery named after
-    what the box said, before the newest. A row that is neither at the address nor known
-    from discovery is never taken for the box.
+    A row that the controller's last discovery did not find any more comes after all others:
+    it is the box that stood there before, or a copy (E1578). Then the box is the row at the
+    controller's address, before one that discovery named after what the box said, before
+    the newest. A row that is neither at the address nor known from discovery is never taken
+    for the box.
 
     A firewall gateway paired with the controller (the same id) has a row of its own. It
     stands for the box where the action can go through the gateway
@@ -113,10 +119,15 @@ async def why_not_the_box(
             )
         ).all()
         known = [
-            (at_address, named, row.created_at, str(row.id), row)
+            (listed, at_address, named, row.created_at, str(row.id), row)
             for row in rows
+            for said in [row.discovery_data or {}]
+            # A controller added by its host name has no address to compare, and a router
+            # may report another one than it is reached at: the newer of two rows was the
+            # box, also when the box of the older one was back.
+            for listed in [said.get(UNLISTED_BY) != str(controller_id)]
             for at_address in [host is not None and normalize_host(row.ip_address) == host]
-            for named in [bool((row.discovery_data or {}).get("source_name"))]
+            for named in [bool(said.get("source_name"))]
             if at_address or named
         ]
         if not known:

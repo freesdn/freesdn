@@ -22,6 +22,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
+from app.core.required_fields import FilledText, refuse_blank, refuse_null
 from app.core.site_access import site_ids_for_request
 from app.models import UserRole
 from app.modules.collector.models import (
@@ -72,8 +73,23 @@ def _require_admin(user: Any) -> None:
 # =========================================================================
 
 
+def _matches_nothing(rule: Any) -> bool:
+    """Whether the classifier has nothing to go by in ``rule``: it looks a flow up by its
+    port or its destination, and a protocol, or one end of a range, says neither."""
+    return (
+        rule.port is None
+        and rule.dest_ip_pattern is None
+        and (rule.port_range_start is None or rule.port_range_end is None)
+    )
+
+
+_NEEDS_A_MATCH = (
+    "the rule would match nothing: give a port, both ends of a port range, or an address"
+)
+
+
 class DPIRuleCreate(BaseModel):
-    name: str = Field(..., max_length=100)
+    name: FilledText = Field(..., max_length=100)
     app_category: str = Field(
         ...,
         pattern=r"^(web|streaming|conferencing|email|file_transfer|vpn_tunnel|dns|database|gaming|social|infrastructure|security|iot|voip|other)$",
@@ -104,6 +120,8 @@ class DPIRuleCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_port_range(self) -> "DPIRuleCreate":
+        if _matches_nothing(self):
+            raise ValueError(_NEEDS_A_MATCH)
         if self.port_range_start is not None and self.port_range_end is not None:
             if self.port_range_end < self.port_range_start:
                 raise ValueError("port_range_end must be >= port_range_start")
@@ -331,11 +349,10 @@ async def client_dpi(
     )
     dev_site_id = dev_res.scalar_one_or_none()
     if dev_site_id is None:
-        # Unknown / cross-org device id — fall through to org-scoped flow query,
-        # which returns an empty series (no leak, no oracle change).
-        pass
-    else:
-        assert_can_access_site(user, dev_site_id, detail="Device not found")
+        # Unknown, or another organization's: the answer of a device out of reach, not an
+        # empty list that reads as "no traffic" (E1690).
+        raise HTTPException(404, detail="Device not found")
+    assert_can_access_site(user, dev_site_id, detail="Device not found")
 
     result = await session.execute(
         select(
@@ -473,13 +490,20 @@ async def update_rule(
         "priority",
         "enabled",
     }
-    for field, value in data.model_dump(exclude_unset=True).items():
+    changes = data.model_dump(exclude_unset=True)
+    refuse_null(changes, ApplicationClassificationRule)
+    refuse_blank(changes, rule, "name")
+    matched_by = ("protocol", "port", "port_range_start", "port_range_end", "dest_ip_pattern")
+    matches_anew = any(changes.get(f, getattr(rule, f)) != getattr(rule, f) for f in matched_by)
+    for field, value in changes.items():
         if field in _ALLOWED_RULE_FIELDS:
             setattr(rule, field, value)
     # The request alone was checked: one end of the range against the stored other end
-    # was not (E391).
+    # was not (E391). A rule stored before these checks can still be renamed or switched off.
     first, last = rule.port_range_start, rule.port_range_end
-    if first is not None and last is not None and not 0 <= last - first < 1000:
+    if matches_anew and _matches_nothing(rule):
+        raise HTTPException(422, detail=_NEEDS_A_MATCH)
+    if matches_anew and first is not None and last is not None and not 0 <= last - first < 1000:
         raise HTTPException(
             422, detail="port_range_end must be >= port_range_start, for at most 1000 ports"
         )

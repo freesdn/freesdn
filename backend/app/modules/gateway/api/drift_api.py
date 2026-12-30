@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
+from app.core.query import MAX_PAGE
 from app.core.site_access import assert_can_access_site
 from app.core.url_secrets import reply_text
 from app.db import get_session
@@ -32,9 +33,16 @@ from app.modules.gateway.schemas import (
     SuppressionRuleCreate,
     SuppressionRuleResponse,
 )
+from app.modules.gateway.services.canonical_service import (
+    SiteNotInOrgError,
+    refuse_unknown_site,
+)
 from app.modules.gateway.services.distribution_service import DistributionUnconfirmedError
 from app.modules.gateway.services.drift_service import DriftEventNotFoundError, DriftService
-from app.modules.gateway.services.suppression_service import SuppressionService
+from app.modules.gateway.services.suppression_service import (
+    SuppressionDeviceError,
+    SuppressionService,
+)
 
 router = APIRouter(prefix="/drift", tags=["Gateway Drift Detection"])
 
@@ -133,6 +141,11 @@ async def check_site_drift(
     compared (a gateway that is busy, paused or did not answer), and why."""
     org_id = _org_id(current_user)
     assert_can_access_site(current_user, site_id)
+    try:
+        # It was answered as a check of a site without a role map (E1722).
+        await refuse_unknown_site(svc.db, site_id, org_id)
+    except SiteNotInOrgError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found") from None
     events = await svc.check_site(site_id, org_id=org_id)
     return DriftCheckResponse(
         site_id=site_id,
@@ -187,12 +200,17 @@ async def list_suppression_rules(
     svc: Annotated[SuppressionService, Depends(_suppress)],
     site_id: UUID | None = None,
     active_only: bool = True,
+    limit: int = Query(500, ge=1, le=2000),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
 ):
-    """List DHCP/DNS suppression rules."""
+    """List DHCP/DNS suppression rules, newest first. As many rows as ``limit``: there may be
+    more, from ``offset`` + ``limit`` on."""
     org_id = _org_id(current_user)
     if site_id:
         assert_can_access_site(current_user, site_id)
-    rules, _total = await svc.list_rules(org_id, site_id=site_id, active_only=active_only)
+    rules, _total = await svc.list_rules(
+        org_id, site_id=site_id, active_only=active_only, limit=limit, offset=offset
+    )
     # Per-user site grant: exclude sibling-site rules for a site-limited caller.
     if getattr(current_user, "is_site_limited", False):
         rules = [r for r in rules if current_user.can_access_site(r.site_id)]
@@ -212,15 +230,20 @@ async def create_suppression_rule(
     """Create a new suppression rule."""
     org_id = _org_id(current_user)
     assert_can_access_site(current_user, body.site_id)
-    rule = await svc.create_rule(
-        org_id=org_id,
-        site_id=body.site_id,
-        device_id=body.device_id,
-        resource_type=body.resource_type,
-        scope=body.scope,
-        reason=body.reason,
-        suppression_action=body.suppression_action,
-    )
+    try:
+        rule = await svc.create_rule(
+            org_id=org_id,
+            site_id=body.site_id,
+            device_id=body.device_id,
+            resource_type=body.resource_type,
+            scope=body.scope,
+            reason=body.reason,
+            suppression_action=body.suppression_action,
+        )
+    except SiteNotInOrgError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found") from None
+    except SuppressionDeviceError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found at this site") from None
     return SuppressionRuleResponse.model_validate(rule)
 
 

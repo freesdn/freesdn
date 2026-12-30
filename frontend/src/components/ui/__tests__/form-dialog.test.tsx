@@ -107,7 +107,8 @@ describe('FormDialog', () => {
     const user = userEvent.setup();
     render(<Harness onSubmit={onSubmit} defaultValues={{ name: 'x', port: 1 }} />);
     await user.click(screen.getByRole('button', { name: 'Create' }));
-    expect(await screen.findByText('Backend says no')).toBeInTheDocument();
+    // An alert, so it is read out: the focus stays on the button below it.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Backend says no');
   });
 
   it('extracts axios-style detail field from a server error', async () => {

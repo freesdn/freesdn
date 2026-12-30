@@ -24,7 +24,7 @@ vi.mock('@/lib/api', async () => {
   return {
     ...actual,
     gatewayApi: { getAll: vi.fn(async () => ({ data: rows })), getSummary: vi.fn().mockResolvedValue({ data: null }) },
-    firewallApi: { getRules: none, getNATRules: none, getVPNTunnels: none, getAlerts: none, getLogs: none, getVPNStats: none, getAlertStats: none },
+    firewallApi: { getRules: none, getNATRules: none, getVPNTunnels: none, getVPNStats: none },
     sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) },
   };
 });

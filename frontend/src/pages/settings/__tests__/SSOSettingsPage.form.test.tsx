@@ -37,7 +37,7 @@ const edit = async (over: Record<string, unknown>) => {
   api.listProviders.mockResolvedValue({ data: [provider(over)] });
   const user = userEvent.setup();
   renderWithProviders(<SSOSettingsPage embedded />);
-  await user.click(await screen.findByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: 'Edit Branch' }));
   return user;
 };
 const save = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -305,7 +305,7 @@ describe('SSO provider list: the connection test', () => {
     api.testProvider.mockResolvedValue({ data: { success: true, message } });
     const user = userEvent.setup();
     renderWithProviders(<SSOSettingsPage embedded />);
-    await user.click(await screen.findByRole('button', { name: 'Test connection' }));
+    await user.click(await screen.findByRole('button', { name: 'Test the connection to Branch' }));
     return user;
   };
 
@@ -318,7 +318,7 @@ describe('SSO provider list: the connection test', () => {
   it('forgets the result once the provider is changed: it was about the old settings', async () => {
     const user = await run();
     await screen.findByText(new RegExp(message));
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: 'Edit Branch' }));
     await fillIn(user, screen.getByLabelText(/base dn/i), 'dc=other,dc=test');
     await save(user);
     expect(await screen.findByRole('table')).toBeInTheDocument();

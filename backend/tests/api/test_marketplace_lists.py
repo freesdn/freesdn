@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
 """What the plugin catalogue lists: every plugin once over its pages (E576), the version
-that is known where there is no history (E577), and how many reviews there are (E1530)."""
+that is known where there is no history (E577), how many reviews there are (E1530), and which
+of them are from the signed catalog (E862)."""
 
 from __future__ import annotations
 
@@ -9,16 +10,20 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints import marketplace
 from app.api.v1.endpoints.marketplace import (
     browse_plugins,
     featured_plugins,
     list_reviews,
     plugin_versions,
 )
+from app.db import get_session
 from app.models.marketplace import MarketplacePlugin, PluginReview
+from app.services.marketplace_catalog import publisher_identity
 
 
 def _plugin(name: str, **values) -> MarketplacePlugin:
@@ -72,6 +77,41 @@ async def test_the_featured_ones_have_a_fixed_order(db_session: AsyncSession) ->
         await db_session.flush()
     listed = [plugin.name for plugin in await featured_plugins(db_session)]
     assert listed == [f"Plugin {n}" for n in range(6)]
+
+
+@pytest.mark.parametrize(
+    ("key", "listed_by", "signed"),
+    [
+        ("ab" * 32, "ab" * 32, True),
+        ("ab" * 32, "cd" * 32, False),  # accepted before the pinned key was another one
+        ("ab" * 32, None, False),  # the list that comes with FreeSDN, which nobody signed
+        ("", "", False),  # a server that takes an unsigned catalog
+    ],
+)
+async def test_a_plugin_of_the_signed_catalog_is_told_from_the_others(
+    db_session: AsyncSession, monkeypatch, key: str, listed_by: str | None, signed: bool
+) -> None:
+    """E862: each plugin was only "not verified", also one that an install checks against the
+    signed catalog. That is no review of its code, so ``is_verified`` stays what it is."""
+    monkeypatch.setattr(marketplace, "MARKETPLACE_PUBLISHER_PUBLIC_KEY", key)
+    url = marketplace.MARKETPLACE_REGISTRY_URL
+    identity = None if listed_by is None else publisher_identity(url, listed_by)
+    plugin = _plugin("Offered", is_featured=True, download_count=10**6, catalog_identity=identity)
+    db_session.add(plugin)
+    await db_session.flush()
+    app = FastAPI()
+    app.include_router(marketplace.router, prefix="/p")
+    app.dependency_overrides[get_session] = lambda: db_session
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as http:
+        page = (await http.get("/p", params={"q": "Offered"})).json()["plugins"]
+        shown = [*page, (await http.get("/p/featured")).json()[0]]
+        shown.append((await http.get(f"/p/{plugin.slug}")).json())
+
+    assert [(one["slug"], one["signed_catalog"], one["is_verified"]) for one in shown] == [
+        (plugin.slug, signed, False)
+    ] * 3
+    assert not any("catalog_identity" in one for one in shown)
 
 
 async def test_reviews_of_one_moment_are_each_on_one_page(db_session: AsyncSession) -> None:

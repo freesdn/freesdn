@@ -33,7 +33,10 @@ from app.modules.gateway.api import import_api
 from app.modules.gateway.models import CanonicalVLAN, NetworkRole
 from app.modules.gateway.schemas import ImportSessionStep
 from app.modules.gateway.services import import_service
-from app.modules.gateway.services.distribution_service import DistributionService
+from app.modules.gateway.services.distribution_service import (
+    DistributionError,
+    DistributionService,
+)
 from app.modules.gateway.services.import_service import ImportService
 from app.modules.gateway.services.role_map_service import RoleMapService
 from app.services.adapter_staging import AdapterStagingService
@@ -247,6 +250,48 @@ async def test_the_roles_become_the_site_role_map(db_session, boxes) -> None:
         str(gws[0].id): ("brain", True),  # the wizard's brain, its settings kept
         str(gws[1].id): ("limb", False),
     }
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["moved", "removed"])
+async def test_a_gateway_that_went_away_does_not_stop_the_wizard(
+    db_session, boxes, removed: bool
+) -> None:
+    """E1606: a role map takes its site's own gateways only. One that was moved to another
+    site after it was put in this map, or removed, is left out of what the wizard saves."""
+    org, site, gws = await _site(db_session, "mikrotik", "openwrt")
+    other = Site(name="other", slug=uuid4().hex, organization_id=org.id)
+    db_session.add(other)
+    await db_session.flush()
+    moved = GatewayConnection(
+        org_id=org.id,
+        site_id=site.id,
+        name="moved",
+        vendor="opnsense",
+        host="moved.example.test",
+        credentials=encrypt_dict({"api_key": "k"}),
+        settings={},
+    )
+    db_session.add(moved)
+    await db_session.flush()
+    await RoleMapService(db_session).upsert_role_map(
+        org.id, site.id, [{"gateway_id": str(moved.id), "role": "limb"}]
+    )
+    if removed:
+        moved.deleted_at = datetime.now(UTC)
+    else:
+        moved.site_id = other.id
+    await db_session.flush()
+    boxes[str(gws[0].id)] = _Box(CHR_VLANS)
+    boxes[str(gws[1].id)] = _Box(OPENWRT_VLANS)
+    svc = ImportService(db_session)
+    session = await svc.start_session(org.id, site.id)
+
+    await svc.submit_roles(
+        session.id, [{"gateway_id": str(gws[0].id), "role": "brain"}], org_id=org.id
+    )
+
+    role_map = await RoleMapService(db_session).get_role_map(site.id, org_id=org.id)
+    assert [str(a.gateway_id) for a in role_map.assignments] == [str(gws[0].id)]
 
 
 async def test_the_page_choices_import_and_distribute(db_session, boxes, distributed) -> None:
@@ -549,3 +594,57 @@ async def test_roles_naming_a_gateway_the_wizard_did_not_find_are_refused(
         )
     assert refused.value.status_code == 400
     assert "not discovered" in refused.value.detail
+
+
+async def test_an_import_that_stops_half_way_says_what_was_done(
+    db_session, boxes, monkeypatch
+) -> None:
+    """E1543: it went back to the choices without a word, one VLAN imported by then, and a
+    second try was told that this VLAN is managed already."""
+    vlans = [{**CHR_VLANS[0], "name": f"vlan{t}", "vlan_id": t} for t in (30, 40, 50)]
+    svc, org, site, _, session = await _scanned(db_session, boxes, brain_box=_Box(vlans))
+    assert [v["tag"] for v in session.scan_results["brain_vlans"]] == [30, 40, 50]
+    done: list[int] = []
+
+    async def distribute(self, vlan, role_map, **_kw):
+        if done:
+            raise ConnectionResetError("db-1.internal went away")
+        done.append(vlan.vlan_id)
+        raise DistributionError("no address on the brain")
+
+    monkeypatch.setattr(DistributionService, "distribute_vlan", distribute)
+    choices = {f"vlan:{t}": "import" for t in (30, 40, 50)}
+    session = await svc.submit_reconciliation(session.id, choices, org_id=org.id)
+
+    report = session.verification_report
+    assert (session.status, session.current_step) == ("completed", 6)
+    assert (report["status"], report["imported"]) == ("mismatches_found", [30, 40])
+    assert [(m["vlan_tag"], m["type"]) for m in report["mismatches"]] == [
+        (30, "not_distributed"),
+        (None, "stopped"),
+        (50, "not_applied"),
+    ]
+    assert "stopped after VLAN 40" in report["mismatches"][1]["issue"]
+    assert "db-1.internal" not in str(report)
+    kept = await db_session.scalars(
+        select(CanonicalVLAN.vlan_id).where(CanonicalVLAN.site_id == site.id)
+    )
+    assert sorted(kept) == [30, 40]
+
+
+async def test_an_import_that_did_nothing_can_be_sent_again(
+    db_session, boxes, distributed, monkeypatch
+) -> None:
+    svc, org, _, _, session = await _scanned(db_session, boxes, brain_box=_Box(CHR_VLANS))
+    session_id, choice = session.id, {"vlan:30": "import"}
+
+    async def fails(*_a, **_kw):
+        raise ConnectionResetError("gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ImportService, "_apply_decisions", fails)
+        with pytest.raises(ConnectionResetError):
+            await svc.submit_reconciliation(session_id, choice, org_id=org.id)
+
+    session = await svc.submit_reconciliation(session_id, choice, org_id=org.id)
+    assert session.verification_report["status"] == "verified"

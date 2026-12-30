@@ -250,7 +250,7 @@ async def list_imported_ids_events(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
-    """Read-only: imported IDS/IPS events."""
+    """Read-only: imported IDS/IPS events. No import brings any yet, so the list is empty."""
     org_id = _org_id(current_user)
     base = select(ImportedIDSEvent).where(
         ImportedIDSEvent.organization_id == org_id,

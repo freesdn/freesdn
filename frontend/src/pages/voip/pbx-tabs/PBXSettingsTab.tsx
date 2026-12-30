@@ -52,6 +52,9 @@ function formFromPbx(pbx: PBXSystem) {
     description: pbx.description || '',
     api_username: s.api_username || '',
     api_password: s.api_password || '',
+    // The reply never holds the API application, so its fields start empty: left empty, the saved one stays.
+    api_client_id: '',
+    api_client_secret: '',
   };
 }
 
@@ -71,7 +74,7 @@ export function PBXSettingsTab({
   const [settingsInitialized, setSettingsInitialized] = useState(false);
   const [settingsForm, setSettingsForm] = useState({
     name: '', ip_address: '', api_port: 443, sip_port: 5060,
-    description: '', api_username: '', api_password: '',
+    description: '', api_username: '', api_password: '', api_client_id: '', api_client_secret: '',
   });
   const [showPassword, setShowPassword] = useState(false);
 
@@ -88,6 +91,7 @@ export function PBXSettingsTab({
   const unsavedConnection = !!saved && settingsInitialized && (
     settingsForm.ip_address.trim() !== saved.ip_address || settingsForm.api_port !== saved.api_port
     || settingsForm.api_username.trim() !== saved.api_username || settingsForm.api_password !== saved.api_password
+    || !!settingsForm.api_client_id.trim() || !!settingsForm.api_client_secret
   );
 
   // A new address or API port forgets every saved credential, the AMI and ARI secrets included (service.update_pbx
@@ -163,8 +167,24 @@ export function PBXSettingsTab({
               </div>
             </div>
           </div>
+          <p className="text-xs text-muted-foreground">{t('PBXPage.dialog.loginHint')}</p>
+          <div className="grid gap-2">
+            <p className="text-xs text-muted-foreground">{t('PBXSettingsTab.auth.application')}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid gap-2">
+                <Label>{t('PBXPage.dialog.fields.clientId')}</Label>
+                <Input verbatim aria-label={t('PBXPage.dialog.fields.clientId')} autoComplete="off" value={settingsForm.api_client_id}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, api_client_id: e.target.value })} />
+              </div>
+              <div className="grid gap-2">
+                <Label>{t('PBXPage.dialog.fields.clientSecret')}</Label>
+                <Input aria-label={t('PBXPage.dialog.fields.clientSecret')} type="password" autoComplete="new-password" value={settingsForm.api_client_secret}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, api_client_secret: e.target.value })} />
+              </div>
+            </div>
+          </div>
           {retarget && (
-            <p role="status" className={settingsForm.api_password ? 'text-xs text-muted-foreground' : 'text-xs text-warning'}>
+            <p role="status" className={settingsForm.api_password || settingsForm.api_client_secret ? 'text-xs text-muted-foreground' : 'text-xs text-warning'}>
               {t('PBXSettingsTab.retargetForgetsCredentials')}
             </p>
           )}
@@ -181,6 +201,13 @@ export function PBXSettingsTab({
                 description: settingsForm.description.trim(),
                 api_username: settingsForm.api_username.trim(),
                 api_password: settingsForm.api_password || undefined,
+                api_client_id: settingsForm.api_client_id.trim() || undefined,
+                api_client_secret: settingsForm.api_client_secret || undefined,
+              }, {
+                // The saved secrets are never read back. Left in the form they counted as unsaved, and the test stayed off.
+                onSuccess: (done) => {
+                  if (done) setSettingsForm((f) => ({ ...f, api_password: '', api_client_id: '', api_client_secret: '' }));
+                },
               })}
               // The add form requires a name and an address; saving them emptied left a PBX FreeSDN could not reach.
               disabled={!mayWrite || updatePBXMutation.isPending || !settingsForm.name.trim() || !settingsForm.ip_address.trim() || netProblem('address', settingsForm.ip_address)}

@@ -116,9 +116,10 @@ it('steps back when the last schedule of a page is gone', async () => {
   const queryClient = makeTestQueryClient();
   renderWithProviders(list.ui(), { initialPath: '/sla', routePath: '/sla', queryClient });
   await waitFor(() => expect(last()?.page).toBe(1));
-  const nexts = await screen.findAllByRole('button', { name: list.next });
-  await waitFor(() => expect(nexts[nexts.length - 1]).toBeEnabled());
-  await userEvent.setup().click(nexts[nexts.length - 1]);
+  // Two lists, each with its pager once it was read: the schedules' is the second.
+  const next = () => screen.getAllByRole('button', { name: list.next })[1];
+  await waitFor(() => expect(next()).toBeEnabled());
+  await userEvent.setup().click(next());
   await waitFor(() => expect(last().page).toBe(2));
   pages = 1;
   await act(() => queryClient.invalidateQueries());

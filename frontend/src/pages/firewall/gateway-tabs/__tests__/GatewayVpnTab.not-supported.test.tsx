@@ -65,7 +65,7 @@ describe('gateway VPN cards with no rows', () => {
     expect(screen.getByText('10.66.0.3/32, fd00::3/128')).toBeInTheDocument();
     // The whole key, cut by CSS only, with a copy button (a peer needs all of it).
     expect(screen.getByText('peer-public-key-pfsense=')).toHaveAttribute('title', 'peer-public-key-pfsense=');
-    expect(screen.getAllByRole('button', { name: 'GatewayVpnTab.copyPublicKey' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^GatewayVpnTab.copyPublicKey/ })).toHaveLength(1);
     expect(screen.queryByText(/undefined/)).not.toBeInTheDocument();
   });
 
@@ -73,7 +73,7 @@ describe('gateway VPN cards with no rows', () => {
     unsupported.reads = new Set();
     render(<GatewayVpnTab {...props} wgServers={[{ uuid: 's-1', name: 'wg-hq', listen_port: 51820, public_key: 'server-public-key-example=' }]} />);
     expect(screen.getByText('server-public-key-example=')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'GatewayVpnTab.copyPublicKey' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^GatewayVpnTab.copyPublicKey/ })).toBeInTheDocument();
   });
 
   it('shows a phase 2 proposal as pfSense (proposal) and OPNsense (esp_proposals) send it', () => {
@@ -166,14 +166,18 @@ describe('gateway VPN cards with no rows', () => {
 
   it('keeps the full VPN reply behind a disclosure, private keys hidden', () => {
     unsupported.reads = new Set();
-    const { container } = render(
+    const { container, rerender } = render(
       <GatewayVpnTab {...props} vpn={{ wireguard: { servers: [{ name: 'wg0', pubkey: 'PUB', privkey: 'PRIVATE-KEY' }] } }} />,
     );
     expect(screen.getByText('GatewayVpnTab.rawStatus.title')).toBeInTheDocument();
+    expect(screen.queryByText('GatewayVpnTab.rawStatus.unread')).not.toBeInTheDocument();
     const details = screen.getByText('GatewayVpnTab.rawStatus.show').closest('details');
     expect(details).not.toHaveAttribute('open');
     expect(details).toContainElement(container.querySelector('dl'));
     expect(container.textContent).not.toContain('PRIVATE-KEY');
+    // A kind that was not read looks like one without tunnels: it is named (E1567).
+    rerender(<GatewayVpnTab {...props} vpn={{ tunnels: { ipsec: {} }, unread: ['wireguard'] }} />);
+    expect(screen.getByText('GatewayVpnTab.rawStatus.unread')).toBeInTheDocument();
   });
 
   it('counts one OpenVPN instance in the singular form', () => {

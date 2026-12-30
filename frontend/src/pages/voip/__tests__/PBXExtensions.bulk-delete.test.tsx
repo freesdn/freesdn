@@ -61,7 +61,7 @@ describe('PBXPage delete', () => {
     await user.click(within(row).getByRole('button', { name: 'Actions for Main PBX' }));
     await user.click(await screen.findByRole('menuitem', { name: /Delete/ }));
     let dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByRole('heading', { name: 'Delete Main PBX?' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: 'Delete "Main PBX"?' })).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(deletes).toEqual([]);

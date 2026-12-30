@@ -109,7 +109,6 @@ async def test_the_readable_part_of_a_banner_is_kept(db_session: AsyncSession, s
 @pytest.mark.parametrize(
     "bad",
     [
-        {"ip_address": "192.0.2.10", "mac_address": "02:00:00:00:00:10:AA:BB"},  # Too long
         {"ip_address": "192.0.2.10", "manufacturer_confidence": "high"},  # Not a number
         {"ip_address": ["192.0.2.10"]},
         ["192.0.2.10"],

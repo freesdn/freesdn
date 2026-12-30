@@ -80,6 +80,10 @@ def _identity_statement() -> Select[*tuple[Any, ...]]:
     )
 
 
+class NoSigningIdentityError(SigningKeyError):
+    """None was ever made here: the usual state until agent releases are first signed."""
+
+
 def _trusted(rows: Sequence[RowMapping | Mapping[str, Any]]) -> TrustedSigningIdentity:
     if len(rows) != 1:
         raise SigningKeyError(
@@ -127,6 +131,10 @@ async def read_trusted_signing_identity() -> TrustedSigningIdentity:
             with anyio.fail_after(5):
                 db = await cleanup.enter_async_context(sessions.security_session_factory())
                 rows = (await db.execute(_identity_statement())).mappings().all()
+                if not rows and not await db.scalar(
+                    select(exists().where(AgentSigningIntent.operation_id.is_not(None)))
+                ):
+                    raise NoSigningIdentityError("This installation has no signing identity yet")
         if anyio.current_time() >= end:
             raise TimeoutError("Signing identity read deadline")
         return _trusted(rows)

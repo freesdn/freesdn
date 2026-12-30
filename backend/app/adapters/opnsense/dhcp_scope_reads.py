@@ -105,17 +105,33 @@ def _owning(network: ipaddress.IPv4Network, interfaces: list[dict[str, Any]]) ->
     return ""
 
 
-def _first_pool(pools: Any) -> tuple[str, str]:
-    """The first pool of a Kea subnet (``a-b`` or a CIDR) as (first, last)."""
-    for item in str(pools or "").replace(",", "\n").splitlines():
-        item = item.strip()
+def _pools(pools: Any) -> list[tuple[str, str]]:
+    """The pools of a Kea subnet (``a-b`` or a CIDR), each as (first, last); empty ones for
+    a pool that cannot be read."""
+    out: list[tuple[str, str]] = []
+    for item in filter(None, map(str.strip, str(pools or "").replace(",", "\n").splitlines())):
+        network = _v4_network(item) if "/" in item else None
         if "-" in item:
             first, last = (part.strip() for part in item.split("-", 1))
-            return first, last
-        network = _v4_network(item) if "/" in item else None
-        if network is not None:
-            return str(network[0]), str(network[-1])
-    return "", ""
+            out.append((first, last))
+        else:
+            out.append((str(network[0]), str(network[-1])) if network else ("", ""))
+    return out
+
+
+def static_only(row: dict[str, Any]) -> bool:
+    """Whether a Dnsmasq range is in its static mode: Dnsmasq serves the static hosts there
+    and hands out no address, and OPNsense takes only a start address for it."""
+    return "static" in str(row.get("mode") or "").split(",")
+
+
+def handed_out(row: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ranges of one Dnsmasq range or Kea subnet as OPNsense lists it (``_pools``)."""
+    if static_only(row):
+        return []
+    if "start_addr" in row or "end_addr" in row:
+        return [(str(row.get("start_addr") or ""), str(row.get("end_addr") or ""))]
+    return _pools(row.get("pools"))
 
 
 def _scope(
@@ -163,12 +179,15 @@ def dnsmasq_scopes(
             continue
         identifier = str(row.get("interface") or "").strip() or _holding(start, interfaces)
         marked = vlan_l3.marked_name(row.get("description"))
+        answers = on and bool(identifier) and (not listen or identifier in listen)
+        # Its one address read as a range that could not be read, at every drift check.
+        static = static_only(row)
         out.append(
             _scope(
                 interface=identifier,
-                enabled=on and bool(identifier) and (not listen or identifier in listen),
-                start=str(start),
-                end=str(row.get("end_addr") or "").strip(),
+                enabled=answers and not static,
+                start="" if static else str(start),
+                end="" if static else str(row.get("end_addr") or "").strip(),
                 backend="dnsmasq",
                 names=_names(identifier, interfaces, marked),
                 raw=row,
@@ -177,6 +196,7 @@ def dnsmasq_scopes(
                 domain=str(row.get("domain") or ""),
                 lease=str(row.get("lease_time") or ""),
             )
+            | ({"answers": answers} if static else {})
         )
     return out
 
@@ -193,11 +213,14 @@ def kea_scopes(
             continue
         identifier = _owning(network, interfaces)
         marked = vlan_l3.marked_name(row.get("description"))
-        start, end = _first_pool(row.get("pools"))
+        (start, end), *more = _pools(row.get("pools")) or [("", "")]
+        answers = on and bool(identifier) and identifier in listen
+        # Listed without a pool: it serves its reservations, and hands out no range.
+        no_pool = "pools" in row and not str(row["pools"] or "").strip()
         out.append(
             _scope(
                 interface=identifier,
-                enabled=on and bool(identifier) and identifier in listen,
+                enabled=answers and not no_pool,
                 start=start,
                 end=end,
                 backend="kea",
@@ -206,6 +229,8 @@ def kea_scopes(
                 uuid=str(row.get("uuid") or ""),
                 managed=marked is not None,
             )
+            | ({"more_ranges": more} if more else {})
+            | ({"answers": answers} if no_pool else {})
         )
     return out
 

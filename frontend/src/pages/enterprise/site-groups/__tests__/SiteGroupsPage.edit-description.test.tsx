@@ -79,3 +79,16 @@ it('leaves an unchanged description out', async () => {
   await waitFor(() => expect(enterpriseApi.updateSiteGroup).toHaveBeenCalledTimes(1));
   expect(vi.mocked(enterpriseApi.updateSiteGroup).mock.calls[0][1].description).toBeUndefined();
 });
+
+it('does not offer a group below this one as its parent, which the server refuses', async () => {
+  const group = (id: string, name: string, parent_id: string | null) => ({
+    id, organization_id: 'org-1', name, description: id === 'sg-1' ? 'Main buildings' : null, parent_id,
+    created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
+  });
+  vi.mocked(enterpriseApi.listSiteGroups).mockResolvedValue({
+    data: [group('sg-1', 'Campus', null), group('sg-2', 'North wing', 'sg-1'), group('sg-3', 'Floor 1', 'sg-2'), group('sg-4', 'Branches', null)],
+  } as never);
+  const { user, dialog } = await openEdit();
+  await user.click(within(dialog).getByRole('combobox'));
+  expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['None (root)', 'Branches']);
+});

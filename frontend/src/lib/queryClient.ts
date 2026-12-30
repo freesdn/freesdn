@@ -7,6 +7,7 @@
 // the previous user's cached data (Connections, run payloads, device lists, …)
 // from briefly surfacing for the next user on a shared browser.
 import { MutationCache, QueryClient } from '@tanstack/react-query';
+import { keepFailedRead } from './keepFailedRead';
 import { emitMutationError } from './toastBridge';
 import { liveReadRetryDelay, retryWhenDeviceBusy } from './api/liveRead';
 
@@ -84,7 +85,7 @@ const mutationCache = new MutationCache({
   },
 });
 
-export const queryClient = new QueryClient({
+export const queryClient = keepFailedRead(new QueryClient({
   mutationCache,
   defaultOptions: {
     queries: {
@@ -98,4 +99,4 @@ export const queryClient = new QueryClient({
       refetchOnWindowFocus: false,
     },
   },
-});
+}));

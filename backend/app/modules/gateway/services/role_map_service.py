@@ -21,6 +21,7 @@ from sqlalchemy.orm import selectinload
 from app.core.site_access import assert_site_access_for_request, site_ids_for_request
 from app.modules.gateway.models import (
     NetworkRole,
+    ResourceAuthority,
     SiteRoleAssignment,
     SiteRoleMap,
     default_authority_map,
@@ -135,73 +136,15 @@ class RoleMapService:
         from app.models.core import Site
 
         site = await self.db.get(Site, site_id)
-        if site is None or site.organization_id != org_id:
+        if site is None or site.organization_id != org_id or site.deleted_at is not None:
             raise RoleMapError(f"Site {site_id} not found or does not belong to this organization")
 
-        # Per-user site grant for the BODY-referenced devices. The path site_id
-        # is grant-checked above (assert_site_access_for_request), but the
-        # gateway_id / controller_id in the body each carry their OWN site_id and
-        # could point at a SIBLING site the caller isn't granted (same org). Fold
-        # the caller's grant into the validation queries below — mirroring
-        # network/service.py _sites_for_org and controllers.py so a
-        # sibling-site device UUID is indistinguishable from a bogus one (same
-        # not-found error, no cross-site existence oracle). None ⇒ unrestricted /
-        # system context (no extra filter).
-        granted = site_ids_for_request()
-
-        # Verify all referenced gateways belong to this org (and granted site)
-        gw_ids = [a["gateway_id"] for a in assignments if a.get("gateway_id")]
-        if gw_ids:
-            from app.modules.firewall.models import GatewayConnection
-
-            gw_query = select(GatewayConnection.id).where(
-                GatewayConnection.id.in_(gw_ids),
-                GatewayConnection.org_id == org_id,
-                GatewayConnection.deleted_at.is_(None),
-            )
-            if granted is not None:
-                # org-level gateways (no site) stay bindable; site-bound ones must
-                # be in the caller's grant.
-                gw_query = gw_query.where(
-                    or_(
-                        GatewayConnection.site_id.is_(None),
-                        GatewayConnection.site_id.in_(granted),
-                    )
-                )
-            gw_result = await self.db.execute(gw_query)
-            valid_ids = {row[0] for row in gw_result.all()}
-            for gw_id in gw_ids:
-                if UUID(str(gw_id)) not in valid_ids:
-                    raise RoleMapError(
-                        f"Gateway {gw_id} not found or does not belong to this organization"
-                    )
-
-        # Verify all referenced controllers belong to this org (and granted site)
-        ctrl_ids = [a["controller_id"] for a in assignments if a.get("controller_id")]
-        if ctrl_ids:
-            from app.models.core import Controller, Site
-
-            ctrl_query = (
-                select(Controller.id)
-                .join(Site, Controller.site_id == Site.id)
-                .where(
-                    Controller.id.in_(ctrl_ids),
-                    Site.organization_id == org_id,
-                    Controller.deleted_at.is_(None),
-                )
-            )
-            if granted is not None:
-                # Controller.site_id is NOT NULL, so every controller has a site.
-                ctrl_query = ctrl_query.where(Site.id.in_(granted))
-            ctrl_result = await self.db.execute(ctrl_query)
-            valid_ctrl_ids = {row[0] for row in ctrl_result.all()}
-            for ctrl_id in ctrl_ids:
-                if UUID(str(ctrl_id)) not in valid_ctrl_ids:
-                    raise RoleMapError(
-                        f"Controller {ctrl_id} not found or does not belong to this organization"
-                    )
+        if unknown := await self._refused_devices(org_id, site_id, assignments):
+            raise RoleMapError("; ".join(unknown))
 
         existing = await self.get_role_map(site_id, org_id=org_id)
+        if nonsense := self._refused_authority(authority_map, existing):
+            raise RoleMapError("; ".join(nonsense))
 
         if existing:
             # Drop old assignments
@@ -261,6 +204,116 @@ class RoleMapService:
 
     # ── Validation ───────────────────────────────────────────────────────
 
+    @staticmethod
+    def _refused_authority(
+        authority_map: dict[str, str] | None, existing: SiteRoleMap | None
+    ) -> list[str]:
+        """Why entries of a new authority map cannot be. Any key and any owner was stored
+        (E1726); one the site's map holds already may be sent back with it."""
+        known = default_authority_map()
+        stored = (existing.authority_map if existing else None) or {}
+        errors: list[str] = []
+        for kind, owner in (authority_map or {}).items():
+            if kind in stored and stored[kind] == owner:
+                continue
+            if kind not in known:
+                errors.append(f"No resource kind '{kind}': there are {', '.join(known)}")
+            elif owner not in set(ResourceAuthority):
+                errors.append(
+                    f"'{kind}' cannot be owned by '{owner}': only by {', '.join(ResourceAuthority)}"
+                )
+        return errors
+
+    async def _refused_devices(
+        self, org_id: UUID | None, site_id: UUID, assignments: list[dict[str, Any]]
+    ) -> list[str]:
+        """Why devices the ``assignments`` name cannot be in this site's role map."""
+        from app.models.core import Site
+
+        errors: list[str] = []
+        # Per-user site grant for the BODY-referenced devices. The path site_id
+        # is grant-checked by the caller (assert_site_access_for_request), but the
+        # gateway_id / controller_id in the body each carry their OWN site_id and
+        # could point at a SIBLING site the caller isn't granted (same org). Fold
+        # the caller's grant into the validation queries below, mirroring
+        # network/service.py _sites_for_org and controllers.py so a
+        # sibling-site device UUID is indistinguishable from a bogus one (same
+        # not-found error, no cross-site existence oracle). None ⇒ unrestricted /
+        # system context (no extra filter).
+        granted = site_ids_for_request()
+
+        # Verify all referenced gateways belong to this org (and granted site)
+        gw_ids = [a["gateway_id"] for a in assignments if a.get("gateway_id")]
+        if gw_ids:
+            from app.modules.firewall.models import GatewayConnection
+
+            gw_query = (
+                select(
+                    GatewayConnection.id,
+                    GatewayConnection.name,
+                    GatewayConnection.site_id,
+                    Site.name,
+                )
+                .outerjoin(Site, GatewayConnection.site_id == Site.id)
+                .where(
+                    GatewayConnection.id.in_(gw_ids),
+                    GatewayConnection.org_id == org_id,
+                    GatewayConnection.deleted_at.is_(None),
+                )
+            )
+            if granted is not None:
+                # org-level gateways (no site) stay bindable; site-bound ones must
+                # be in the caller's grant.
+                gw_query = gw_query.where(
+                    or_(
+                        GatewayConnection.site_id.is_(None),
+                        GatewayConnection.site_id.in_(granted),
+                    )
+                )
+            gw_result = await self.db.execute(gw_query)
+            gateways = {row[0]: row[1:] for row in gw_result.all()}
+            for gw_id in gw_ids:
+                if (found := gateways.get(UUID(str(gw_id)))) is None:
+                    errors.append(
+                        f"Gateway {gw_id} not found or does not belong to this organization"
+                    )
+                    continue
+                name, at, site_name = found
+                # A distribution writes only to the gateways of its VLAN's own site: a
+                # map with another one was called valid, and every VLAN of the site was
+                # refused then (E1606).
+                if at is not None and at != site_id:
+                    errors.append(
+                        f"Gateway {name} is at another site ({site_name}): a site's role map "
+                        "takes its own gateways only"
+                    )
+
+        # Verify all referenced controllers belong to this org (and granted site)
+        ctrl_ids = [a["controller_id"] for a in assignments if a.get("controller_id")]
+        if ctrl_ids:
+            from app.models.core import Controller
+
+            ctrl_query = (
+                select(Controller.id)
+                .join(Site, Controller.site_id == Site.id)
+                .where(
+                    Controller.id.in_(ctrl_ids),
+                    Site.organization_id == org_id,
+                    Controller.deleted_at.is_(None),
+                )
+            )
+            if granted is not None:
+                # Controller.site_id is NOT NULL, so every controller has a site.
+                ctrl_query = ctrl_query.where(Site.id.in_(granted))
+            ctrl_result = await self.db.execute(ctrl_query)
+            valid_ctrl_ids = {row[0] for row in ctrl_result.all()}
+            for ctrl_id in ctrl_ids:
+                if UUID(str(ctrl_id)) not in valid_ctrl_ids:
+                    errors.append(
+                        f"Controller {ctrl_id} not found or does not belong to this organization"
+                    )
+        return errors
+
     def _validate_assignments(self, assignments: list[dict[str, Any]]) -> list[str]:
         errors: list[str] = []
         brains = [a for a in assignments if a.get("role") == NetworkRole.BRAIN]
@@ -295,11 +348,19 @@ class RoleMapService:
 
         return errors
 
-    def validate_dry_run(
-        self, assignments: list[dict[str, Any]]
+    async def validate_dry_run(
+        self,
+        org_id: UUID,
+        site_id: UUID,
+        assignments: list[dict[str, Any]],
+        authority_map: dict[str, str] | None = None,
     ) -> tuple[bool, list[str], list[str]]:
         """Dry-run validation. Returns (is_valid, errors, warnings)."""
         errors = self._validate_assignments(assignments)
+        errors += await self._refused_devices(org_id, site_id, assignments)
+        if authority_map:
+            existing = await self.get_role_map(site_id, org_id=org_id)
+            errors += self._refused_authority(authority_map, existing)
         warnings: list[str] = []
 
         has_brain = any(a.get("role") == NetworkRole.BRAIN for a in assignments)

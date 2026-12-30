@@ -706,13 +706,17 @@ class TestNetworkDeviceService:
     @pytest.mark.asyncio
     async def test_get_device_stats(self, mock_session, org_id):
         """Test getting device statistics."""
-        mock_session.scalar.side_effect = [20, 18, 5, 3, 10, 2]  # total, online, switch, router, ap, gateway
+        mock_session.scalar.side_effect = [20, 18]  # total, online
+        by_type = MagicMock()
+        by_type.all.return_value = [("switch", 5), ("firewall", 15)]
+        mock_session.execute.return_value = by_type
 
         service = NetworkDeviceService(mock_session)
         stats = await service.get_stats(org_id)
 
         assert stats["total_devices"] == 20
         assert stats["online_devices"] == 18
+        assert stats["by_type"]["firewall"] == 15
 
 
 # ============================================================================

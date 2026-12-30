@@ -77,3 +77,14 @@ it('an applied deployment closes the dialog and says it started', async () => {
   expect(await screen.findByText('Deployment started')).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 });
+
+it('names the template also when the dialog was closed before the answer came', async () => {
+  let answer = (_receipt: never) => {};
+  vi.mocked(hypervisorApi.cloneVM).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const { user, dialog, deploy } = await openDeploy();
+  await user.click(deploy);
+  await waitFor(() => expect(hypervisorApi.cloneVM).toHaveBeenCalled());
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  answer(receipt('applied'));
+  expect(await screen.findByText('Cloning template debian-tpl')).toBeInTheDocument();
+});

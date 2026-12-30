@@ -23,6 +23,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 
@@ -113,9 +114,9 @@ function ActivityItem({ event, index }: { event: ActivityEvent; index: number })
       </div>
       
       <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <p className="text-sm font-medium leading-tight">{event.title}</p>
-          <time className="shrink-0 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-start justify-between gap-x-2">
+          <p className="min-w-0 flex-1 basis-32 wrap-anywhere text-sm font-medium leading-tight">{event.title}</p>
+          <time title={formatDateTime(timestamp)} className="shrink-0 text-xs text-muted-foreground">
             {isValid(timestamp) ? relativeTime(timestamp, { style: 'long' }) : '-'}
           </time>
         </div>

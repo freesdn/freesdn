@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { recorderClockNote, recorderClockWindow } from '../recorderClockNote';
+import { CLOCK_WARNINGS, recorderClockNote, recorderClockWarnings, recorderClockWindow } from '../recorderClockNote';
 
 const en = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', 'public', 'locales', 'en', 'common.json'), 'utf8'))
   .RecorderClock as Record<string, string>;
@@ -27,6 +27,28 @@ describe('recorder clock note', () => {
     expect(recorderClockNote({ offset_s: null, shift_s: 0, note: '' }, t)).toMatch(/has not been measured/);
     expect(recorderClockNote({ offset_s: 2, shift_s: 0, note: '' }, t)).toBeNull();
     expect(recorderClockNote(null, t)).toBeNull();
+  });
+
+  it('says on playback and the timeline that the daylight-saving time could not be read, also with a correction', () => {
+    const note = "The recorder's clock agrees with FreeSDN's. Its daylight-saving time could not be read: footage from before";
+    expect(recorderClockNote({ offset_s: 0, shift_s: 0, note }, t)).toBe(en.daylightUnread);
+    expect(recorderClockNote({ offset_s: 45, shift_s: 45, note }, t)).toMatch(/45 s ahead of FreeSDN's.+may be one hour off/);
+  });
+
+  it('says on a hold why its footage may be from another hour', () => {
+    const in_step = { recorder_clock_offset_s: 0, recorder_clock_shift_s: 0 };
+    const said = (note: string, more = {}) => recorderClockWarnings({ ...in_step, recorder_clock_note: note, ...more }, t);
+    expect(said("The recorder's clock agrees with FreeSDN's within 3 s, so the window was not moved.")).toEqual([]);
+    expect(said(' Its daylight-saving time could not be read: footage from before')).toEqual([expect.stringMatching(/may be one hour off/)]);
+    expect(said(' Its clock was put back in that night, so')).toEqual([expect.stringMatching(/same hour before or after/)]);
+    expect(said('', { recorder_clock_offset_s: null })).toEqual([expect.stringMatching(/has not been measured/)]);
+    expect(recorderClockWarnings(null, t)).toEqual([]);
+  });
+
+  it('knows the warnings by the words that the server writes', () => {
+    const server = readFileSync(join(__dirname, '..', '..', '..', '..', 'backend', 'app', 'adapters', 'recorder_clock.py'), 'utf8')
+      .replace(/"\s*\n\s*"/g, '');
+    for (const [words] of CLOCK_WARNINGS) expect(server).toContain(words);
   });
 
   it("gives a hold's window on the recorder's clock only when it moved", () => {

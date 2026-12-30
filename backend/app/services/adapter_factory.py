@@ -201,12 +201,20 @@ def build_adapter_for_controller(controller: Any, device: Any = None) -> "BaseAd
         password=_decrypt_secret(getattr(controller, "password", None)),
         **controller_adapter_settings(controller),
     )
-    own_site = (getattr(device, "device_metadata", None) or {}).get("_omada_site_id")
-    if own_site and hasattr(adapter, "set_active_site"):
-        adapter.set_active_site(own_site)
-    if device is not None and hasattr(adapter, "on_site_found"):
-        adapter.on_site_found = partial(_keep_site, adapter, controller, device)
+    if device is not None:
+        enter_device_site(adapter, controller, device)
     return adapter
+
+
+def enter_device_site(adapter: Any, controller: Any, device: Any) -> None:
+    """Have ``adapter`` work in ``device``'s own site, and check and keep the one that the
+    device is found in (:func:`_keep_site`). A batch says it again for each device."""
+    if not hasattr(adapter, "on_site_found"):
+        return
+    own_site = (getattr(device, "device_metadata", None) or {}).get("_omada_site_id")
+    if own_site or adapter.get_active_site_id():
+        adapter.set_active_site(own_site)
+    adapter.on_site_found = partial(_keep_site, adapter, controller, device)
 
 
 def controller_adapter_settings(controller: Any) -> dict[str, Any]:
@@ -296,6 +304,7 @@ async def enter_record_site(
     site_id: Any,
     *,
     meta: dict[str, Any] | None = None,
+    device: Any = None,
     read_from: Collection[str] = (),
     lists: str | None = None,
     ref: str | None = None,
@@ -308,7 +317,11 @@ async def enter_record_site(
     second one was looked for there, "not found" was answered as deleted, and a new one was
     made in a site nobody had named.
 
-    ``meta``, the metadata of the record or of the device, names the site it was read from.
+    ``meta``, the metadata of the record, or that of its ``device`` names the site it was
+    read from. Mapped to another FreeSDN site since, that one is not the record's any more:
+    nothing is sent until a sync has read it again (409, E1572). Nor is it when its mapping
+    was taken away and the controller is another site's: it needs the mapping again (409).
+    A ``device`` that a zero-touch rule keeps in its site is asked where it is.
     Otherwise it is the one that is mapped to ``site_id``. What is not mapped belongs to the
     controller's own site here: of several, the one its records come from (``read_from``,
     :func:`sites_of_records`). When several are left it is the one whose ``lists``
@@ -317,28 +330,43 @@ async def enter_record_site(
     """
     if not hasattr(adapter, "set_active_site"):
         return
+    from fastapi import HTTPException
+
+    mappings = getattr(controller, "site_mappings", None) or {}
+    if device is not None:
+        meta = device.device_metadata
     if own_site := (meta or {}).get("_omada_site_id"):
+        now = None if stays_in_its_site(device) else _site_here(controller, own_site)
+        if site_id and now and now != UUID(str(site_id)):
+            if str(mappings.get(own_site, "")).lower() != str(now):
+                raise _not_mapped(controller)
+            raise HTTPException(
+                409,
+                detail=(
+                    "FreeSDN read this from a site of the controller that is mapped to "
+                    "another site in FreeSDN now; nothing was sent. Run a sync of the "
+                    "controller and try again"
+                ),
+            )
         adapter.set_active_site(own_site)
         return
     home = str(controller.site_id)
     wanted = str(site_id or home)
-    mappings = getattr(controller, "site_mappings", None) or {}
     listed = [str(site["id"]) for site in await adapter.get_sites() if site.get("id")]
     mapped = [up for up in listed if str(mappings.get(up)) == wanted]
     own = list(mapped)
     if wanted == home and (ref or not mapped):
         rest = [up for up in listed if up not in mappings]
         own += [up for up in rest if up in read_from] or (rest if ref else [])
-    if not own and len(listed) == 1 and listed[0] not in mappings:
-        # A controller with one site needs no mapping: every record of it is from there.
+    if not own and wanted == home and len(listed) == 1 and listed[0] not in mappings:
+        # A controller with one site needs no mapping for its own site here: every record
+        # is from there.
         own = listed
     if len(own) > 1:
         own = [up for up in own if lists and ref and await _lists_id(adapter, lists, up, ref)]
     if len(own) == 1:
         adapter.set_active_site(own[0])
         return
-
-    from fastapi import HTTPException
 
     if len(mapped) > 1:
         raise HTTPException(
@@ -351,7 +379,13 @@ async def enter_record_site(
                 "try again"
             ),
         )
-    raise HTTPException(
+    raise _not_mapped(controller)
+
+
+def _not_mapped(controller: Any) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(
         409,
         detail=(
             "This site is not mapped to a site of this controller, so FreeSDN cannot tell "
@@ -374,6 +408,37 @@ async def _lists_id(adapter: Any, read: str, upstream: str, ref: str) -> bool:
         return False
     rows = getattr(rows, "data", rows)
     return any(str(row.get("id")) == ref for row in rows or [] if isinstance(row, dict))
+
+
+def stays_in_its_site(device: Any) -> bool:
+    """Whether a zero-touch rule has put ``device`` into its site: no sync moves it (E413)."""
+    from app.services.ztp import SITE_ASSIGNED
+
+    return bool((getattr(device, "discovery_data", None) or {}).get(SITE_ASSIGNED))
+
+
+def _is_mapped_elsewhere(controller: Any, device: Any) -> bool:
+    """Whether the controller's site ``device`` was read from belongs to another FreeSDN
+    site than the device's by now. The next sync moves the device there, or finds it in
+    another, but for one that stays (``stays_in_its_site``)."""
+    read_from = (device.device_metadata or {}).get("_omada_site_id")
+    if not read_from or stays_in_its_site(device):
+        return False
+    now = _site_here(controller, read_from)
+    return bool(now and device.site_id) and now != UUID(str(device.site_id))
+
+
+def _site_here(controller: Any, upstream: str) -> UUID | None:
+    """The FreeSDN site that the controller's own site ``upstream`` belongs to, as the
+    discovery puts its devices: the one it is mapped to, else the controller's. So it is
+    another one once its mapping was taken away (review of 2026-12-29)."""
+    mappings = getattr(controller, "site_mappings", None) or {}
+    for named in (mappings.get(upstream), controller.site_id):
+        try:
+            return UUID(str(named))
+        except ValueError:  # none, or it names no site: the discovery passes it over too
+            continue
+    return None
 
 
 def _mapped_to(controller: Any, site_id: Any) -> list[str]:
@@ -432,7 +497,9 @@ async def _keep_site(adapter: Any, controller: Any, device: Any, mac: str, site_
 
     Refused where that site is another FreeSDN site's (``site_mappings``, by the rule the
     discovery puts a device in its site by): who may use the device's site has no right
-    there. Of another device of a batch only the site it was looked for in is known.
+    there. Of another device of a batch only the site it was looked for in is known. So is
+    one in the site it was read from, when that was mapped to another site since (E1618). An
+    adoption has a site of its own, which :func:`choose_site_to_adopt` took from the mapping.
 
     Stored at once, in a transaction of its own: a change that is refused because of the new
     site takes the request's own back. And only this key is set, in what is stored now: a
@@ -449,6 +516,11 @@ async def _keep_site(adapter: Any, controller: Any, device: Any, mac: str, site_
     metadata = device.device_metadata or {}
     is_its_own = mac == normalize_mac(device.mac_address)
     if is_its_own and metadata.get("_omada_site_id") == site_id:
+        if adapter.is_site_of_device is None and _is_mapped_elsewhere(controller, device):
+            raise OmadaRefusedError(
+                "FreeSDN read this device from a site of the controller that belongs to "
+                "another site in FreeSDN now. Nothing was sent. Run a sync and try again."
+            )
         return
     if mappings := getattr(controller, "site_mappings", None):
         active = mappings.get(adapter.get_active_site_id(), controller.site_id)

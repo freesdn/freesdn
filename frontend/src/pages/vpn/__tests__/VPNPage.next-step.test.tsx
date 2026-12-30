@@ -51,9 +51,9 @@ it.each([
 ])('a %s tunnel (%s) can be enabled: %s', async (status, error_message, can) => {
   oneTunnel({ status, error_message });
   page('tunnels');
-  await screen.findByRole('button', { name: 'Tear down tunnel' }, { timeout: 10_000 });
-  expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
-  const enable = screen.queryByRole('button', { name: 'Enable' });
+  await screen.findByRole('button', { name: /^Tear down tunnel: / }, { timeout: 10_000 });
+  expect(screen.queryByRole('button', { name: /^Disable: / })).toBeNull();
+  const enable = screen.queryByRole('button', { name: /^Enable: / });
   if (!can) { expect(enable).toBeNull(); return; }
   await userEvent.setup().click(enable!);
   await waitFor(() => expect(sent[0]?.data).toEqual({ action: 'enable' }));

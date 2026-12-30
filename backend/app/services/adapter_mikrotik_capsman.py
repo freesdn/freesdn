@@ -122,6 +122,7 @@ class GatewayMikrotikCapsmanService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"mikrotik.capsman.manager"})
 
     # ── Live reads ───────────────────────────────────────────────────
 

@@ -64,7 +64,7 @@ def contacted(monkeypatch):
 
 
 def _gateway(**kw):
-    base = {"id": uuid4(), "deleted_at": None, "sync_enabled": True}
+    base = {"id": uuid4(), "vendor": "opnsense", "deleted_at": None, "sync_enabled": True}
     base.update(kw)
     return SimpleNamespace(**base)
 

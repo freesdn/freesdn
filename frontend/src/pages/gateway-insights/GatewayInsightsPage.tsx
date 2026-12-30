@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Gateway Insights page, pure read-only telemetry: top-talkers,
- * anomalies, AI suggestions, mesh topology. No staging, no writes.
+ * Gateway Insights page, pure read-only telemetry: anomalies and mesh
+ * topology. No staging, no writes. No Omada controller has top talkers or
+ * AI suggestions, so the page has no tab for them.
  */
 
 import { useTranslation } from 'react-i18next';
@@ -11,7 +12,6 @@ import { useQuery } from '@tanstack/react-query';
 import {
   TrendingUp,
   AlertTriangle,
-  Sparkles,
   GitMerge,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
@@ -44,12 +44,12 @@ import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { statusText } from '@/lib/statusText';
-import { controllerBytes, controllerTime } from '../gateway-firmware/controllerValue';
+import { controllerTime } from '../gateway-firmware/controllerValue';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
 import { ObjectView } from '@/components/object-view/ObjectView';
 
 /** This page's tabs, first is the default (see useGatewayScope). */
-const SCOPE_TABS = ['top-talkers', 'anomalies', 'ai', 'mesh'] as const;
+const SCOPE_TABS = ['anomalies', 'mesh'] as const;
 
 export default function GatewayInsightsPage() {
   const { t } = useTranslation('gateway');
@@ -109,30 +109,16 @@ export default function GatewayInsightsPage() {
       {ready && (
         <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList>
-            <TabsTrigger value="top-talkers">
-              <TrendingUp className="mr-2 h-4 w-4" /> {t('GatewayInsightsPage.tabs.topTalkers')}
-            </TabsTrigger>
             <TabsTrigger value="anomalies">
               <AlertTriangle className="mr-2 h-4 w-4" /> {t('GatewayInsightsPage.tabs.anomalies')}
-            </TabsTrigger>
-            <TabsTrigger value="ai">
-              <Sparkles className="mr-2 h-4 w-4" /> {t('GatewayInsightsPage.tabs.aiSuggestions')}
             </TabsTrigger>
             <TabsTrigger value="mesh">
               <GitMerge className="mr-2 h-4 w-4" /> {t('GatewayInsightsPage.tabs.meshTopology')}
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="top-talkers">
-            <TopTalkersCard controllerId={controllerId!} siteId={siteId!} />
-          </TabsContent>
-
           <TabsContent value="anomalies">
             <AnomaliesCard controllerId={controllerId!} siteId={siteId!} />
-          </TabsContent>
-
-          <TabsContent value="ai">
-            <AiSuggestionsCard controllerId={controllerId!} siteId={siteId!} />
           </TabsContent>
 
           <TabsContent value="mesh">
@@ -141,98 +127,6 @@ export default function GatewayInsightsPage() {
         </Tabs>
       )}
     </div>
-  );
-}
-
-function TopTalkersCard({
-  controllerId,
-  siteId,
-}: {
-  controllerId: string;
-  siteId: string;
-}) {
-  const { t } = useTranslation('gateway');
-  const query = useQuery({
-    queryKey: ['gw-insights-top-talkers', controllerId, siteId],
-    queryFn: () =>
-      gatewayInsightsApi.topTalkers(controllerId, siteId, {
-        period: '24h',
-        top_n: 25,
-      }),
-  });
-
-  const items = ((query.data?.data as { data?: unknown[] })?.data ?? []) as Array<
-    Record<string, unknown>
-  >;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">
-          {t('GatewayInsightsPage.topTalkers.title')}
-        </CardTitle>
-        <CardDescription>
-          {t('GatewayInsightsPage.topTalkers.description')}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {query.isLoading ? (
-          <Skeleton className="h-32 w-full" />
-        ) : query.isError ? (
-          <ErrorState
-            error={query.error}
-            message={
-              isControllerUnreachable(query.error)
-                ? t('GatewayControllerSitePicker.unreachable')
-                : t('GatewayInsightsPage.topTalkers.error')
-            }
-            onRetry={() => {
-              query.refetch();
-            }}
-          />
-        ) : items.length === 0 ? (
-          <EmptyState
-            icon={TrendingUp}
-            title={t('GatewayInsightsPage.topTalkers.empty')}
-          />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('GatewayInsightsPage.topTalkers.columns.identity')}</TableHead>
-                <TableHead>{t('GatewayInsightsPage.topTalkers.columns.kind')}</TableHead>
-                <TableHead>{t('GatewayInsightsPage.topTalkers.columns.rx')}</TableHead>
-                <TableHead>{t('GatewayInsightsPage.topTalkers.columns.tx')}</TableHead>
-                <TableHead>{t('GatewayInsightsPage.topTalkers.columns.total')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((it, i) => (
-                <TableRow key={i}>
-                  <TableCell className="font-medium">
-                    {String(it.name ?? it.identity ?? it.id ?? '-')}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">
-                      {String(it.kind ?? it.type ?? '-')}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {it.rx == null ? controllerBytes(it.rxBytes) : String(it.rx)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {it.tx == null ? controllerBytes(it.txBytes) : String(it.tx)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {it.total == null ? controllerBytes(it.totalBytes ?? it.bytes) : String(it.total)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
   );
 }
 
@@ -297,7 +191,7 @@ function AnomaliesCard({
             <TableBody>
               {items.map((it, i) => (
                 <TableRow key={i}>
-                  <TableCell className="text-xs text-muted-foreground">
+                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                     {controllerTime(it.timestamp ?? it.detectedAt)}
                   </TableCell>
                   <TableCell>
@@ -316,86 +210,13 @@ function AnomaliesCard({
                   <TableCell>
                     <Badge variant="outline">{String(it.type ?? '-')}</Badge>
                   </TableCell>
-                  <TableCell className="max-w-xl truncate text-xs">
+                  <TableCell className="min-w-[16rem] max-w-xl whitespace-normal break-words text-xs">
                     {String(it.description ?? it.message ?? '')}
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function AiSuggestionsCard({
-  controllerId,
-  siteId,
-}: {
-  controllerId: string;
-  siteId: string;
-}) {
-  const { t } = useTranslation('gateway');
-  const query = useQuery({
-    queryKey: ['gw-insights-ai', controllerId, siteId],
-    queryFn: () => gatewayInsightsApi.aiSuggestions(controllerId, siteId),
-  });
-
-  const items = ((query.data?.data as { data?: unknown[] })?.data ?? []) as Array<
-    Record<string, unknown>
-  >;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">
-          {t('GatewayInsightsPage.aiSuggestions.title')}
-        </CardTitle>
-        <CardDescription>
-          {t('GatewayInsightsPage.aiSuggestions.description')}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {query.isLoading ? (
-          <Skeleton className="h-32 w-full" />
-        ) : query.isError ? (
-          <ErrorState
-            error={query.error}
-            message={
-              isControllerUnreachable(query.error)
-                ? t('GatewayControllerSitePicker.unreachable')
-                : t('GatewayInsightsPage.aiSuggestions.error')
-            }
-            onRetry={() => {
-              query.refetch();
-            }}
-          />
-        ) : items.length === 0 ? (
-          <EmptyState
-            icon={Sparkles}
-            title={t('GatewayInsightsPage.aiSuggestions.empty')}
-          />
-        ) : (
-          <div className="space-y-3">
-            {items.map((it, i) => (
-              <div key={i} className="rounded-md border p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex-1 min-w-0">
-                    <div className="font-medium text-sm">
-                      {String(it.title ?? it.summary ?? '-')}
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {String(it.description ?? it.detail ?? '')}
-                    </p>
-                  </div>
-                  {it.severity ? (
-                    <Badge variant="outline">{statusText(t, String(it.severity))}</Badge>
-                  ) : null}
-                </div>
-              </div>
-            ))}
-          </div>
         )}
       </CardContent>
     </Card>

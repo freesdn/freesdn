@@ -244,7 +244,7 @@ export function UserProfile() {
         </div>
       )}
       
-      <div className="grid gap-6 md:grid-cols-2">
+      <div className="grid gap-6 xl:grid-cols-2">
         {/* Profile Information */}
         <Card>
           <CardHeader>
@@ -359,12 +359,13 @@ export function UserProfile() {
                     id="new_password"
                     type={showPasswords ? 'text' : 'password'}
                     autoComplete="new-password"
+                    aria-describedby={passwordForm.new_password ? 'new_password_rules' : undefined}
                     value={passwordForm.new_password}
                     onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })}
                     required
                   />
                 </div>
-                <PasswordRulesLeft password={passwordForm.new_password} />
+                <PasswordRulesLeft id="new_password_rules" password={passwordForm.new_password} />
               </div>
               
               <div className="space-y-2">
@@ -406,7 +407,7 @@ export function UserProfile() {
         </Card>
         
         {/* Two-Factor Authentication */}
-        <Card className="md:col-span-2">
+        <Card className="xl:col-span-2">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5" />
@@ -426,7 +427,7 @@ export function UserProfile() {
                     <div>
                       <Label className="text-xs text-muted-foreground">{t('UserProfile.mfa.manualEntryKey')}</Label>
                       <div className="flex items-center gap-2 mt-1">
-                        <code className="min-w-0 break-all px-2 py-1 bg-muted rounded text-sm font-mono">
+                        <code className="min-w-0 wrap-anywhere px-2 py-1 bg-muted rounded text-sm font-mono">
                           {mfaSetup.secret}
                         </code>
                         <CopyButton
@@ -582,7 +583,7 @@ export function UserProfile() {
                       </Button>
                     </div>
                     {user.has_local_password === undefined && (
-                      <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => setNoPassword(!noPassword)}>
+                      <Button type="button" variant="link" size="sm" className="h-auto min-h-6 p-0" onClick={() => setNoPassword(!noPassword)}>
                         {t(noPassword ? 'UserProfile.mfa.usePassword' : 'UserProfile.mfa.noPasswordHere')}
                       </Button>
                     )}

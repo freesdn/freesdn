@@ -219,6 +219,7 @@ async def test_a_resolution_event_says_when_the_alert_resolved(monkeypatch) -> N
         rule_id=None,
         severity="warning",
         title="t",
+        message="m",
         device_id=None,
         site_id=None,
     )

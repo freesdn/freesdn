@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState, useCallback, useMemo } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, Link } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -65,7 +65,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
-import { notificationCategoryText } from '@/lib/statusText';
+import { notificationCategoryText, statusText } from '@/lib/statusText';
 
 // NOTE: The backend returns these field names, ``body`` (not ``message``),
 // ``read`` (not ``is_read``), no ``icon``. The shared
@@ -160,6 +160,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
   // Active vs Archive (dismissed) toggle. Backend interprets
   // ``include_dismissed`` as the Archive filter.
   const [showArchive, setShowArchive] = useState(false);
+  const tabsId = useId();
   const pageSize = 20;
 
   // Fetch in-app notifications. "Load more" adds the next page below the ones already shown.
@@ -471,14 +472,14 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                   <div className="flex items-center gap-2">
                     <button
                       onClick={markAllAsRead}
-                      className="text-xs text-muted-foreground hover:text-foreground"
+                      className="py-1 text-xs text-muted-foreground hover:text-foreground"
                     >
                       {t('TopBar.notifications.markAllRead')}
                     </button>
                     <button
                       onClick={() => clearAllMutation.mutate()}
                       disabled={clearAllMutation.isPending}
-                      className="text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
+                      className="py-1 text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
                     >
                       {t('TopBar.notifications.clearAll')}
                     </button>
@@ -486,35 +487,40 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 )}
               </div>
               {/* Active / Archive tab toggle */}
-              <div role="tablist" className="flex border-b text-xs">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!showArchive}
-                  className={`flex-1 px-3 py-2 transition-colors ${
-                    !showArchive
-                      ? 'border-b-2 border-primary text-foreground font-medium'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  onClick={() => setShowArchive(false)}
-                >
-                  {t('TopBar.notifications.tabActive')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={showArchive}
-                  className={`flex-1 px-3 py-2 transition-colors ${
-                    showArchive
-                      ? 'border-b-2 border-primary text-foreground font-medium'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  onClick={() => setShowArchive(true)}
-                >
-                  {t('TopBar.notifications.tabArchive')}
-                </button>
+              <div
+                role="tablist"
+                aria-label={t('TopBar.notifications.title')}
+                className="flex border-b text-xs"
+                onKeyDown={(e) => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  // Two tabs: an arrow in either direction goes to the other one.
+                  const archive = e.key === 'Home' ? false : e.key === 'End' ? true : !showArchive;
+                  setShowArchive(archive);
+                  e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[Number(archive)].focus();
+                }}
+              >
+                {[false, true].map((archive) => (
+                  <button
+                    key={String(archive)}
+                    type="button"
+                    role="tab"
+                    id={`${tabsId}-${archive}`}
+                    aria-controls={`${tabsId}-list`}
+                    aria-selected={showArchive === archive}
+                    tabIndex={showArchive === archive ? 0 : -1}
+                    className={`flex-1 px-3 py-2 transition-colors ${
+                      showArchive === archive
+                        ? 'border-b-2 border-primary text-foreground font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                    onClick={() => setShowArchive(archive)}
+                  >
+                    {archive ? t('TopBar.notifications.tabArchive') : t('TopBar.notifications.tabActive')}
+                  </button>
+                ))}
               </div>
-              <div className="max-h-80 overflow-y-auto">
+              <div role="tabpanel" id={`${tabsId}-list`} aria-labelledby={`${tabsId}-${showArchive}`} className="max-h-80 overflow-y-auto">
                 {!notificationPages ? (
                   notificationsFailed ? (
                     <ErrorState
@@ -562,12 +568,18 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                           {getNotificationIcon(notification)}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <p title={notification.title} className="text-sm font-medium truncate">
+                          <div className="flex items-start justify-between gap-2">
+                            {/* min-w-0: a long title pushed the dismiss button out of the list. */}
+                            <div className="flex min-w-0 items-center gap-2">
+                              <p title={notification.title} className="min-w-0 text-sm font-medium break-words line-clamp-2">
                                 {notification.title}
                               </p>
-                              <span className={`w-1.5 h-1.5 rounded-full ${getSeverityBadgeColor(notification.severity)}`} />
+                              <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${getSeverityBadgeColor(notification.severity)}`} />
+                              {/* The dots and the icon say this by colour alone. */}
+                              <span className="sr-only">
+                                {statusText(t, notification.severity)}
+                                {!notification.read && `, ${t('TopBar.notifications.unread')}`}
+                              </span>
                             </div>
                             {/* Archive items are already dismissed, hide
                                 the X to avoid a no-op click. */}
@@ -577,14 +589,14 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                                   e.stopPropagation();
                                   dismissNotification(notification.id);
                                 }}
-                                className="text-muted-foreground hover:text-foreground"
-                                aria-label={t('TopBar.notifications.dismissAria')}
+                                className="-m-1.5 shrink-0 p-1.5 text-muted-foreground hover:text-foreground"
+                                aria-label={t('TopBar.notifications.dismissAria', { title: notification.title })}
                               >
                                 <X className="h-3 w-3" />
                               </button>
                             )}
                           </div>
-                          <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                          <p className="text-xs text-muted-foreground mt-0.5 line-clamp-3 break-words">
                             {notification.body}
                           </p>
                           <div className="flex items-center gap-2 mt-1">
@@ -608,9 +620,9 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 {hasNextPage && (
                   <button
                     type="button"
-                    onClick={() => void fetchNextPage()}
-                    disabled={isFetchingNextPage}
-                    className="w-full py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors border-t disabled:opacity-50"
+                    onClick={() => { if (!isFetchingNextPage) void fetchNextPage(); }}
+                    aria-busy={isFetchingNextPage || undefined}
+                    className="w-full py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors border-t aria-busy:opacity-50"
                   >
                     {t('TopBar.notifications.loadMore')}
                   </button>
@@ -752,7 +764,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleChangeEmail(); }}>
           <div className="space-y-4 py-4">
             {error && (
-              <div className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
+              <div role="alert" className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
                 {error}
               </div>
             )}
@@ -802,7 +814,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleChangePassword(); }}>
           <div className="space-y-4 py-4">
             {error && (
-              <div className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
+              <div role="alert" className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
                 {error}
               </div>
             )}
@@ -827,10 +839,11 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 id="newPassword"
                 type="password"
                 autoComplete="new-password"
+                aria-describedby={newPassword ? 'newPasswordRules' : undefined}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
-              <PasswordRulesLeft password={newPassword} />
+              <PasswordRulesLeft id="newPasswordRules" password={newPassword} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="confirmPassword">{t('TopBar.passwordDialog.confirmPassword')}</Label>
