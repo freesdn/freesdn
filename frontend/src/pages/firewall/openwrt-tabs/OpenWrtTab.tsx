@@ -22,7 +22,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Cpu, Network, ShieldCheck, ArrowLeftRight, Wifi, MemoryStick,
-  RefreshCw, Server, AlertTriangle, CheckCircle2, XCircle,
+  RefreshCw, Server, AlertTriangle,
   Plus, Trash2, BookmarkPlus, ListChecks, Route, Shuffle,
   Loader2,
 } from 'lucide-react';
@@ -47,9 +47,13 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { ErrorState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/formatLocale';
 import { leaseEndsAt, leaseRowExpiry } from './leaseExpiry';
+import { openWrtRouteName, openWrtSnatName } from '../gateway-tabs/gatewayRowNames';
+import { YesNoIcon } from '../gateway-tabs/YesNoIcon';
+import { useRowButtonName } from '../rowButtonName';
 import { familyText, otherConditions, protocolText, ruleSide, uciText } from './ruleMatch';
 import { FORWARD_PROTOCOLS, RULE_PROTOCOLS, RULE_TARGETS, knownZones, protocolTakesPort, withoutEmpty } from './ruleOptions';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ClosedTabPanels, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatSpan } from '@/lib/duration';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDecimal, formatPercent } from '@/lib/number';
@@ -116,6 +120,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
     }, { replace: true });
   const { toast } = useToast();
   const confirm = useConfirm();
+  const named = useRowButtonName();
   const qc = useQueryClient();
 
   // Write dialogs, keep the "draft" close to the dialog open state so a
@@ -367,6 +372,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
     </div>
   );
 
+  const stateWords = [t('common:statusValues.enabled'), t('common:statusValues.disabled')] as const;
   const matchWords = {
     thisRouter: t('OpenWrtTab.firewall.thisRouter'),
     port: (port: string) => t('OpenWrtTab.firewall.port', { port }),
@@ -374,7 +380,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
 
   const firewall = (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row items-center justify-between gap-3">
         <CardTitle className="text-sm flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-primary" /> {t('OpenWrtTab.firewall.title')}
           <span className="text-xs text-muted-foreground ml-1">
@@ -407,9 +413,9 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   </Td>
                   <Td><Badge variant={r.target === 'ACCEPT' ? 'success' : r.target === 'REJECT' || r.target === 'DROP' ? 'destructive' : 'outline'} className="text-[10px]">{String(r.target || '-')}</Badge></Td>
                   <Td><span className="text-xs font-mono">{[protocolText(r.proto), familyText(r.family)].filter(Boolean).join(', ')}</span></Td>
-                  <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>
+                  <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <YesNoIcon yes className="h-3.5 w-3.5" words={stateWords} />}</Td>
                   <Td>
-                    <Button aria-label={t('common:delete')} title={t('common:delete')}
+                    <Button {...named(t('common:delete'), String(r.name || r.uci_name || ''))}
                       size="sm"
                       variant="ghost"
                       className="h-7 w-7 p-0 text-destructive hover:text-destructive"
@@ -435,7 +441,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
 
   const portForwards = (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row items-center justify-between gap-3">
         <CardTitle className="text-sm flex items-center gap-2">
           <ArrowLeftRight className="h-4 w-4 text-primary" /> {t('OpenWrtTab.portForwards.title')}
           <span className="text-xs text-muted-foreground ml-1">
@@ -468,9 +474,9 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   </Td>
                   <Td><span className="text-xs font-mono">{String(r.target_ip || r.dest_ip || r.dest || '*')}:{String(r.target_port || r.dest_port || '*')}</span></Td>
                   <Td><span className="text-xs font-mono">{protocolText(r.protocol || r.proto)}</span></Td>
-                  <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>
+                  <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <YesNoIcon yes className="h-3.5 w-3.5" words={stateWords} />}</Td>
                   <Td>
-                    <Button aria-label={t('common:delete')} title={t('common:delete')}
+                    <Button {...named(t('common:delete'), String(r.name || r.uci_name || ''))}
                       size="sm"
                       variant="ghost"
                       className="h-7 w-7 p-0 text-destructive hover:text-destructive"
@@ -567,7 +573,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
 
   const dhcpStatic = (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row items-center justify-between gap-3">
         <CardTitle className="text-sm flex items-center gap-2">
           <BookmarkPlus className="h-4 w-4 text-primary" /> {t('OpenWrtTab.dhcpStatic.title')}
           <span className="text-xs text-muted-foreground ml-1">
@@ -599,12 +605,12 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                   <Td><span className="text-xs font-mono">{uciText(h.mac_address) || '-'}</span></Td>
                   <Td><span className="text-xs font-mono">{h.ip_address || '-'}</span></Td>
                   <Td>
-                    <Button aria-label={t('common:delete')} title={t('common:delete')}
+                    <Button {...named(t('common:delete'), String(h.hostname || uciText(h.mac_address) || ''))}
                       size="sm"
                       variant="ghost"
                       className="h-7 w-7 p-0 text-destructive hover:text-destructive"
                       onClick={async () => {
-                        const name = String(h.hostname || h.mac_address || '');
+                        const name = String(h.hostname || uciText(h.mac_address) || '');
                         if (!(await confirmStagedDelete(t('OpenWrtTab.dhcpStatic.confirmDelete', { name }), name))) return;
                         const targetId = (h.id as string) || (h.uci_name as string);
                         stageHost.mutate({ op: 'delete', payload: {}, targetId });
@@ -657,7 +663,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         loading={natQ.isLoading}
         onAdd={() => setSnatDialog({ open: true, item: null })}
         onEdit={(r) => setSnatDialog({ open: true, item: r })}
-        onDelete={(r, vid) => setSnatDelete({ name: String(r.name || vid), vid })}
+        onDelete={(r, vid) => setSnatDelete({ name: openWrtSnatName(t, r), vid })}
       />
     ),
     'routes': routesQ.isError ? readFailed(routesQ) : (
@@ -666,7 +672,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         loading={routesQ.isLoading}
         onAdd={() => setRouteDialog({ open: true, item: null })}
         onEdit={(r) => setRouteDialog({ open: true, item: r })}
-        onDelete={(r, vid) => setRouteDelete({ name: String(r.description || r.target || vid), vid })}
+        onDelete={(r, vid) => setRouteDelete({ name: openWrtRouteName(r), vid })}
       />
     ),
     'arp': arp,
@@ -676,43 +682,31 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
   const isAuthError = deviceInfoQ.isError && isOpenWrtAuthError(deviceInfoQ.error);
 
   return (
-    <div className="space-y-4">
-      {/* Sub-tab navigation */}
-      <div role="tablist" className="flex flex-wrap items-center gap-1 border-b">
-        {SUB_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = sub === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSub(tab.key)}
-              className={cn(
-                'px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors flex shrink-0 items-center gap-1.5 whitespace-nowrap',
-                active
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" /> {t(`OpenWrtTab.${tab.labelKey}`)}
-            </button>
-          );
-        })}
-        <div className="ml-auto shrink-0 pb-1">
+    <Tabs value={sub} onValueChange={(next) => setSub(next as SubTab)} className="space-y-4">
+      {/* Sub-tab navigation: one strip that scrolls, as on the other gateways. On a phone the tabs took five rows. */}
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <TabsList>
+            {SUB_TABS.map(({ key, labelKey, icon: Icon }) => (
+              <TabsTrigger key={key} value={key}>
+                <Icon className="mr-1.5 h-3.5 w-3.5" /> {t(`OpenWrtTab.${labelKey}`)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        <div className="shrink-0">
           <Button
             variant="ghost"
             size="sm"
             onClick={() => { deviceInfoQ.refetch(); interfacesQ.refetch(); firewallQ.refetch(); pfQ.refetch(); dhcpQ.refetch(); dhcpStaticQ.refetch(); arpQ.refetch(); if (sub === 'aliases') aliasesQ.refetch(); if (sub === 'source-nat') natQ.refetch(); if (sub === 'routes') routesQ.refetch(); }}
           >
-            <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('OpenWrtTab.actions.refresh')}
+            <RefreshCw className="h-3.5 w-3.5 sm:mr-1" /> <span className="max-sm:sr-only">{t('OpenWrtTab.actions.refresh')}</span>
           </Button>
         </div>
       </div>
 
       {isAuthError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-3 flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-destructive" />
             <span className="text-sm">{t('OpenWrtTab.authError')}</span>
@@ -720,7 +714,8 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         </Card>
       )}
 
-      {content}
+      <ClosedTabPanels tabs={SUB_TABS} open={sub} />
+      <TabsContent value={sub}>{content}</TabsContent>
 
       <AliasFormDialog
         open={aliasDialog.open}
@@ -941,7 +936,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
           </form>
         </DialogContent>
       </Dialog>
-    </div>
+    </Tabs>
   );
 }
 
@@ -983,7 +978,7 @@ function InterfaceTable({ items, isLoading }: { items?: any[]; isLoading?: boole
             <Td><span className="text-xs">{i.device || '-'}</span></Td>
             <Td><span className="text-xs font-mono">{(i.ipv4_address || i.ipv4) || '-'}{(i.ipv4_subnet ?? i.ipv4_mask) ? `/${i.ipv4_subnet ?? i.ipv4_mask}` : ''}</span></Td>
             <Td><span className="text-xs font-mono">{i.ipv4_gateway || i.gateway || '-'}</span></Td>
-            <Td>{(i.status === 'up' || i.up === true) ? <CheckCircle2 className="h-3.5 w-3.5 text-success inline" /> : <XCircle className="h-3.5 w-3.5 text-muted-foreground inline" />}</Td>
+            <Td><YesNoIcon yes={i.status === 'up' || i.up === true} className="h-3.5 w-3.5" words={[t('common:statusValues.up'), t('common:statusValues.down')]} /></Td>
           </tr>
         ))}
       </tbody>

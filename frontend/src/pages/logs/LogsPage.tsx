@@ -223,11 +223,11 @@ function MetricCard({
   };
   return (
     <Card className={cn('border-border/50', onClick && cn('cursor-pointer hover:border-primary/40 transition-colors', PRESSABLE_FOCUS), className)} onClick={onClick} {...pressable(onClick)}>
-      <CardContent noOffset className="p-4">
-        <div className="flex items-center justify-between">
+      <CardContent noOffset className="p-4 max-[375px]:p-3">
+        <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p title={title} className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider break-words">{title}</p>
-            <p className="text-2xl font-bold mt-0.5">{typeof value === 'number' ? value.toLocaleString(formatLocale()) : value}</p>
+            <p title={title} className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider max-sm:tracking-normal break-words">{title}</p>
+            <p className="text-2xl max-sm:text-xl font-bold mt-0.5 whitespace-nowrap">{typeof value === 'number' ? value.toLocaleString(formatLocale()) : value}</p>
             {subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}
             {trend !== undefined && trend !== 0 && (
               <div className={cn('flex items-center gap-1 text-xs mt-0.5',
@@ -475,7 +475,7 @@ function OverviewTab() {
     <div className="space-y-6">
       {problem}
       {/* System Pulse · top KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 min-[85rem]:grid-cols-5 gap-3">
         <MetricCard title={t('LogsPage.overview.kpi.events24h')} value={health.total_events_24h} icon={Activity}
           trend={health.event_trend} subtitle={t('LogsPage.overview.kpi.inSevenDays', { count: health.total_events_7d ?? 0 })} />
         <MetricCard title={t('LogsPage.overview.kpi.errors')} value={health.error_count_24h} icon={AlertCircle}
@@ -558,12 +558,14 @@ function OverviewTab() {
                         <TIcon className="h-3.5 w-3.5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p title={item.title} className="text-sm font-medium truncate">{item.title}</p>
-                        <p className="text-[11px] text-muted-foreground mt-0.5">
-                          {t(`LogsPage.attentionTypes.${item.type}`, { defaultValue: item.type })} {item.timestamp && isValid(parseISO(item.timestamp)) ? relativeTime(parseISO(item.timestamp), { style: 'long' }) : ''}
-                        </p>
+                        <p className="text-sm font-medium break-words">{item.title}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <SeverityBadge severity={item.severity} />
+                          <p className="text-[11px] text-muted-foreground">
+                            {t(`LogsPage.attentionTypes.${item.type}`, { defaultValue: item.type })} {item.timestamp && isValid(parseISO(item.timestamp)) ? relativeTime(parseISO(item.timestamp), { style: 'long' }) : ''}
+                          </p>
+                        </div>
                       </div>
-                      <SeverityBadge severity={item.severity} />
                       {dest && <ExternalLink className="h-3.5 w-3.5 text-muted-foreground/50 mt-1 flex-shrink-0" />}
                     </div>
                   );
@@ -653,12 +655,12 @@ function OverviewTab() {
 
                   className="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-muted/50 transition-colors text-left group"
                 >
-                  <link.icon className="h-4 w-4 text-muted-foreground group-hover:text-primary transition-colors" />
-                  <span className="text-sm flex-1">{link.label}</span>
+                  <link.icon className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-primary transition-colors" />
+                  <span className="min-w-0 text-sm flex-1">{link.label}</span>
                   {link.count !== undefined && link.count > 0 && (
                     <Badge variant="outline" className="text-[10px] bg-destructive/10 text-destructive border-destructive/30">{link.count}</Badge>
                   )}
-                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/40 group-hover:text-muted-foreground transition-colors" />
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/40 group-hover:text-muted-foreground transition-colors" />
                 </Link>
               ))}
             </div>
@@ -849,7 +851,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
           description: t('LogsPage.allLogs.exportCut.description'),
         });
       } else {
-        toast({ title: t('common:success') });
+        toast({ title: t('common:exportDone') });
       }
     } catch (err) {
       const detail = getApiErrorMessage(err, t('LogsPage.allLogs.loadError'));
@@ -869,7 +871,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
 
       {/* Stats row */}
       {stats && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 min-[85rem]:grid-cols-5 gap-3">
           <MetricCard title={t('LogsPage.allLogs.stats.totalEvents')} value={stats.total} icon={Activity} />
           <MetricCard title={t('LogsPage.allLogs.stats.errors')} value={(stats.by_level?.error || 0) + (stats.by_level?.critical || 0)}
             icon={AlertCircle} color="error" />
@@ -1017,14 +1019,14 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
             </div>
             {/* Pagination */}
             {logs.pages > 1 && (
-              <div className="flex items-center justify-between px-4 py-3 border-t border-border/50 bg-muted/20">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-border/50 bg-muted/20">
                 <span className="text-xs text-muted-foreground">
                   {t('LogsPage.allLogs.pagination.showing', { count: logs.total, from: ((page-1)*50)+1, to: Math.min(page*50, logs.total), total: logs.total.toLocaleString(formatLocale()) })}
                 </span>
                 <div className="flex items-center gap-1">
                   <Button variant="outline" size="sm" className="h-7 text-xs" disabled={page <= 1}
                     onClick={() => setPage(page - 1)}>{t('LogsPage.allLogs.pagination.previous')}</Button>
-                  <span className="text-xs text-muted-foreground px-2">{t('LogsPage.allLogs.pagination.pageOf', { page, pages: logs.pages })}</span>
+                  <span className="whitespace-nowrap text-xs text-muted-foreground px-2">{t('LogsPage.allLogs.pagination.pageOf', { page, pages: logs.pages })}</span>
                   <Button variant="outline" size="sm" className="h-7 text-xs" disabled={page >= logs.pages}
                     onClick={() => setPage(page + 1)}>{t('LogsPage.allLogs.pagination.next')}</Button>
                 </div>

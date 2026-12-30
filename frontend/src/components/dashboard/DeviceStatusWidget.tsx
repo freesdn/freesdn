@@ -98,7 +98,7 @@ export function DeviceStatusWidget({ data, className }: DeviceStatusWidgetProps)
       </div>
 
       {/* Legend */}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(8.75rem,1fr))] gap-2">
         {statusConfig.map(({ key, labelKey, icon: Icon, tintClass, iconClass }) => (
           <motion.div
             key={key}
@@ -107,7 +107,7 @@ export function DeviceStatusWidget({ data, className }: DeviceStatusWidgetProps)
             transition={{ delay: 0.1 }}
             className="flex items-center gap-2 rounded-lg p-2 transition-colors hover:bg-muted/50"
           >
-            <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg', tintClass)}>
+            <div className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', tintClass)}>
               <Icon className={cn('h-4 w-4', iconClass)} />
             </div>
             <div className="min-w-0">

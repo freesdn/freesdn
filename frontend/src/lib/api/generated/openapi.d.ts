@@ -5072,7 +5072,9 @@ export interface paths {
         /**
          * Update Group
          * @description Update a camera group. ``add_camera_ids`` and ``remove_camera_ids`` change some of its
-         *     cameras; ``camera_ids`` replaces those of them that you can see.
+         *     cameras; ``camera_ids`` replaces those of them that you can see. An account limited to
+         *     sites changes the name, description, color and icon only when every camera of the group is
+         *     at one of them.
          */
         patch: operations["update_group_api_v1_cameras_groups__group_id__patch"];
         trace?: never;
@@ -5681,7 +5683,8 @@ export interface paths {
         };
         /**
          * Search Recordings
-         * @description Search for recordings.
+         * @description Search the list of recordings FreeSDN holds itself. Nothing fills it yet, so it is
+         *     empty: ``/cameras/{camera_id}/timeline`` asks the recorder.
          */
         get: operations["search_recordings_api_v1_cameras_recordings_search_get"];
         put?: never;
@@ -5703,7 +5706,8 @@ export interface paths {
         put?: never;
         /**
          * Search Recordings Cross Site
-         * @description Search recordings across all sites and NVRs within the organization.
+         * @description Search the list of recordings FreeSDN holds itself, across all sites of the
+         *     organization. Nothing fills it yet, so it is empty.
          */
         post: operations["search_recordings_cross_site_api_v1_cameras_recordings_search_cross_site_post"];
         delete?: never;
@@ -5723,7 +5727,7 @@ export interface paths {
         put?: never;
         /**
          * Lock Recording
-         * @description Lock or unlock a recording.
+         * @description Lock a recording, or with ``locked`` false (in the address or in the body) unlock it.
          */
         post: operations["lock_recording_api_v1_cameras_recordings__recording_id__lock_post"];
         delete?: never;
@@ -10627,7 +10631,7 @@ export interface paths {
         };
         /**
          * List Imported Ids Events
-         * @description Read-only: imported IDS/IPS events.
+         * @description Read-only: imported IDS/IPS events. No import brings any yet, so the list is empty.
          */
         get: operations["list_imported_ids_events_api_v1_firewall_dashboard_ids_events_get"];
         put?: never;
@@ -10729,7 +10733,9 @@ export interface paths {
         put?: never;
         /**
          * Create Dhcp Reservation
-         * @description Create a static DHCP reservation.
+         * @description Note a static DHCP reservation for a VLAN. FreeSDN only keeps it: it is not sent to a
+         *     gateway, and a distribution of the VLAN leaves it out. To make one on the gateway, use the
+         *     gateway's own DHCP static mappings.
          */
         post: operations["create_dhcp_reservation_api_v1_firewall_dhcp_reservations_post"];
         delete?: never;
@@ -10750,7 +10756,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Dhcp Reservation
-         * @description Delete a DHCP reservation.
+         * @description Delete a DHCP reservation from FreeSDN. It was sent to no gateway.
          */
         delete: operations["delete_dhcp_reservation_api_v1_firewall_dhcp_reservations__reservation_id__delete"];
         options?: never;
@@ -10767,7 +10773,8 @@ export interface paths {
         };
         /**
          * List Dhcp Scopes
-         * @description List DHCP scopes, optionally filtered by site.
+         * @description List the DHCP scopes of the VLANs, optionally filtered by site, newest first. As many
+         *     rows as ``limit``: there may be more, from ``offset`` + ``limit`` on.
          */
         get: operations["list_dhcp_scopes_api_v1_firewall_dhcp_scopes_get"];
         put?: never;
@@ -11031,13 +11038,16 @@ export interface paths {
         };
         /**
          * List Dns Records
-         * @description List DNS records, optionally filtered by site.
+         * @description List the DNS records FreeSDN keeps, optionally filtered by site, by name. As many rows
+         *     as ``limit``: there may be more, from ``offset`` + ``limit`` on.
          */
         get: operations["list_dns_records_api_v1_firewall_dns_records_get"];
         put?: never;
         /**
          * Create Dns Record
-         * @description Create a DNS override record.
+         * @description Note a DNS record for a site. FreeSDN only keeps it: it is not sent to a gateway. The
+         *     drift check says when the site's brain has no such name. To make one on the gateway, use
+         *     the gateway's own DNS overrides.
          */
         post: operations["create_dns_record_api_v1_firewall_dns_records_post"];
         delete?: never;
@@ -11058,14 +11068,14 @@ export interface paths {
         post?: never;
         /**
          * Delete Dns Record
-         * @description Delete a DNS record.
+         * @description Delete a DNS record from FreeSDN. It was sent to no gateway.
          */
         delete: operations["delete_dns_record_api_v1_firewall_dns_records__record_id__delete"];
         options?: never;
         head?: never;
         /**
          * Update Dns Record
-         * @description Update a DNS record.
+         * @description Change a DNS record FreeSDN keeps. Nothing is sent to a gateway.
          */
         patch: operations["update_dns_record_api_v1_firewall_dns_records__record_id__patch"];
         trace?: never;
@@ -11160,7 +11170,8 @@ export interface paths {
         };
         /**
          * List Suppression Rules
-         * @description List DHCP/DNS suppression rules.
+         * @description List DHCP/DNS suppression rules, newest first. As many rows as ``limit``: there may be
+         *     more, from ``offset`` + ``limit`` on.
          */
         get: operations["list_suppression_rules_api_v1_firewall_drift_suppressions_get"];
         put?: never;
@@ -13620,7 +13631,8 @@ export interface paths {
         put?: never;
         /**
          * Create Source Nat Rule
-         * @description Create a source NAT rule on the gateway.
+         * @description Create a source NAT rule on the gateway. ``interface`` has to be named; what else is
+         *     left out matches everything.
          */
         post: operations["create_source_nat_rule_api_v1_firewall_gateways__gateway_id__source_nat_post"];
         delete?: never;
@@ -14017,7 +14029,8 @@ export interface paths {
         };
         /**
          * Search Alerts
-         * @description Search IDS/IPS alerts.
+         * @description Search the IDS/IPS alerts FreeSDN holds itself. Nothing fills them yet, so the list is
+         *     empty: read a device's alerts at ``/firewall/gateways/{gateway_id}/ids/alerts``.
          */
         get: operations["search_alerts_api_v1_firewall_ids_alerts_get"];
         put?: never;
@@ -14037,7 +14050,8 @@ export interface paths {
         };
         /**
          * Get Alert Stats
-         * @description Get IDS alert statistics.
+         * @description Count the IDS/IPS alerts FreeSDN holds itself. Nothing fills them yet: a zero says
+         *     nothing about what the devices saw.
          */
         get: operations["get_alert_stats_api_v1_firewall_ids_alerts_stats_get"];
         put?: never;
@@ -14181,7 +14195,8 @@ export interface paths {
         };
         /**
          * Search Logs
-         * @description Search firewall logs.
+         * @description Search the firewall log entries FreeSDN holds itself. Nothing fills them yet, so the
+         *     list is empty: read a device's log at ``/firewall/gateways/{gateway_id}/logs/firewall``.
          */
         get: operations["search_logs_api_v1_firewall_logs_get"];
         put?: never;
@@ -25740,7 +25755,9 @@ export interface paths {
          * Update module settings
          * @description Update settings for an enabled module.
          *
-         *     They are kept and returned. In this release nothing in FreeSDN acts on them.
+         *     They are kept and returned. In this release nothing in FreeSDN acts on them. A key
+         *     left out keeps its value; one sent as null is removed. What may be a login is shown as
+         *     ``***REDACTED***`` and kept when that is sent back.
          */
         put: operations["update_module_settings_api_v1_modules_org__organization_id___module_id__settings_put"];
         post?: never;
@@ -27938,7 +27955,9 @@ export interface paths {
         post?: never;
         /**
          * Delete Radius Profile
-         * @description Soft-delete a RADIUS server profile.
+         * @description Soft-delete a RADIUS server profile, and the 802.1X settings with it. Asks first (409)
+         *     while a controller has one: FreeSDN does not take it off there, so the controller goes on
+         *     asking this server.
          */
         delete: operations["delete_radius_profile_api_v1_radius_profiles__profile_id__delete"];
         options?: never;
@@ -27975,7 +27994,8 @@ export interface paths {
         };
         /**
          * List Roaming Events
-         * @description List paginated roaming events for the organisation.
+         * @description List paginated roaming events for the organisation. Nothing in FreeSDN records them
+         *     yet, so the list is empty.
          */
         get: operations["list_roaming_events_api_v1_roaming_events_get"];
         put?: never;
@@ -27995,7 +28015,8 @@ export interface paths {
         };
         /**
          * Get Roaming Stats
-         * @description Get aggregate roaming statistics.
+         * @description Get aggregate roaming statistics. Nothing in FreeSDN records roaming yet: a zero does
+         *     not say that no client roamed.
          */
         get: operations["get_roaming_stats_api_v1_roaming_stats_get"];
         put?: never;
@@ -32087,7 +32108,8 @@ export interface paths {
         };
         /**
          * List Pbx Voicemail Boxes
-         * @description List voicemail boxes from the PBX.
+         * @description List voicemail boxes from the PBX, as the last sync read them (``read_at``), or live
+         *     before the first one. ``read_error`` says why the last sync could not read them.
          */
         get: operations["list_pbx_voicemail_boxes_api_v1_voip_pbx__pbx_id__voicemail_boxes_get"];
         put?: never;
@@ -32339,7 +32361,8 @@ export interface paths {
         put?: never;
         /**
          * Toggle Maintenance
-         * @description Toggle maintenance mode on a phone.
+         * @description Put a phone in maintenance, or with ``enabled`` false (in the address or in the body)
+         *     back to managed.
          */
         post: operations["toggle_maintenance_api_v1_voip_phones__phone_id__maintenance_post"];
         delete?: never;
@@ -32640,7 +32663,8 @@ export interface paths {
         };
         /**
          * List Voicemails
-         * @description List voicemail messages.
+         * @description List the voicemail messages FreeSDN holds itself. Nothing brings any from a PBX yet, so
+         *     the list is empty: ``/voip/pbx/{pbx_id}/voicemail-boxes`` has the counts of each box.
          */
         get: operations["list_voicemails_api_v1_voip_voicemails__get"];
         put?: never;
@@ -32660,7 +32684,8 @@ export interface paths {
         };
         /**
          * Get Voicemail Stats
-         * @description Get voicemail statistics.
+         * @description Count the voicemail messages FreeSDN holds itself. Nothing brings any from a PBX yet:
+         *     a zero says nothing about the boxes.
          */
         get: operations["get_voicemail_stats_api_v1_voip_voicemails_stats_get"];
         put?: never;
@@ -33498,7 +33523,10 @@ export interface paths {
         get?: never;
         /**
          * Update health check settings for a site VPN config
-         * @description Update health check interval, IP, and latency threshold for a site.
+         * @description Update the address that a test of a site's VPN pings.
+         *
+         *     The interval and the latency limit are stored and have no effect: a site's VPN is checked
+         *     only when somebody tests it. The answer's ``note`` says so if one of them was sent.
          */
         put: operations["update_health_config_api_v1_vpn_sites__site_id__health_config_put"];
         post?: never;
@@ -37759,6 +37787,11 @@ export interface components {
             /** Acknowledged Count */
             acknowledged_count: number;
             /**
+             * Left Out
+             * @default 0
+             */
+            left_out: number;
+            /**
              * Status
              * @default ok
              */
@@ -39006,10 +39039,23 @@ export interface components {
             gateway_ip?: string | null;
             /** Name */
             name?: string | null;
-            /** Purpose */
+            /**
+             * Purpose
+             * @description One of general, management, guest, iot, voip, cameras, servers, dmz.
+             */
             purpose?: string | null;
+            /**
+             * Site Id
+             * @description Cannot be changed: refused unless it is the VLAN's own.
+             */
+            site_id?: string | null;
             /** Subnet */
             subnet?: string | null;
+            /**
+             * Vlan Id
+             * @description Cannot be changed: refused unless it is the VLAN's own.
+             */
+            vlan_id?: number | null;
         };
         /**
          * CapabilityInfo
@@ -41502,7 +41548,10 @@ export interface components {
             description?: string | null;
             /** Hostname */
             hostname?: string | null;
-            /** Ip Address */
+            /**
+             * Ip Address
+             * @description An address in the VLAN's subnet.
+             */
             ip_address: string;
             /** Mac Address */
             mac_address: string;
@@ -41534,7 +41583,10 @@ export interface components {
             ip_address: string;
             /** Mac Address */
             mac_address: string;
-            /** Management State */
+            /**
+             * Management State
+             * @description Kept in FreeSDN only: no reservation is sent to a gateway, whatever this says.
+             */
             management_state: string;
             /**
              * Organization Id
@@ -41727,7 +41779,10 @@ export interface components {
              * @default 3600
              */
             ttl: number;
-            /** Value */
+            /**
+             * Value
+             * @description A: an IPv4 address; AAAA: an IPv6 address; CNAME, PTR and MX: a host name.
+             */
             value: string;
         };
         /** DNSRecordResponse */
@@ -41748,7 +41803,10 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /** Management State */
+            /**
+             * Management State
+             * @description Kept in FreeSDN only: no record is sent to a gateway, whatever this says.
+             */
             management_state: string;
             /**
              * Organization Id
@@ -43301,6 +43359,8 @@ export interface components {
             resource_id: string;
             /** Resource Type */
             resource_type: string;
+            /** Rollback Executed */
+            rollback_executed: boolean;
             /**
              * Site Id
              * Format: uuid
@@ -43507,6 +43567,11 @@ export interface components {
             id: string;
             /** Port Profile Id */
             port_profile_id?: string | null;
+            /**
+             * Push Error
+             * @description Why the push failed. Only in the answer to a new setting: it is not stored
+             */
+            push_error?: string | null;
             /** Push Status */
             push_status: string;
             /** Pushed At */
@@ -43715,6 +43780,17 @@ export interface components {
             version?: string | null;
             /** Write Maturity */
             write_maturity?: string | null;
+        };
+        /**
+         * EnabledBody
+         * @description The state in the body, for a caller that does not put it in the address.
+         */
+        EnabledBody: {
+            /**
+             * Enabled
+             * @description As ``enabled`` in the address
+             */
+            enabled?: boolean | null;
         };
         /** ErrorDetail */
         ErrorDetail: {
@@ -45300,6 +45376,11 @@ export interface components {
             sync_interval_seconds?: number | null;
             /** Username */
             username?: string | null;
+            /**
+             * Vendor
+             * @description Cannot be changed: refused unless it is the gateway's own.
+             */
+            vendor?: string | null;
             /** Verify Ssl */
             verify_ssl?: boolean | null;
         };
@@ -45806,6 +45887,11 @@ export interface components {
             by_vendor?: {
                 [key: string]: number;
             };
+            /**
+             * Never Asked
+             * @default 0
+             */
+            never_asked: number;
             /** Offline */
             offline: number;
             /** Online */
@@ -47178,6 +47264,8 @@ export interface components {
             signature_id?: string | null;
             /** Signature Name */
             signature_name: string;
+            /** Site Id */
+            site_id?: string | null;
             /** Source Ip */
             source_ip?: string | null;
             /** Source Port */
@@ -48980,6 +49068,17 @@ export interface components {
             status: string;
         };
         /**
+         * LockedBody
+         * @description The state in the body, for a caller that does not put it in the address.
+         */
+        LockedBody: {
+            /**
+             * Locked
+             * @description As ``locked`` in the address
+             */
+            locked?: boolean | null;
+        };
+        /**
          * LogEntry
          * @description Unified log entry returned to the UI.
          */
@@ -49135,7 +49234,10 @@ export interface components {
             icon_url: string | null;
             /** Is Featured */
             is_featured: boolean;
-            /** Is Verified */
+            /**
+             * Is Verified
+             * @description Somebody at FreeSDN reviewed this plugin. Nothing sets it so far.
+             */
             is_verified: boolean;
             /** Latest Version */
             latest_version: string;
@@ -49155,6 +49257,11 @@ export interface components {
             screenshots: string[];
             /** Short Description */
             short_description: string;
+            /**
+             * Signed Catalog
+             * @description The plugin is listed in the catalog that the pinned publisher key signed. An install checks the download against that. It says who published it, not that anybody reviewed its code.
+             */
+            readonly signed_catalog: boolean;
             /** Slug */
             slug: string;
             /** Status */
@@ -49174,7 +49281,10 @@ export interface components {
             icon_url: string | null;
             /** Is Featured */
             is_featured: boolean;
-            /** Is Verified */
+            /**
+             * Is Verified
+             * @description Somebody at FreeSDN reviewed this plugin. Nothing sets it so far.
+             */
             is_verified: boolean;
             /** Latest Version */
             latest_version: string;
@@ -49188,6 +49298,11 @@ export interface components {
             rating_count: number;
             /** Short Description */
             short_description: string;
+            /**
+             * Signed Catalog
+             * @description The plugin is listed in the catalog that the pinned publisher key signed. An install checks the download against that. It says who published it, not that anybody reviewed its code.
+             */
+            readonly signed_catalog: boolean;
             /** Slug */
             slug: string;
             /** Status */
@@ -50535,6 +50650,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Reports Camera Status */
+            reports_camera_status?: boolean | null;
         };
         /**
          * NVRResponse
@@ -50570,6 +50687,8 @@ export interface components {
             name: string;
             /** Port */
             port: number;
+            /** Reports Camera Status */
+            reports_camera_status?: boolean | null;
             /** Serial Number */
             serial_number?: string | null;
             /** Settings */
@@ -53779,6 +53898,7 @@ export interface components {
             device_type: string;
             /**
              * Is Default
+             * @description A note for people, stored and shown. Nothing in FreeSDN acts on it: a device gets the profile that its adoption rule, its pre-registration or the user names
              * @default false
              */
             is_default: boolean;
@@ -53803,7 +53923,10 @@ export interface components {
             description?: string | null;
             /** Device Type */
             device_type?: string | null;
-            /** Is Default */
+            /**
+             * Is Default
+             * @description A note for people, stored and shown. Nothing in FreeSDN acts on it: a device gets the profile that its adoption rule, its pre-registration or the user names
+             */
             is_default?: boolean | null;
             /** Manufacturer */
             manufacturer?: string | null;
@@ -56108,6 +56231,12 @@ export interface components {
             user?: components["schemas"]["SSOUserInfo"] | null;
         };
         /**
+         * SSOProtocol
+         * @description Supported SSO protocols.
+         * @enum {string}
+         */
+        SSOProtocol: "oidc" | "saml" | "ldap";
+        /**
          * SSOProviderCreate
          * @description Create a new SSO provider.
          */
@@ -56912,6 +57041,18 @@ export interface components {
              * @default continuous
              */
             record_type: string;
+        };
+        /**
+         * ScheduleToggleIn
+         * @description The state a schedule is to have. Any other field is refused: a body was not read at
+         *     all, and ``{"is_enabled": false}`` switched a schedule on that was off (E1738).
+         */
+        ScheduleToggleIn: {
+            /**
+             * Is Enabled
+             * @description On or off. Left out, the schedule is switched over
+             */
+            is_enabled?: boolean | null;
         };
         /** SdnAttachmentInspection */
         SdnAttachmentInspection: {
@@ -57864,11 +58005,13 @@ export interface components {
             source: string;
             /**
              * Target Pipe
+             * @description A pipe or a queue, never both.
              * @default
              */
             target_pipe: string;
             /**
              * Target Queue
+             * @description A pipe or a queue, never both.
              * @default
              */
             target_queue: string;
@@ -58212,7 +58355,10 @@ export interface components {
         SiteRoleMapUpdate: {
             /** Assignments */
             assignments: components["schemas"]["RoleAssignmentData"][];
-            /** Authority Map */
+            /**
+             * Authority Map
+             * @description Who owns each kind of resource: brain, limb, freesdn or external. The kinds are those of a site's stored map; any other is refused.
+             */
             authority_map?: {
                 [key: string]: string;
             } | null;
@@ -58491,6 +58637,7 @@ export interface components {
             enabled: boolean;
             /**
              * Health Check Interval
+             * @description Stored, but has no effect.
              * @default 60
              */
             health_check_interval: number;
@@ -58814,6 +58961,7 @@ export interface components {
             enabled: boolean;
             /**
              * Interface
+             * @description A new rule has to name it: an empty body made one on WAN
              * @default wan
              */
             interface: string;
@@ -58850,6 +58998,7 @@ export interface components {
             enabled: boolean;
             /**
              * Interface
+             * @description A new rule has to name it: an empty body made one on WAN
              * @default wan
              */
             interface: string;
@@ -59558,9 +59707,15 @@ export interface components {
             device_id: string;
             /** Reason */
             reason: string;
-            /** Resource Type */
+            /**
+             * Resource Type
+             * @description dhcp: the drift check looks whether the gateway still answers there. dns: kept in FreeSDN only, nothing checks it.
+             */
             resource_type: string;
-            /** Scope */
+            /**
+             * Scope
+             * @description The gateway's interface that must not answer DHCP, by the name it has there or as vlan<tag>; * for every one.
+             */
             scope: string;
             /**
              * Site Id
@@ -60954,10 +61109,7 @@ export interface components {
         };
         /** ToggleBody */
         ToggleBody: {
-            /**
-             * Is Enabled
-             * @default true
-             */
+            /** Is Enabled */
             is_enabled: boolean;
         };
         /** ToggleIn */
@@ -62175,7 +62327,7 @@ export interface components {
             is_active?: boolean | null;
             /**
              * Language
-             * @description ISO language code (e.g., 'en', 'fr', 'zh')
+             * @description A language of the interface: en, es or zh
              */
             language?: string | null;
             /**
@@ -73147,7 +73299,7 @@ export interface operations {
     list_providers_api_v1_auth_sso_providers_get: {
         parameters: {
             query?: {
-                protocol?: string | null;
+                protocol?: components["schemas"]["SSOProtocol"] | null;
             };
             header?: never;
             path?: never;
@@ -78118,7 +78270,7 @@ export interface operations {
     lock_recording_api_v1_cameras_recordings__recording_id__lock_post: {
         parameters: {
             query?: {
-                locked?: boolean;
+                locked?: boolean | null;
             };
             header?: never;
             path: {
@@ -78126,7 +78278,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LockedBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -87355,6 +87511,8 @@ export interface operations {
         parameters: {
             query?: {
                 site_id?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -87784,6 +87942,8 @@ export interface operations {
         parameters: {
             query?: {
                 site_id?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -88048,6 +88208,8 @@ export interface operations {
             query?: {
                 site_id?: string | null;
                 active_only?: boolean;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -90059,8 +90221,8 @@ export interface operations {
     toggle_firewall_rule_api_v1_firewall_gateways__gateway_id__firewall_rules__vendor_rule_id__toggle_post: {
         parameters: {
             query?: {
-                /** @description Set rule enabled (true) or disabled (false) */
-                enabled?: boolean;
+                /** @description Set rule enabled (true) or disabled (false), here or in the body; enabled when neither says */
+                enabled?: boolean | null;
                 /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
                 confirmed?: boolean;
                 /** @description OPNsense: make the change although it may cut FreeSDN off from the firewall: it starts saved changes that did, or nothing could put it back (refused with 409 confirmation_required otherwise). */
@@ -90073,7 +90235,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EnabledBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -90648,7 +90814,7 @@ export interface operations {
     toggle_ids_rule_api_v1_firewall_gateways__gateway_id__ids_rules__sid__toggle_post: {
         parameters: {
             query?: {
-                /** @description Target state (true enables, false disables); omitted flips the rule */
+                /** @description Target state (true enables, false disables), here or in the body; omitted flips the rule */
                 enabled?: boolean | null;
             };
             header?: never;
@@ -90658,7 +90824,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EnabledBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -95498,7 +95668,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScheduleToggleIn"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -118019,7 +118193,9 @@ export interface operations {
     };
     reboot_device_api_v1_network_devices__device_id__reboot_post: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm?: boolean;
+            };
             header?: never;
             path: {
                 device_id: string;
@@ -121389,7 +121565,10 @@ export interface operations {
     };
     delete_radius_profile_api_v1_radius_profiles__profile_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: a controller has an 802.1X setting with this profile and keeps it. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 profile_id: string;
@@ -129586,7 +129765,7 @@ export interface operations {
     toggle_maintenance_api_v1_voip_phones__phone_id__maintenance_post: {
         parameters: {
             query?: {
-                enabled?: boolean;
+                enabled?: boolean | null;
             };
             header?: never;
             path: {
@@ -129594,7 +129773,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EnabledBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -131450,8 +131633,16 @@ export interface operations {
     update_health_config_api_v1_vpn_sites__site_id__health_config_put: {
         parameters: {
             query?: {
+                /**
+                 * @deprecated
+                 * @description Stored, but has no effect.
+                 */
                 health_check_interval?: number | null;
                 health_check_ip?: string | null;
+                /**
+                 * @deprecated
+                 * @description Stored, but has no effect.
+                 */
                 latency_threshold_ms?: number | null;
             };
             header?: never;
@@ -132154,7 +132345,7 @@ export interface operations {
             query?: {
                 /** @description Remove only FreeSDN's record and leave both gateways unchanged (for a tunnel a gateway refuses to remove or that FreeSDN no longer reaches). */
                 local_only?: boolean;
-                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all the same. */
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from a router it reaches through the tunnel (MikroTik), or a push may lose a preshared key set by hand (pfSense), and is made all the same. */
                 confirmed?: boolean;
             };
             header?: never;
@@ -132186,7 +132377,7 @@ export interface operations {
     tunnel_action_api_v1_vpn_tunnels__tunnel_id__action_post: {
         parameters: {
             query?: {
-                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all the same. */
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from a router it reaches through the tunnel (MikroTik), or a push may lose a preshared key set by hand (pfSense), and is made all the same. */
                 confirmed?: boolean;
             };
             header?: never;
@@ -132295,7 +132486,7 @@ export interface operations {
     push_tunnel_config_api_v1_vpn_tunnels__tunnel_id__push_config__side__post: {
         parameters: {
             query?: {
-                /** @description The answer to the 409 of type confirmation_required: the push may cut FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all the same. */
+                /** @description The answer to the 409 of type confirmation_required: the push may cut FreeSDN off from a router it reaches through the tunnel (MikroTik), or lose a preshared key set by hand (pfSense), and is made all the same. */
                 confirmed?: boolean;
             };
             header?: never;

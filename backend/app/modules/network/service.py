@@ -1020,11 +1020,14 @@ class NetworkDeviceService:
         online_q = base.where(NetworkDevice.status == "online")
         online = await self.db.scalar(select(func.count()).select_from(online_q.subquery())) or 0
 
-        type_stats: dict[str, int] = {}
-        for dtype in ["switch", "router", "access_point", "gateway"]:
-            tq = base.where(NetworkDevice.device_type == dtype)
-            count = await self.db.scalar(select(func.count()).select_from(tq.subquery())) or 0
-            type_stats[dtype] = count
+        # Every type there is, so that they add up to the total: a firewall was in none (E1709).
+        type_stats: dict[str, int] = {"switch": 0, "router": 0, "access_point": 0, "gateway": 0}
+        found = base.subquery()
+        rows = await self.db.execute(
+            select(found.c.device_type, func.count()).group_by(found.c.device_type)
+        )
+        for dtype, count in rows.all():
+            type_stats[str(dtype or "unknown")] = count
 
         return {
             "total_devices": total,

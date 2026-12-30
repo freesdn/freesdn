@@ -21,12 +21,14 @@ they fail if either the handler bodies or their registration regress.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
 from app.api.v1.endpoints import agents as agents_api
+from app.modules.collector.services.snmp_trap import _parse_snmp_trap, kept_variables
 from app.services.remote_agent import (
     AgentConnection,
     AgentInfo,
@@ -39,7 +41,7 @@ SITE_ID = uuid4()
 AGENT_ID = uuid4()
 
 
-# ── Doubles ─────────────────────────────────────────────────────────────────
+# ── Doubles ───────────────────────────
 
 
 class _FakeResult:
@@ -110,7 +112,7 @@ def _connection() -> AgentConnection:
     return conn
 
 
-# ── log reports (syslog) ────────────────────────────────────────────────────
+# ── log reports (syslog) ───────────────────────
 
 
 async def test_syslog_report_is_persisted(stored: list[Any]) -> None:
@@ -172,7 +174,7 @@ async def test_a_resolved_device_is_stamped_only_within_the_agents_org(
     assert stored[-1].device_id is None
 
 
-# ── device_event: SNMP traps ────────────────────────────────────────────────
+# ── device_event: SNMP traps ─────────────────────
 
 
 async def test_snmp_trap_is_persisted_without_the_community(stored: list[Any]) -> None:
@@ -224,7 +226,7 @@ async def test_snmp_v1_trap_identity_comes_from_the_generic_specific_pair(
     assert row.enterprise_oid == "1.3.6.1.4.1.9"
 
 
-# ── device_event: DHCP sightings ────────────────────────────────────────────
+# ── device_event: DHCP sightings ────────────────────
 
 
 async def test_dhcp_sighting_lands_in_discovered_hosts(
@@ -333,7 +335,7 @@ async def test_a_refused_update_is_in_the_log(
     assert "unknown type" not in said
 
 
-# ── the registration that was missing ───────────────────────────────────────
+# ── the registration that was missing ──────────────────
 
 
 def test_the_websocket_endpoint_registers_both_report_types() -> None:
@@ -390,3 +392,63 @@ async def test_reports_from_an_org_less_agent_are_dropped_not_stored(
 
     assert stored == []
     assert caplog.text.count("no resolvable organization") == 2
+
+
+# ── The size of a trap (E1553) ─────────────────────
+
+
+@pytest.mark.parametrize("shape", ["one long value", "many values"])
+async def test_of_a_huge_trap_only_a_part_is_stored(stored: list[Any], shape: str) -> None:
+    """Whoever is in the network can send traps of 64 KB, ten a second: gigabytes a day."""
+    name = {"1.3.6.1.2.1.1.5.0": "switch-1"}
+    rest = {"1.3.6.1.4.1.9.1": "x" * 60_000}
+    if shape == "many values":
+        rest = {f"1.3.6.1.4.1.9.{number}": "x" * 100 for number in range(600)}
+    await _connection()._handle_report(
+        AgentReport(
+            type=AgentReportType.DEVICE_EVENT,
+            payload={
+                "event_type": "snmp_trap",
+                "source_ip": "10.4.57.1",
+                "snmp_version": "v2",
+                "variables": {**name, **rest},
+                "trap_oid": "1.3.6.1.6.3.1.1.5.3",
+            },
+        )
+    )
+
+    (row,) = stored
+    assert row.varbinds["1.3.6.1.2.1.1.5.0"] == "switch-1", "what fits is kept"
+    assert len(json.dumps(row.varbinds)) < 20_000
+    left_out = 1 + len(rest) - len(row.varbinds)
+    assert row.message.endswith(f", {left_out} variables not kept (too long)"), "and says so"
+
+
+def test_the_servers_own_receiver_keeps_no_more() -> None:
+    """The same trap sent to the server itself."""
+
+    def tlv(tag: int, body: bytes) -> bytes:
+        return bytes([tag, 0x84]) + len(body).to_bytes(4, "big") + body
+
+    def variable(last: int, value: bytes) -> bytes:
+        return tlv(0x30, tlv(0x06, bytes([0x2B, 6, 1, last])) + tlv(0x04, value))
+
+    numbers = tlv(0x02, b"\x01") + tlv(0x02, b"\x00") + tlv(0x02, b"\x00")
+    variables = tlv(0x30, variable(1, b"switch-1") + variable(2, b"x" * 60_000))
+    trap = tlv(0x30, tlv(0x02, b"\x01") + tlv(0x04, b"c") + tlv(0xA7, numbers + variables))
+
+    row = _parse_snmp_trap(trap, "192.0.2.1")
+
+    assert row is not None
+    assert row["varbinds"] == {"1.3.6.1.1": "switch-1"}
+    assert row["message"].endswith(", 1 variables not kept (too long)")
+
+
+@pytest.mark.parametrize("variables", [{"1.3.6": "up"}, [{"oid": "1.3.6", "value": 1}], {}, []])
+def test_a_usual_trap_is_kept_whole(variables: Any) -> None:
+    assert kept_variables(variables) == (variables, "")
+
+
+@pytest.mark.parametrize("variables", [None, "text", 7])
+def test_what_is_no_list_of_variables_is_none(variables: Any) -> None:
+    assert kept_variables(variables) == (None, "")

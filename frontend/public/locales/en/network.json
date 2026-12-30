@@ -329,6 +329,7 @@
     "actions": {
       "export": "Export",
       "viewDetails": "View details",
+      "menuFor": "Actions for {{name}}",
       "block": "Block",
       "unblock": "Unblock",
       "delete": "Delete",
@@ -403,6 +404,7 @@
       "accessPoint": "Access points",
       "gateway": "Gateways",
       "router": "Routers",
+      "firewall": "Firewalls",
       "other": "Other"
     },
     "deviceBreakdown": {
@@ -438,6 +440,8 @@
       "connectedVia": "connected via",
       "linksCount": "{{count}} links",
       "linksCount_one": "{{count}} link",
+      "noLinks": "{{count}} devices, no known links between them",
+      "noLinks_one": "{{count}} device, no known links",
       "noData": "No topology data available",
       "openViewer": "Open interactive topology viewer"
     }
@@ -607,6 +611,9 @@
       "successUnnamed": "Edits to VLAN {{vlanId}} now go to the controller.",
       "chooseLegendUnnamed": "VLANs on the controller with tag {{vlanId}}"
     }
+  },
+  "RightsNote": {
+    "partOff": "Your access does not include the actions that are off."
   },
   "SiteField": {
     "label": "Site",

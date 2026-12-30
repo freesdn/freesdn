@@ -36,7 +36,6 @@ from app.adapters.exceptions import (
     CapabilityNotSupportedError,
 )
 from app.api.v1.endpoints.unifi_deps import UniFiSessionAtTurn
-from app.core.tls_errors import tls_verify_failure
 from app.core.url_secrets import exception_text, reply_text
 
 logger = logging.getLogger(__name__)
@@ -48,6 +47,7 @@ from sqlalchemy.orm import selectinload
 from app.core.controller_diagnostics import (
     CONNECTION_FAILED,
     CONNECTION_SUCCEEDED,
+    NOTHING_CONTACTED,
     public_controller_error,
     public_controller_history,
 )
@@ -69,7 +69,7 @@ from app.core.device_address import (
     saved_address,
 )
 from app.core.device_slot import controller_slot_key
-from app.core.login_backoff import login_limit_words_in, operator_login_test
+from app.core.login_backoff import operator_login_test
 from app.core.redaction import holds_redaction_mark, key_is_sensitive, redact_secrets
 from app.core.site_access import (
     assert_can_access_site,
@@ -80,7 +80,7 @@ from app.core.site_access import (
 from app.core.tenancy import tenant_filter
 from app.db import get_session
 from app.models import Controller, ControllerStatus, Device, DeviceStatus, Organization, Site
-from app.models.core import CONTROLLER_SECRET_CONFIG_KEYS
+from app.models.core import CONTROLLER_SECRET_CONFIG_KEYS, ControllerType
 from app.models.devices import STATE_NOT_KNOWN
 from app.schemas import (
     ControllerCreate,
@@ -93,6 +93,7 @@ from app.schemas import (
 from app.schemas.core import _validate_site_mappings
 from app.services.adapter_factory import choose_site
 from app.services.audit import ResourceType, log_request_change
+from app.services.connection_error_hint import connection_error_hint as _build_error_hint
 from app.services.controller_records import delete_with_controller
 from app.services.device_live_read import SITE_HEADER, take_device_turn
 from app.services.device_writes import (
@@ -586,6 +587,24 @@ def _raise_for_adapter_result(result: Any, controller_type: str) -> None:
     raise_for_adapter_result(result)
 
 
+def _refused(result: Any, controller: Controller) -> HTTPException:
+    """What a failed result answers in a route that turns every other error into a 502.
+
+    501 for what this type of controller, or its firmware, does not have, in the words of
+    :func:`_raise_for_adapter_result` unless the adapter says it better; else 502 with the
+    adapter's reason. A missing operation was a 502 with no reason, which a page reads as
+    "controller unreachable" (E1702).
+    """
+    said = getattr(result, "message", None)
+    if getattr(result, "error_code", None) in _UNSUPPORTED_ERROR_CODES:
+        return HTTPException(
+            status.HTTP_501_NOT_IMPLEMENTED,
+            detail=reply_text(said) or f"Operation not supported by {controller.type} controller",
+        )
+    reason = said or getattr(result, "error", None) or "Adapter error"
+    return HTTPException(502, detail=reply_text(reason))
+
+
 def _write_answer(result: Any) -> dict[str, Any]:
     """What a write the controller accepted answers: its data, or a plain success.
 
@@ -929,6 +948,9 @@ async def create_controller(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied to this site",
         )
+
+    if controller_data.controller_type == ControllerType.GRANDSTREAM:
+        raise HTTPException(422, detail=NOTHING_CONTACTED)
 
     # validate any site_mappings TARGET sites are in-org AND granted to
     # the caller, BEFORE persisting — otherwise a site-limited operator could
@@ -1645,72 +1667,6 @@ async def delete_controller(
 # ===========================================
 
 
-def _build_error_hint(exc: Exception, mode: str | None = "local") -> str:
-    """Return an actionable error message based on the exception type."""
-    from app.adapters.exceptions import (
-        AdapterAuthenticationError,
-        AdapterConnectionError,
-    )
-    from app.adapters.omada.exceptions import (
-        OmadaAuthError,
-        OmadaConnectionError,
-        OmadaTimeoutError,
-    )
-
-    # First of all: a client may word a refused certificate as any of the errors below.
-    certificate = tls_verify_failure(exc)
-    if certificate:
-        return f"{CONNECTION_FAILED}. {certificate}"
-    if limited := login_limit_words_in(exc):
-        return f"{CONNECTION_FAILED}. {limited}"
-    if isinstance(exc, (AdapterAuthenticationError, OmadaAuthError)):
-        if mode == "cloud":
-            return (
-                "Authentication failed with the cloud API. "
-                "Verify your Client ID, Client Secret, and Omada Controller ID are correct."
-            )
-        return (
-            "Authentication failed. "
-            "Verify your username and password are correct and the account has admin privileges."
-        )
-    if isinstance(exc, (AdapterConnectionError, OmadaConnectionError)):
-        if mode == "cloud":
-            return (
-                "Cannot reach the cloud endpoint. "
-                "Check the cloud region and ensure outbound HTTPS (port 443) is not blocked."
-            )
-        return (
-            "Cannot reach the controller. "
-            "Verify the host address, port, network access and the trusted TLS certificate configuration."
-        )
-    if isinstance(exc, OmadaTimeoutError):
-        return "Connection timed out. The controller may be overloaded or unreachable."
-
-    # Proxmox-specific errors
-    from app.adapters.proxmox.client import ProxmoxApiError
-
-    if isinstance(exc, ProxmoxApiError):
-        status_code = getattr(exc, "status_code", None)
-        if status_code == 401:
-            return (
-                "Proxmox authentication failed. "
-                "If using API Token, verify the Token ID (user@realm!token-name) and Token Secret. "
-                "If using username/password, check credentials and realm (pam/pve)."
-            )
-        if status_code == 403:
-            return (
-                "Proxmox access denied. "
-                "The user or API token lacks the required privileges. "
-                "Ensure PVEAuditor or higher role is assigned."
-            )
-        if type(status_code) is int and 100 <= status_code <= 599:
-            return f"Proxmox API request failed (HTTP {status_code})."
-        return "Proxmox API request failed."
-
-    logger.error("Unexpected controller error")
-    return "An unexpected error occurred. Check server logs for details."
-
-
 # Saves what it finds (the controller's status and last error), so a site it reaches needs a write grant, as any
 # POST's does: not marked ``changes_nothing`` (S3 follow-up).
 @router.post("/{controller_id}/test")
@@ -1884,6 +1840,8 @@ async def sync_controller(
     # "Sync started" was the answer, then the PBX was tried without a login and the entry
     # showed "Discovery failed" (E1422).
     _refuse_pbx_pair(controller)
+    if controller.stands_for_phones:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=NOTHING_CONTACTED)
 
     if not controller.is_active:
         # Its discovery refuses a disabled controller: "Sync started" was not true, and
@@ -2484,6 +2442,16 @@ async def update_controller_site_mappings(
 # ===========================================
 
 
+def _refuse_unknown_type(adapter_id: str) -> None:
+    """422 for a type FreeSDN has no adapter for, before anything is looked up: the test
+    said "unexpected error" and the site lookup a 502, as if a controller had failed
+    (E1711)."""
+    from app.adapters.registry import adapter_registry
+
+    if not adapter_registry.has_adapter(adapter_id):
+        raise HTTPException(422, detail=f"Unknown controller type: {adapter_id}")
+
+
 def _probed_host(
     probe_data: ControllerProbe, adapter_id: str, host: str, kwargs: dict[str, Any]
 ) -> str:
@@ -2555,6 +2523,7 @@ async def probe_remote_sites(
     # it from the lists left it reachable by name (owner decision 2026-12-19, row 129).
     if adapter_id in HIDDEN_ADAPTERS:
         raise HTTPException(status_code=400, detail=f"Unknown controller type: {adapter_id}")
+    _refuse_unknown_type(adapter_id)
 
     host = probe_data.host
     username = probe_data.username
@@ -2684,6 +2653,7 @@ async def test_connection_precreation(
     # it from the lists left it reachable by name (owner decision 2026-12-19, row 129).
     if adapter_id in HIDDEN_ADAPTERS:
         raise HTTPException(status_code=400, detail=f"Unknown controller type: {adapter_id}")
+    _refuse_unknown_type(adapter_id)
 
     host = probe_data.host
     username = probe_data.username
@@ -2840,7 +2810,7 @@ async def update_hotspot_config(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Update the hotspot configuration."""
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True, one_site=True
     )
     _refuse_masked_secret(config)
@@ -2856,7 +2826,7 @@ async def update_hotspot_config(
             perform=lambda: within(adapter, lambda: adapter.update_hotspot_config(config)),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return _write_answer(result)
     except HTTPException:
         raise
@@ -2903,7 +2873,7 @@ async def update_captive_portal_config(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Update the captive portal configuration."""
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True, one_site=True
     )
     _refuse_masked_secret(config)
@@ -2919,7 +2889,7 @@ async def update_captive_portal_config(
             perform=lambda: within(adapter, lambda: adapter.update_captive_portal_config(config)),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return _write_answer(result)
     except HTTPException:
         raise
@@ -3011,7 +2981,7 @@ async def create_vouchers(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Create hotspot vouchers."""
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True, one_site=True
     )
     _audit_config_write("hotspot.vouchers.create", controller_id, current_user)
@@ -3028,7 +2998,7 @@ async def create_vouchers(
             ),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return _write_answer(result)
     except HTTPException:
         raise
@@ -3045,7 +3015,7 @@ async def delete_voucher(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Delete a hotspot voucher."""
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True, one_site=True
     )
     _audit_config_write("hotspot.vouchers.delete", controller_id, current_user)
@@ -3060,7 +3030,7 @@ async def delete_voucher(
             perform=lambda: within(adapter, lambda: adapter.delete_voucher(voucher_id)),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return {"success": True}
     except HTTPException:
         raise
@@ -3144,7 +3114,7 @@ async def get_dot1x_config(
             result = await adapter.get_dot1x_config()
         _name_site(response, controller, adapter)
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return redact_secrets(getattr(result, "value", result) or {})  # type: ignore[no-any-return]
     except HTTPException:
         raise
@@ -3188,7 +3158,7 @@ async def update_dot1x_config(
             # not a controller fault (was 502).
             raise HTTPException(422, detail=refused)
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         # The controller answers with the settings, secrets included: shown as the read
         # shows them.
         return redact_secrets(_write_answer(result))  # type: ignore[no-any-return]
@@ -3213,7 +3183,7 @@ async def get_dot1x_auth_events(
         async with adapter:
             result = await adapter.get_dot1x_auth_events(limit=limit)
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return getattr(result, "value", result) or []
     except HTTPException:
         raise
@@ -3541,7 +3511,7 @@ async def batch_reboot(
         getattr(current_user.user, "email", "?"),
         len(data.device_macs),
     )
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True
     )
     answer: dict[str, Any] = {}
@@ -3561,7 +3531,7 @@ async def batch_reboot(
         if answer:
             return answer
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return _write_answer(result)
     except HTTPException:
         raise
@@ -3601,7 +3571,7 @@ async def batch_firmware_upgrade(
         getattr(current_user.user, "email", "?"),
         len(data.device_macs),
     )
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True
     )
     answer: dict[str, Any] = {}
@@ -3620,7 +3590,7 @@ async def batch_firmware_upgrade(
             ),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return _write_answer(result)
     except HTTPException:
         raise
@@ -3638,12 +3608,12 @@ async def batch_firmware_check(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:read"))],
 ) -> dict[str, Any]:
     """Check for available firmware updates across all devices."""
-    _, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
+    controller, adapter = await _get_controller_and_adapter(controller_id, session, current_user)
     try:
         async with adapter:
             result = await adapter.batch_firmware_check()
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         # A row per device: the list itself is not the object this route promises, and
         # the reply failed on it (E397).
         return {"results": result} if isinstance(result, list) else result or {}
@@ -3797,7 +3767,7 @@ async def create_controller_backup(
     current_user: Annotated[CurrentUser, Depends(require_permissions("controller:update"))],
 ) -> dict[str, Any]:
     """Trigger a controller configuration backup."""
-    _, adapter = await _get_controller_and_adapter(
+    controller, adapter = await _get_controller_and_adapter(
         controller_id, session, current_user, at_write_turn=True
     )
     _audit_config_write("backup.create", controller_id, current_user)
@@ -3811,7 +3781,7 @@ async def create_controller_backup(
             perform=lambda: within(adapter, lambda: adapter.create_controller_backup()),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
+            raise _refused(result, controller)
         return _write_answer(result)
     except HTTPException:
         raise

@@ -138,7 +138,7 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
         </div>
       )}
       {isError && (
-        <div className="flex items-center gap-2 p-3 text-sm text-destructive bg-destructive/10 rounded-md">
+        <div role="alert" className="flex items-center gap-2 p-3 text-sm text-destructive bg-destructive/10 rounded-md">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           {t('CameraAccessPanel.loadError')}
           <Button size="sm" variant="outline" className="ml-2 h-7 text-xs" onClick={() => refetch()}>{t('CameraAccessPanel.actions.retry')}</Button>
@@ -219,16 +219,17 @@ function GrantRow({
   mayGrant: boolean;
   isPending: boolean;
 }) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'cameras']);
   const level = ACCESS_LEVELS[grant.access_level as keyof typeof ACCESS_LEVELS] || ACCESS_LEVELS.viewer;
   const isExpired = grant.expires_at && new Date(grant.expires_at) < new Date();
+  const who = grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser');
 
   return (
     <div className={cn('flex items-center gap-3 px-4 py-3', isExpired && 'text-muted-foreground')}>
       {/* User info */}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <span title={grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser')} className="text-sm font-medium truncate">{grant.user_name || grant.user_email || t('CameraAccessPanel.unknownUser')}</span>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span title={who} className="text-sm font-medium truncate">{who}</span>
           {grant.user_email && grant.user_name && (
             <span title={grant.user_email} className="text-xs text-muted-foreground truncate">{grant.user_email}</span>
           )}
@@ -270,7 +271,7 @@ function GrantRow({
           onUpdate({ access_level: v, ...presets[v as keyof typeof presets] });
         }}
       >
-        <SelectTrigger aria-label={t('common:accessLevel')} className="w-[125px] h-8 text-xs">
+        <SelectTrigger aria-label={t('cameras:CameraAccessPanel.accessLevelOf', { name: who })} className="w-[125px] h-8 text-xs">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -287,7 +288,7 @@ function GrantRow({
         className="h-8 w-8 text-muted-foreground hover:text-destructive"
         onClick={onDelete}
         disabled={!mayGrant || isPending}
-        aria-label={t('CameraAccessPanel.actions.revokeAccess')} title={t('CameraAccessPanel.actions.revokeAccess')}
+        aria-label={t('cameras:CameraAccessPanel.revokeAccessOf', { name: who })} title={t('CameraAccessPanel.actions.revokeAccess')}
       >
         <Trash2 className="h-4 w-4" />
       </Button>
@@ -304,7 +305,8 @@ function AddGrantForm({
   cameraId: string;
   onSuccess: () => void;
 }) {
-  const { t } = useTranslation(['common', 'users']);
+  // Only the names of the roles come from "users". Waiting for them took the whole page away and lost the focus.
+  const { t } = useTranslation(['common', 'users'], { useSuspense: false });
   const { toast } = useToast();
   const [userId, setUserId] = useState('');
   const [accessLevel, setAccessLevel] = useState('viewer');

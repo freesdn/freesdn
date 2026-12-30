@@ -44,7 +44,7 @@ it('the list: nothing to add, edit, sync or delete, while a gateway can still be
   await screen.findByText('HQ Edge (OPNsense CARP pair)', undefined, WAIT);
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
   expectDisabled(['Add gateway']);
-  await userEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+  await userEvent.click(screen.getAllByRole('button', { name: /^Actions for/ })[0]);
   await screen.findByRole('menuitem', { name: 'View details' });
   expectDisabled(['Edit gateway', 'Sync now', 'Delete'], 'menuitem');
   expect(screen.getByRole('menuitem', { name: 'Test connection' })).not.toHaveAttribute('aria-disabled', 'true');
@@ -91,7 +91,7 @@ it('an OPNsense for a super admin: nothing is off, so no note', async () => {
 
 it.each([
   ['mtk-firmware', 'Install + reboot', 'Only an organization administrator can download or install an update.'],
-  ['mtk-backup', 'Download', EXPORT_NOTE],
+  ['mtk-backup', /^Download:/, EXPORT_NOTE],
 ])('a MikroTik for a site admin: %s says who may use what is off', async (tab, name, note) => {
   signInAs('site_admin', ['firewall:*', 'network:*', 'controller:*', 'firewall.view', 'firewall.manage_rules']);
   gateway(firewallDemoIds.gwMikrotik, tab);
@@ -119,9 +119,9 @@ it('a MikroTik with no entry yet: the empty list offers none to add either', asy
 
 it('an OpenWrt: no rule to add or delete', async () => {
   gateway(firewallDemoIds.gwOpenwrt, 'openwrt?sub=firewall');
-  await screen.findAllByRole('button', { name: 'Delete' }, WAIT);
+  await screen.findAllByRole('button', { name: /^Delete:/ }, WAIT);
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
-  expectDisabled(['New rule', 'Delete']);
+  expectDisabled(['New rule', /^Delete:/]);
 });
 
 it('a UniFi controller: no change to stage', async () => {
@@ -133,3 +133,4 @@ it('a UniFi controller: no change to stage', async () => {
   await screen.findByRole('button', { name: /^Stage/ }, WAIT);
   expectDisabled([/^Stage/]);
 });
+

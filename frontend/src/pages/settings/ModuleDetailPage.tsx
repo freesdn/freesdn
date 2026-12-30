@@ -90,7 +90,7 @@ function InfoRow({ label, value, mono }: { label: string; value: React.ReactNode
   return (
     <div className="flex items-start justify-between py-2.5 gap-6">
       <span className="text-sm text-muted-foreground shrink-0">{label}</span>
-      <span className={cn('min-w-0 text-sm text-right break-words', mono && 'font-mono text-xs break-all')}>{value || '-'}</span>
+      <span className={cn('min-w-0 text-sm text-right wrap-anywhere', mono && 'font-mono text-xs')}>{value || '-'}</span>
     </div>
   );
 }
@@ -264,7 +264,7 @@ export default function ModuleDetailPage() {
 
   if (modulesLoading && !module) {
     return (
-      <div className="container max-w-5xl py-8">
+      <div>
         <div className="flex items-center justify-center py-24">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
@@ -278,7 +278,8 @@ export default function ModuleDetailPage() {
 
   if (!module) {
     return (
-      <div className="container max-w-5xl py-8">
+      <div>
+        <h1 className="sr-only">{modulesError ? t('ModulesSettingsTab.columns.module') : t('ModuleDetailPage.notFound.title')}</h1>
         <Button asChild variant="ghost" size="sm" className="gap-1.5 mb-6"><Link to="/settings/modules">
           <ArrowLeft className="h-4 w-4" />
           {t('ModuleDetailPage.backToModules')}
@@ -310,7 +311,7 @@ export default function ModuleDetailPage() {
   // ──────────────────────────────────────────────────────────
 
   return (
-    <div className="container max-w-5xl py-6 space-y-6">
+    <div className="space-y-6">
       {/* ── Page header (icon + name + breadcrumb + controls) ── */}
       <PageHeader
         icon={ModuleIcon}
@@ -442,7 +443,7 @@ export default function ModuleDetailPage() {
 
       {/* ── Error / warning banners ────────────────────── */}
       {(modulesError || orgModulesError) && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('ModuleDetailPage.errors.partialLoad')}</span>
@@ -450,7 +451,7 @@ export default function ModuleDetailPage() {
         </Card>
       )}
       {toggleError && (
-        <div className="flex items-center gap-2 p-3 rounded-lg border border-destructive/30 bg-destructive/5 text-sm text-destructive">
+        <div role="alert" className="flex items-center gap-2 p-3 rounded-lg border border-destructive/30 bg-destructive/5 text-sm text-destructive">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span className="flex-1">{t('ModuleDetailPage.errors.toggleFailed', { error: getApiErrorMessage(toggleError) })}</span>
           <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={resetError}>
@@ -711,15 +712,16 @@ export default function ModuleDetailPage() {
                   {(module.nav_items || []).map((nav) => {
                     const NavIcon = resolveIcon(nav.icon, Globe);
                     return (
-                      <div key={nav.path} className="flex items-center justify-between py-2.5 gap-4">
+                      <div key={nav.path} className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                         <div className="flex items-center gap-3 min-w-0">
                           <NavIcon className="h-4 w-4 text-muted-foreground shrink-0" />
-                          <div>
+                          <div className="min-w-0">
                             <p className="text-sm font-medium">{nav.label}</p>
-                            <code className="text-xs text-muted-foreground font-mono">{nav.path}</code>
+                            <code className="text-xs text-muted-foreground font-mono wrap-anywhere">{nav.path}</code>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        {/* Under the name on a phone: beside it they were printed over it. */}
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 max-sm:pl-7 sm:shrink-0">
                           <Badge variant="outline" className="text-[10px] h-4">
                             {t('ModuleDetailPage.nav.order', { order: nav.order })}
                           </Badge>

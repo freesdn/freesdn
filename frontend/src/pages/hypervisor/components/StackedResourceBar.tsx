@@ -56,7 +56,7 @@ export function StackedResourceBar({
           {formatValue(used)} / {formatValue(total)}
         </span>
       </div>
-      <div className="h-3 rounded-full overflow-hidden bg-muted flex">
+      <div className="h-3 rounded-full overflow-hidden bg-muted flex gap-px">
         {segments.map((seg, i) => {
           const pct = (seg.value / total) * 100;
           if (pct <= 0) return null;
@@ -81,7 +81,7 @@ export function StackedResourceBar({
                 // in its "Memory by guest" legend was blank.
                 style={{ backgroundColor: segmentColour(seg) }}
               />
-              {seg.label}
+              {seg.label} <span className="text-muted-foreground">{formatValue(seg.value)}</span>
             </span>
           ))}
         </div>

@@ -63,6 +63,13 @@ describe.each(Object.entries(places))('Holidays on the %s', (_name, show) => {
   });
 });
 
+// Walk of 2026-12-29: five rows of fields all called "Holiday name", "Start month"... to a screen reader.
+it('groups the fields of a holiday under its name on the camera schedule', async () => {
+  places['camera schedule']();
+  expect(within(await screen.findByRole('group', { name: 'New Year' })).getByLabelText('Start month')).toBeInTheDocument();
+  expect(screen.getByRole('group', { name: 'Harvest' })).toBeInTheDocument();
+});
+
 it('says to add holidays on the NVR when it has none', async () => {
   stub.answers[`/cameras/nvrs/${NVR}/holidays`] = { holidays: [] };
   places['NVR page']();

@@ -194,16 +194,6 @@ export interface ACLRule {
   direction?: string; // "in" | "out"
 }
 
-export interface IGMPConfig {
-  enabled?: boolean;
-  version?: number;
-  fast_leave?: boolean;
-  querier?: boolean;
-  query_interval?: number;
-  max_response_time?: number;
-  last_member_query_interval?: number;
-}
-
 export interface StaticRoute {
   id?: string;
   name?: string;
@@ -525,7 +515,8 @@ export interface SmartCapabilities {
 
 export interface MotionDetectionConfig {
   enabled: boolean;
-  sensitivity_level: number;
+  /** null: the camera reports none. */
+  sensitivity_level: number | null;
   grid_map: string;
 }
 
@@ -3917,6 +3908,8 @@ export interface GatewaySummary {
   total_gateways: number;
   online: number;
   offline: number;
+  /** Neither reached nor read yet; not among `offline`. */
+  never_asked?: number;
   sync_success: number;
   sync_failed: number;
   sync_idle: number;
@@ -4300,6 +4293,10 @@ export interface TopologyNode {
   ip_address: string | null;
   mac_address: string | null;
   model: string | null;
+  manufacturer?: string | null;
+  /** The controller that reported the device, and the device's id there. */
+  controller_id?: string | null;
+  external_id?: string | null;
   site_id: string | null;
   site_name: string | null;
   health_score: number | null;
@@ -4891,20 +4888,6 @@ export interface ImportedVPNTunnelResponse {
   local_config: Record<string, unknown>;
   remote_config: Record<string, unknown>;
   stats: Record<string, unknown>;
-  last_synced_at: string;
-}
-
-export interface ImportedIDSEventResponse {
-  id: string;
-  event_time: string;
-  signature: string;
-  severity: string;
-  source_ip: string | null;
-  source_port: number | null;
-  dest_ip: string | null;
-  dest_port: number | null;
-  action_taken: string | null;
-  message: string | null;
   last_synced_at: string;
 }
 

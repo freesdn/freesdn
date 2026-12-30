@@ -1177,6 +1177,39 @@ async def test_the_phones_of_another_phone_system_count_wherever_they_are(source
 
 
 @FULL
+@pytest.mark.parametrize("second", ["no phones", "none", "at another organization"])
+async def test_a_name_that_may_be_of_a_new_phone_system_is_said(source, second, secrets) -> None:
+    """E767: the template has another host name by now, and a phone of the first phone system
+    uses it. A phone that was deleted since comes back to both. The name can be of the first
+    one, or of a new one that no phone uses yet: then the report says so."""
+    f = source
+    first, template = await _freepbx(f), await _template(f, "Main", THEN)
+    desk = await _phone(f, template, pbx=first, name="Desk", **NO_PASSWORD)
+    archive, desk_id = await _backup(f, secrets=secrets), desk.id
+    await f.db.delete(desk)
+    await _now(f, template, sip_settings=_sip(NOW))
+    if second == "no phones":
+        await _freepbx(f, AFTER, name="Second")
+    elif second == "at another organization":
+        other = await _add(f, Organization(name="Other", slug=f"other-{uuid4().hex[:8]}"))
+        site = await _add(f, Site(organization_id=other.id, name="There", slug="there"))
+        await _add(f, PBX(site_id=site.id, name="Second", ip_address=AFTER, pbx_type="freepbx"))
+    old = await _phone(f, template, pbx=first, name="Old", **NO_PASSWORD)
+    await _phone(f, template, pbx=first, name="Own password")  # it holds the template
+
+    preview = await _report(f, archive, secrets=secrets, dry_run=True)
+    said = await _report(f, archive, secrets=secrets)
+
+    for phone_id in (desk_id, old.id):
+        assert await _reads_and_sends(f, phone_id) == (BEFORE, f"at {BEFORE}", NOW)
+    assert preview == said
+    told = [text for text in said if "Second" in text]
+    assert len(told) == int(second == "no phones")
+    for text in told:
+        assert "provision them: Desk. They will register at now.example.test." in text
+
+
+@FULL
 @pytest.mark.parametrize("kind", ["Yealink", "no API application", "raw server"])
 async def test_a_phone_keeps_its_template_where_the_other_was_deleted(
     source, kind, secrets

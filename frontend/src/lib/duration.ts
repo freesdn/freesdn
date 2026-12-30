@@ -11,13 +11,13 @@ export type DurationUnit = 'year' | 'month' | 'day' | 'hour' | 'minute' | 'secon
 
 /**
  * One value with its unit; fractionDigits works like toFixed (Math.round when 0). Months take the short form
- * ("3 mths"): the narrow English month is "3m", which reads as minutes.
+ * ("3 mths"): the narrow English month is "3m", which reads as minutes. Milliseconds too: "12 ms", as devices send it.
  */
 export function formatUnit(value: number, unit: DurationUnit, fractionDigits = 0, lng?: string): string {
   return new Intl.NumberFormat(formatLocale(lng), {
     style: 'unit',
     unit,
-    unitDisplay: unit === 'month' ? 'short' : 'narrow',
+    unitDisplay: unit === 'month' || unit === 'millisecond' ? 'short' : 'narrow',
     minimumFractionDigits: fractionDigits,
     maximumFractionDigits: fractionDigits,
   }).format(value);
@@ -52,6 +52,24 @@ export function formatSpan(
     .slice(start, start + parts)
     .map(([unit], i) => formatUnit(values[start + i], unit, 0, lng))
     .join(' ');
+}
+
+const DEVICE_SPAN =
+  /^(?:(\d+) ?w(?:eeks?)?)? ?(?:(\d+) ?d(?:ays?)?)? ?(?:(\d+):(\d+)(?::(\d+))?|(?:(\d+) ?h(?:ours?)?)? ?(?:(\d+) ?m(?:inutes?)?)? ?(?:(\d+) ?s(?:econds?)?)?)$/i;
+
+/**
+ * A running time as a device sends it, in the reader's units. Each firewall has a text of its own: OPNsense
+ * "41 days, 03:12:09", pfSense "46 Days 11 Hours 02 Minutes 07 Seconds", RouterOS "9w2d05:14:22" or "5m12s"; a number
+ * is seconds. Any other text is shown as it came, and nothing is "-".
+ */
+export function formatDeviceSpan(value: unknown, smallest: 'minute' | 'second' = 'minute'): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return formatSpan(value, { smallest });
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return '-';
+  const found = text.length <= 64 ? DEVICE_SPAN.exec(text.replace(/[\s,]+/g, ' ')) : null;
+  if (!found) return text;
+  const [w, d, clockH, clockM, clockS, h, m, s] = found.slice(1).map((v) => Number(v ?? 0));
+  return formatSpan(w * 604_800 + d * 86_400 + (clockH + h) * 3_600 + (clockM + m) * 60 + clockS + s, { smallest });
 }
 
 /**

@@ -44,6 +44,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { useRowButtonName } from '../rowButtonName';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -154,6 +155,7 @@ const authoritativeAfter = (value: unknown) => Number(/^after-(\d+)sec-delay$/.e
 
 export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTikDhcpTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_mikrotik_dhcp.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -445,7 +447,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             servers.refetch();
             leases.refetch();
@@ -463,8 +465,8 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
       {/* Servers */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Database className="h-4 w-4" /> {t('MikroTikDhcpTab.servers.title')}
               </CardTitle>
@@ -621,6 +623,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                             variant="outline"
                             size="sm"
                             disabled={!mayWrite || makeStaticMut.isPending}
+                            {...named(t('MikroTikDhcpTab.actions.makeStatic'), asStr(row.address))}
                             onClick={() => {
                               // open shadcn dialog instead of
                               // `window.confirm` for design-system
@@ -651,8 +654,8 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
       {/* Static mappings */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('MikroTikDhcpTab.static.title')}</CardTitle>
               <CardDescription>
                 {t('MikroTikDhcpTab.static.description')}

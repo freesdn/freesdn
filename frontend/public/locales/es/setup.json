@@ -1,7 +1,6 @@
 {
   "SetupPage": {
     "errors": {
-      "checkStatus": "Error al verificar el estado de la configuración",
       "title": "Error de configuración"
     },
     "actions": {
@@ -96,7 +95,9 @@
       "lower": "Al menos una letra minúscula",
       "upper": "Al menos una letra mayúscula",
       "digit": "Al menos un número",
-      "special": "Al menos un carácter especial"
+      "special": "Al menos un carácter especial",
+      "met": "Cumplido",
+      "missing": "No cumplido"
     },
     "strength": {
       "veryWeak": "Muy débil",
@@ -145,7 +146,7 @@
     },
     "errors": {
       "notApplied": "No se activó el modo solo monitoreo: {{error}}. Esta instalación todavía puede cambiar dispositivos. Vuelve a intentarlo antes de agregar controladores.",
-      "notInForce": "El servidor respondió, pero no activó el modo solo monitoreo. Esta instalación todavía puede cambiar dispositivos. Vuelve a intentarlo antes de agregar controladores.",
+      "notInForce": "El servidor guardó la elección, pero no activó el modo solo monitoreo. Esta instalación todavía puede cambiar dispositivos. Vuelve a intentarlo antes de agregar controladores.",
       "noAnswer": "el servidor no respondió",
       "checkFailed": "No se pudo comprobar si el modo de solo lectura está activado. Si lo está, FreeSDN no cambiará dispositivos, aunque elijas Gestionar."
     },
@@ -233,6 +234,7 @@
     "fields": {
       "controllerType": "Tipo de controlador *",
       "controllerTypePlaceholder": "Selecciona el tipo de controlador",
+      "controllerTypeHint": "Las cámaras, los teléfonos y los sistemas PBX se agregan en sus propias páginas después de la configuración inicial.",
       "connectionMode": "Modo de conexión",
       "modeLocal": "Local",
       "modeCloud": "Nube",
@@ -321,6 +323,7 @@
       "label": "Migraciones",
       "upToDate": "Esquema actualizado",
       "countDetail": "{{applied}} aplicadas, {{pending}} pendientes",
+      "noVersion": "No se encontró la versión del esquema",
       "running": "Ejecutando…",
       "runningBanner": {
         "title": "Ejecutando migraciones de la base de datos…",
@@ -345,6 +348,13 @@
   "ModulesStep": {
     "title": "Habilitar módulos",
     "subtitle": "Selecciona las funciones que quieres habilitar",
+    "categories": {
+      "core": "Núcleo",
+      "security": "Seguridad",
+      "communications": "Comunicaciones",
+      "monitoring": "Monitoreo",
+      "operations": "Operaciones"
+    },
     "badges": {
       "recommended": "Recomendado",
       "required": "Requerido"
@@ -464,6 +474,8 @@
       "title": "Requisitos del sistema",
       "description": "Verificando que tu sistema cumple con los requisitos",
       "required": "Requerido: {{value}}",
+      "diskSpace": "Espacio en disco",
+      "gbFree": "{{size}} GB libre",
       "allMet": "Se cumplen todos los requisitos del sistema. ¡Ya puedes continuar!",
       "notMet": "Algunos requisitos no se cumplen. Resuélvelos antes de continuar."
     },

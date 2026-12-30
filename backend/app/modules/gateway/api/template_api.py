@@ -25,6 +25,7 @@ from app.modules.gateway.schemas import (
     VLANTemplateResponse,
     VLANTemplateUpdate,
 )
+from app.modules.gateway.services.canonical_service import SiteNotInOrgError
 from app.modules.gateway.services.template_service import (
     TemplateConflictError,
     TemplateInvalidError,
@@ -131,6 +132,8 @@ async def update_template(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Template not found")
     except TemplateConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
+    except TemplateInvalidError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(exc)) from None
 
 
 # ── Delete ───────────────────────────────────────────────────────────────
@@ -185,6 +188,8 @@ async def apply_template_to_site(
         }
     except TemplateNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Template not found")
+    except SiteNotInOrgError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found") from None
     except TemplateConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
     except TemplateInvalidError as exc:

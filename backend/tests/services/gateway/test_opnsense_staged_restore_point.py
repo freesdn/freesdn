@@ -551,7 +551,7 @@ async def test_a_put_back_also_marks_the_other_writes_saved_since(
         load,
         _change(org, ctl, DNS_LOAD, 5),
         _change(org, ctl, "opnsense.ids.alert_drop", 6),
-        _change(org, ctl, "opnsense.system.backup_create", 7),
+        _change(org, ctl, "opnsense.system.backup_delete", 7),
         # Another controller, and a change that was never applied.
         _change(other_org, other_ctl, DNS, 4),
     ]

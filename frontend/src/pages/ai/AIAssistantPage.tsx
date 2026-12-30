@@ -172,11 +172,7 @@ function ToolCallPanel({ message }: { message: Message }) {
           <span className="text-muted-foreground">{t('AIAssistantPage.toolCall.result')}</span>
         </div>
         {message.content && (
-          <pre className="mt-1 overflow-x-auto text-xs text-success">
-            {message.content.length > 300
-              ? message.content.slice(0, 300) + '...'
-              : message.content}
-          </pre>
+          <pre className="mt-1 max-h-32 overflow-auto text-xs text-success">{message.content}</pre>
         )}
       </div>
     );
@@ -270,7 +266,7 @@ function ConversationItem({
       <span title={conv.title || t('AIAssistantPage.conversation.untitled')} className="flex-1 truncate">
         {conv.title || t('AIAssistantPage.conversation.untitled')}
       </span>
-      <button aria-label={t('common:delete')}
+      <button aria-label={t('AIAssistantPage.conversation.deleteNamed', { name: conv.title || t('AIAssistantPage.conversation.untitled') })}
         onClick={(e) => {
           e.stopPropagation();
           onDelete();
@@ -462,7 +458,7 @@ export default function AIAssistantPage() {
 
   return (
     // The window less the top bar and the page padding (0.75rem on a phone, 1.5rem from sm, above and below).
-    <div className="flex h-[calc(100vh-5.5rem)] overflow-hidden sm:h-[calc(100vh-7rem)]">
+    <div className="flex h-[calc(100dvh-5.5rem)] overflow-hidden sm:h-[calc(100dvh-7rem)]">
       {/* ── Sidebar ── */}
       <div
         className={cn(
@@ -574,7 +570,7 @@ export default function AIAssistantPage() {
             </div>
           )}
           {!isLoadingConv && isConvError && activeConvId && (
-            <div className="flex h-full flex-col items-center justify-center py-16 text-center">
+            <div role="alert" className="flex h-full flex-col items-center justify-center py-16 text-center">
               <AlertCircle className="mb-4 h-10 w-10 text-destructive" />
               <h2 className="text-base font-semibold">{t('AIAssistantPage.conversation.loadError')}</h2>
               <p className="mt-2 max-w-sm text-sm text-muted-foreground">
@@ -626,7 +622,7 @@ export default function AIAssistantPage() {
                 <div className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-100 dark:bg-violet-900">
                   <Brain className="h-4 w-4 text-violet-600" />
                 </div>
-                <div className="flex items-center gap-2 rounded-lg bg-muted px-4 py-2.5 text-sm">
+                <div role="status" className="flex items-center gap-2 rounded-lg bg-muted px-4 py-2.5 text-sm">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                   <span className="text-muted-foreground">{t('AIAssistantPage.status.thinking')}</span>
                 </div>
@@ -634,7 +630,7 @@ export default function AIAssistantPage() {
             )}
 
             {sendMutation.isError && sentFromHere && (
-              <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+              <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm text-destructive">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
                 <div>
                   <p>{getApiErrorMessage(sendMutation.error, t('AIAssistantPage.status.sendFailed'))}</p>
@@ -648,6 +644,10 @@ export default function AIAssistantPage() {
 
             <div ref={messagesEndRef} />
           </div>
+          {/* The answer that just came, for a screen reader: it is one of many bubbles above. */}
+          <p role="status" className="sr-only">
+            {!sendMutation.isPending && sendMutation.data?.conversation_id === activeConvId ? sendMutation.data?.message : null}
+          </p>
         </div>
 
         {/* Input area */}
@@ -660,8 +660,10 @@ export default function AIAssistantPage() {
               onKeyDown={handleKeyDown}
               aria-label={t('AIAssistantPage.input.placeholder')}
               placeholder={t('AIAssistantPage.input.placeholder')}
-              disabled={sendMutation.isPending || !canChat || noProvider}
-              className="flex-1"
+              // Not disabled while the assistant works: that takes the keyboard's place away.
+              readOnly={sendMutation.isPending}
+              disabled={!canChat || noProvider}
+              className={cn('flex-1', sendMutation.isPending && 'opacity-60')}
             />
             <Button
               aria-label={t('AIAssistantPage.input.send')}
@@ -699,7 +701,11 @@ export default function AIAssistantPage() {
       <AlertDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('AIAssistantPage.deleteDialog.title')}</AlertDialogTitle>
+            <AlertDialogTitle className="wrap-break-word">
+              {t('AIAssistantPage.deleteDialog.title', {
+                name: conversations.find((conv) => conv.id === deleteTarget)?.title || t('AIAssistantPage.conversation.untitled'),
+              })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
               {t('AIAssistantPage.deleteDialog.description')}
             </AlertDialogDescription>

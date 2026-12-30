@@ -20,7 +20,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,12 +28,14 @@ from app.core.channel_secrets import channels_for_storage, stored_channels_held
 from app.core.dependencies import CurrentUser, is_unscoped_superuser, require_permissions
 from app.core.site_access import assert_can_access_site, reachable_site_ids
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.agents import AgentSchedule, AgentScheduleRun, RemoteAgent
 from app.models.core import Site
 from app.schemas.discovery import (
     MAX_SCAN_HOSTS_TOTAL,
     _estimate_target_hosts,
+    _validate_agent_scan_target,
     _validate_scan_target,
 )
 from app.services.agent_schedule_contract import (
@@ -57,9 +59,9 @@ class AgentScheduleIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     scan_type: str = Field(default="quick", max_length=32)
     cron: str = Field(min_length=1, max_length=64)
+    enabled: bool = True  # before the targets: their check asks for it
     targets: list[str] = Field(default_factory=list, max_length=64)
     interface: str | None = Field(None, max_length=64)
-    enabled: bool = True
     agent_id: UUID | None = None
     # Notification config — same JSONB shape as AlertRule:
     #   {"email": {"to": [...]}, "slack": {"channel": "..."}, ...}
@@ -87,11 +89,14 @@ class AgentScheduleIn(BaseModel):
 
     @field_validator("targets")
     @classmethod
-    def _cap_target_length(cls, v: list[str]) -> list[str]:
+    def _cap_target_length(cls, v: list[str], info: ValidationInfo) -> list[str]:
         # run each target through the shared SSRF-reject + CIDR-size
         # validator so scheduled scans are subject to the same guards as
         # on-demand scans in discovery.py AgentScanRequest._validate_agent_targets.
-        return [_validate_scan_target(t) for t in v]
+        # One that is switched off asks nothing: a schedule of before E1552 whose network
+        # holds a cloud-metadata address could not even be switched off.
+        on = info.data.get("enabled", True)
+        return [_validate_agent_scan_target(t) if on else _validate_scan_target(t) for t in v]
 
     @model_validator(mode="after")
     def _check_total_host_count(self) -> "AgentScheduleIn":
@@ -164,30 +169,6 @@ async def push_schedules_to_agents(
     not fail the API call that triggered the push.
     """
     from app.api.v1.endpoints.agents import get_agent_registry
-    from app.services.remote_agent import AgentCommand, AgentCommandType
-
-    q = select(AgentSchedule).where(
-        AgentSchedule.site_id == site_id,
-        AgentSchedule.deleted_at.is_(None),
-        AgentSchedule.enabled.is_(True),
-    )
-    rows = (await session.execute(q)).scalars().all()
-
-    all_schedules = [
-        {
-            # The schedule's stable id: a run reports it, so a rename or a reused name
-            # cannot move the run to another schedule (B34).
-            "id": str(r.id),
-            "name": r.name,
-            "scan_type": r.scan_type,
-            "cron": r.cron,
-            "targets": r.targets or [],
-            "interface": r.interface or "",
-            "enabled": r.enabled,
-            "agent_id": str(r.agent_id) if r.agent_id else None,
-        }
-        for r in rows
-    ]
 
     try:
         registry = await get_agent_registry(session)
@@ -205,51 +186,103 @@ async def push_schedules_to_agents(
     )
     if agent_id:
         agent_q = agent_q.where(RemoteAgent.id == agent_id)
-    target_pairs: list[tuple[str, Any]] = []
+    target_pairs: list[tuple[UUID, Any]] = []
     for row_id, row_status in (await session.execute(agent_q)).all():
         c = registry.find_connection(str(row_id), site_id, db_status=row_status)
         if c is not None:
-            target_pairs.append((str(row_id), c))
+            target_pairs.append((row_id, c))
 
-    for aid, connection in target_pairs:
+    for target, connection in target_pairs:
         if not connection:
             continue
-        scoped = [s for s in all_schedules if s["agent_id"] is None or s["agent_id"] == aid]
         # Not awaited by the request: the agent's answer (what it loaded, what it
         # skipped and why) is read in the background and a skipped schedule is logged.
         # Sent without waiting, the answer went unread, and a schedule the agent skipped
         # looked saved and running (B33).
-        command = AgentCommand(
-            type=AgentCommandType.UPDATE_SCHEDULE,
-            payload={"schedules": scoped},
-        )
-        _NEWEST_PUSH[aid] = command
-        task = asyncio.create_task(_push_and_read_answer(aid, connection, command, len(scoped)))
+        turn = _NEWEST_PUSH[str(target)] = object()
+        task = asyncio.create_task(_push_and_read_answer(target, site_id, connection, turn))
         _ANSWER_READS.add(task)
         task.add_done_callback(_ANSWER_READS.discard)
 
 
 #: Pushes whose answer is still being read (held so they are not collected).
 _ANSWER_READS: set[asyncio.Task[None]] = set()
-#: Per agent: one push at a time, and the newest set queued for it. Sent from the
+#: Per agent: one push at a time, and the newest one queued for it. Sent from the
 #: background, two quick edits could otherwise reach the agent in the wrong order and
 #: leave it running the older set.
 _PUSH_TURNS: dict[str, asyncio.Lock] = {}
-_NEWEST_PUSH: dict[str, Any] = {}
+_NEWEST_PUSH: dict[str, object] = {}
 
 
-async def _push_and_read_answer(aid: str, connection: Any, command: Any, sent: int) -> None:
-    """Send an agent its schedules and log what it did not load."""
+async def _current_schedules(site_id: UUID, agent_id: UUID) -> list[dict[str, Any]]:
+    """What the agent is to run, as it is saved now: its own and those of the whole site."""
+    from app.db import async_session_factory
+
+    q = (
+        select(AgentSchedule)
+        .where(
+            AgentSchedule.site_id == site_id,
+            AgentSchedule.deleted_at.is_(None),
+            AgentSchedule.enabled.is_(True),
+            or_(AgentSchedule.agent_id.is_(None), AgentSchedule.agent_id == agent_id),
+        )
+        .order_by(AgentSchedule.created_at, AgentSchedule.id)
+    )
+    async with async_session_factory() as session:
+        rows = (await session.execute(q)).scalars().all()
+    return [
+        {
+            # The schedule's stable id: a run reports it, so a rename or a reused name
+            # cannot move the run to another schedule (B34).
+            "id": str(r.id),
+            "name": r.name,
+            "scan_type": r.scan_type,
+            "cron": r.cron,
+            "targets": r.targets or [],
+            "interface": r.interface or "",
+            "enabled": r.enabled,
+            "agent_id": str(r.agent_id) if r.agent_id else None,
+        }
+        for r in rows
+    ]
+
+
+async def _push_and_read_answer(
+    agent_id: UUID, site_id: UUID, connection: Any, turn: object
+) -> None:
+    """Send an agent its schedules and log what it did not load.
+
+    They are read when it is this push's turn: read by the request, an older set could
+    queue behind a newer one. Another API process sends its own and knows nothing of the
+    turns here, so they are read once more after the answer, and sent again if they
+    changed: whoever sends last has sent what is saved (E1236).
+    """
+    from app.services.remote_agent import AgentCommand, AgentCommandType
+
+    aid = str(agent_id)
     async with _PUSH_TURNS.setdefault(aid, asyncio.Lock()):
-        if _NEWEST_PUSH.get(aid) is not command:
-            return  # a newer set for this agent is queued behind this one
+        if _NEWEST_PUSH.get(aid) is not turn:
+            return  # a newer push to this agent is queued behind this one
         try:
-            result = await connection.send_command(command, wait_result=True)
+            schedules = await _current_schedules(site_id, agent_id)
+            while True:
+                command = AgentCommand(
+                    type=AgentCommandType.UPDATE_SCHEDULE,
+                    payload={"schedules": schedules},
+                )
+                result = await connection.send_command(command, wait_result=True)
+                sent = len(schedules)
+                if _NEWEST_PUSH.get(aid) is not turn:
+                    break  # the push behind this one reads them
+                now = await _current_schedules(site_id, agent_id)
+                if now == schedules:
+                    break
+                schedules = now
         except Exception:
             logger.exception("Failed to push schedules to agent %s", aid)
             return
         finally:
-            if _NEWEST_PUSH.get(aid) is command:
+            if _NEWEST_PUSH.get(aid) is turn:
                 del _NEWEST_PUSH[aid]
     # The agent answers {"status": ..., "result": <its handler's answer>}.
     answer = getattr(result, "result", None)
@@ -512,6 +545,15 @@ async def update_schedule_endpoint(
         # Not of one that is or stays off: with its agent deleted it could not be switched
         # off (E1236). Switched on again, it is asked.
         await _validate_schedule_agent(session, agent_id, row.site_id, scan_type)
+    if enabled and not row.enabled and "targets" not in sent:
+        # Switched off, it may hold a network that no agent is to scan.
+        try:
+            for target in row.targets or []:
+                _validate_agent_scan_target(target)
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, detail=reply_text(exc)
+            ) from None
     if enabled and (not row.enabled or agent_id != row.agent_id):
         await _check_agent_capacity(session, row.site_id, agent_id, row.id)
 

@@ -96,7 +96,9 @@
       "actionsFor": "Actions for {{name}}",
       "viewDetails": "View details",
       "reboot": "Reboot",
-      "restartNeedsAdmin": "Needs an administrator"
+      "restartNeedsAdmin": "Needs an administrator",
+      "restartNeedsController": "Only a device on a controller can be rebooted here",
+      "restartNeedsAnswer": "Only an online or degraded device can be rebooted"
     },
     "badges": {
       "unmanaged": "Unmanaged"
@@ -171,7 +173,7 @@
       "allTypes": "All types",
       "allStatuses": "All statuses",
       "allVendors": "All vendors",
-      "all": "All",
+      "all": "Managed and unmanaged",
       "managed": "Managed",
       "unmanaged": "Unmanaged",
       "clear": "Clear",
@@ -182,7 +184,7 @@
     "toasts": {
       "noRebootEligible": {
         "title": "No reboot-eligible devices",
-        "description": "Reboot only applies to devices that are online or degraded."
+        "description": "Reboot only applies to devices on a controller that are online or degraded."
       },
       "rebootInitiated": {
         "title": "Reboot initiated",
@@ -202,11 +204,14 @@
     "bulkActions": {
       "reboot": "Reboot",
       "export": "Export",
-      "delete": "Delete"
+      "delete": "Delete",
+      "notAll": "Your access does not cover every selected device."
     },
     "bulkReboot": {
       "confirm": "Reboot {{n}} devices? Each one drops its clients and links until it is back up.",
-      "confirm_one": "Reboot {{n}} device? It drops its clients and links until it is back up."
+      "confirm_one": "Reboot {{n}} device? It drops its clients and links until it is back up.",
+      "leftOut": "{{count}} selected devices are left out: only devices on a controller that are online or degraded can be rebooted.",
+      "leftOut_one": "{{count}} selected device is left out: only devices on a controller that are online or degraded can be rebooted."
     },
     "bulkDelete": {
       "confirmTitle": "Remove {{n}} devices?",
@@ -328,7 +333,7 @@
       },
       "agentDiscovery": {
         "title": "Tracked via agent discovery",
-        "description": "No controller manages this device, its online status is driven by the site agent re-observing it on the network. It will show offline if the agent stops seeing it for 30 minutes. Assign a credential to enable adapter-level management (config backup, reboot, etc.)."
+        "description": "No controller manages this device, so the scans of the site agent decide its status. It becomes Offline when two scheduled scans in a row do not find it, and Unknown when nothing has seen it for 24 hours, or for two turns of a scan that runs less often. Assign a credential so that FreeSDN can manage the device itself (config backup, reboot and more)."
       }
     },
     "stats": {

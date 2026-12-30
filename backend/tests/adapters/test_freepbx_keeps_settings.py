@@ -443,9 +443,9 @@ async def test_the_adapter_hands_the_client_its_ami_connection(pbx, monkeypatch)
     assert _state(pbx) == expected
 
 
-def _adapter(pbx: FakeFreePbx, monkeypatch: pytest.MonkeyPatch) -> FreePBXAdapter:
+def _adapter(pbx: FakeFreePbx, monkeypatch: pytest.MonkeyPatch, **login: str) -> FreePBXAdapter:
     adapter = FreePBXAdapter(
-        host="pbx.example.test", username="admin", password="x", read_only=False
+        host="pbx.example.test", username="admin", password="x", read_only=False, **login
     )
     client = client_of(pbx)
     monkeypatch.setattr(type(client), "api_available", True)
@@ -1302,16 +1302,61 @@ async def test_a_new_pin_keeps_the_mailbox(pbx) -> None:
     )
 
 
+@pytest.mark.parametrize("named", [{}, {"name": "Lobby"}], ids=["the PIN", "with a name"])
 @pytest.mark.parametrize("trouble", ["not connected", "DBGet"])
-async def test_a_new_pin_without_ami_says_what_to_check(pbx, trouble) -> None:
-    """E587: a PIN needs no AMI, and what only AMI can put back is said."""
+async def test_no_new_pin_while_ami_does_not_answer(pbx, trouble, named) -> None:
+    """E1573: AMI is set up and did not answer just then. The PIN was sent all the same,
+    and what it reset was named after it was gone."""
     _with_a_mailbox(pbx)
+    before = _state(pbx)
     if trouble == "DBGet":
         pbx.astdb.refuses = {"DBGet"}
     else:
         pbx.astdb.connected = False
 
-    answer = await _change(pbx, voicemail_enabled=True, voicemail_pin="4821")
+    with pytest.raises(FreePBXApiError, match="Try again") as refused:
+        await _change(pbx, voicemail_enabled=True, voicemail_pin="4821", **named)
+
+    assert refused.value.error_code == "CONFLICT"
+    assert "4821" not in str(refused.value)
+    assert _state(pbx) == before and pbx.writes == [] and pbx.astdb.written == []
+
+
+@pytest.mark.parametrize("login", ["ami_secret", "ami_username"])
+async def test_the_adapter_tells_ami_that_is_down_from_none(pbx, monkeypatch, login) -> None:
+    """E1573: an AMI login of its own was entered, so AMI is there to be tried again."""
+    _with_a_mailbox(pbx)
+    pbx.astdb.connected = False
+    adapter = _adapter(pbx, monkeypatch, **{login: "x"})
+    pin = {"voicemail_enabled": True, "voicemail_pin": "4821"}
+
+    changed = await adapter.update_extension("7921", pin, force=True)
+
+    assert (changed.success, changed.error_code) == (False, "CONFLICT")
+    assert "AMI is not connected. Try again" in changed.error
+    assert pbx.writes == []
+
+
+async def test_the_adapter_sends_a_pin_where_no_ami_is_set_up(pbx, monkeypatch) -> None:
+    """E1573: with the web login only, as before. AMI does not take that one here."""
+    _with_a_mailbox(pbx)
+    pbx.astdb.connected = False
+    adapter = _adapter(pbx, monkeypatch)
+    pin = {"voicemail_enabled": True, "voicemail_pin": "4821"}
+
+    changed = await adapter.update_extension("7921", pin, force=True)
+
+    assert changed.success, changed.error
+    assert "message limit. Without AMI" in changed.message
+    assert pbx.writes == ["enableVoiceMail"]
+
+
+async def test_a_new_pin_without_ami_says_what_to_check(pbx) -> None:
+    """E587: a PIN needs no AMI, and what only AMI can put back is said."""
+    _with_a_mailbox(pbx)
+    pin = {"voicemail_enabled": True, "voicemail_pin": "4821"}
+
+    answer = await client_of(pbx).update_extension("7921", pin, astdb=None)
 
     assert pbx.mailboxes["7921"] == {**BOX, "password": "4821"}
     assert pbx.astdb.written == []

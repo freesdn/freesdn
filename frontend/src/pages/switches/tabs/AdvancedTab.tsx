@@ -97,7 +97,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
     setCliResult(null);
     try {
       const { data } = await switchesApi.applyCLIProfile(selectedSwitchId, {
-        name: cliProfileName,
+        name: cliProfileName.trim(),
         port_indices: cliPorts.ports,
         config: JSON.parse(cliConfig),
       });
@@ -251,7 +251,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
           <Button
             size="sm"
             className="w-full"
-            disabled={!mayWrite || cliLoading || !cliProfileName || cliPorts.ports.length === 0}
+            disabled={!mayWrite || cliLoading || !cliProfileName.trim() || cliPorts.ports.length === 0}
             onClick={() => { void runCli(); }}
           >
             {cliLoading ? t('AdvancedTab.common.applying') : t('AdvancedTab.cli.applyProfile')}

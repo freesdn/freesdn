@@ -43,6 +43,8 @@ from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from fastapi import HTTPException
+
 from app.adapters import dhcp_scope_notes
 from app.adapters.apply_context import answered_as_refused, undoing_own_writes
 from app.adapters.backup_inventory import validate_backup_metadata
@@ -165,6 +167,11 @@ from app.core.url_secrets import exception_text
 from app.core.xml_utils import parse_untrusted_xml
 
 logger = logging.getLogger(__name__)
+
+
+class _NoSuchIdFormError(ValueError):
+    """An id that OPNsense cannot have given. Safe to show: refused before anything was
+    sent, where the page said "ValueError" and a server error (E1724)."""
 
 
 class IncompleteSearchError(ValueError):
@@ -399,6 +406,15 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _notices(status: Any) -> Any:
+    """The notice summary without the labels of the web page's own dialog ("System Status",
+    "Close"), which the device page listed among the firewall's data (E1771)."""
+    metadata = _as_dict(status).get("metadata")
+    if not isinstance(metadata, dict):
+        return status
+    return {**status, "metadata": {k: v for k, v in metadata.items() if k != "translations"}}
+
+
 def _selected(options: Any) -> list[str]:
     """The chosen keys of an OPNsense option field (``{"vtnet0": {"selected": 1}}``), or a
     plain value as one key."""
@@ -538,6 +554,11 @@ def _failed(exc: BaseException) -> AdapterResult:
         return AdapterResult.fail(str(exc))
     if isinstance(exc, StaticMapFieldError):
         return AdapterResult.fail(str(exc), error_code="INVALID_CONFIG")
+    if isinstance(exc, _NoSuchIdFormError):
+        return AdapterResult.fail(str(exc), error_code="INVALID_IDENTIFIER")
+    if isinstance(exc, HTTPException) and exc.status_code == 400:
+        # ``validate_id``: an id no device gives; "HTTPException" was all it said (E1724).
+        return AdapterResult.fail(str(exc.detail), error_code="INVALID_IDENTIFIER")
     if isinstance(exc, (StaticMapNotFoundError, OPNsenseNotFoundError)):
         # A 404 of its own: the id is unknown, the API is there.
         return AdapterResult.fail(str(exc), error_code="NOT_FOUND")
@@ -1128,7 +1149,10 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
     def _validate_uuid(self, uuid: str) -> str:
         """Validate UUID format to prevent path traversal."""
         if not self._UUID_RE.match(uuid):
-            raise ValueError("Invalid UUID format")
+            raise _NoSuchIdFormError(
+                "That is no id OPNsense gives (a UUID), so it has nothing with it; nothing was "
+                "changed"
+            )
         return uuid
 
     def _validate_filename(self, filename: str) -> str:
@@ -1169,9 +1193,11 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
                         # Without it nothing is put back when a change cuts FreeSDN off
                         # (E759).
                         "history_refused": await self._refused(self._api.config_history()),
-                        # Without it nobody is asked about an alias saved in OPNsense and
-                        # not loaded (E1035). A table OPNsense always has, mostly empty.
+                        # Without it FreeSDN cannot tell an alias saved in OPNsense and not
+                        # loaded (E1035). A table OPNsense always has, mostly empty.
                         "tables_refused": await self._refused(self._api.alias_entries("virusprot")),
+                        # Nor without this one a rule (E1277).
+                        "log_refused": await self._refused(self._api.last_loads()),
                     },
                     message="Connection successful",
                 )
@@ -1238,7 +1264,7 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
                     ip_address=self.host,
                     firmware_version=version,
                     status="online",
-                    raw_data={"status": status},
+                    raw_data={"status": _notices(status)},
                 )
             ]
         except Exception as exc:
@@ -3288,8 +3314,6 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
 
             _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_.\-:]{1,128}$")
             if not session_id or not _SESSION_ID_RE.match(session_id):
-                from fastapi import HTTPException
-
                 raise HTTPException(400, detail="invalid openvpn_session_id format")
             # The page sends the session row's ``id`` (``<server>_<address:port>``,
             # OPNsense's searchSessions) or its common name; killSession needs the
@@ -7240,8 +7264,20 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             )
         found = next((row for row in rows if row["uuid"] == uuid), None)
         if found is None:
+            again = [
+                str(row.get("vlanif") or row.get("if") or row["uuid"])
+                for row in rows
+                if vlan_id is not None
+                and str(row.get("tag")).strip() == str(vlan_id).strip()
+                and (not parent_if or row.get("if") == parent_if)
+            ]
             return AdapterResult.ok(
-                data={"uuid": uuid, "vlan_id": vlan_id, "already_absent": True},
+                data={
+                    "uuid": uuid,
+                    "vlan_id": vlan_id,
+                    "already_absent": True,
+                    **dhcp_scope_notes.another_vlan(vlan_id, again),
+                },
                 message=f"VLAN {vlan_id if vlan_id is not None else uuid} not found — "
                 "nothing to delete",
             )
@@ -7594,6 +7630,8 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
         """DHCP ``backend`` hands out on the limb's VLAN (assigned as ``row``) that FreeSDN
         did not make: left alone and reported, since suppressing it would mean deleting
         the operator's configuration. None when there is none."""
+        from app.adapters.opnsense.dhcp_scope_reads import static_only
+
         identifier = vlan_l3.assigned(row)
         marker = vlan_l3.scope_marker(interface)
         if backend == "kea":
@@ -7621,7 +7659,12 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             if not theirs:
                 return None
             server, what = "Dnsmasq", "range"
-            spans = ", ".join(f"{r.get('start_addr', '')}-{r.get('end_addr', '')}" for r in theirs)
+            spans = ", ".join(
+                "fixed addresses"
+                if static_only(r)
+                else f"{r.get('start_addr', '')}-{r.get('end_addr', '')}"
+                for r in theirs
+            )
             where = "Services > Dnsmasq DNS & DHCP > DHCP ranges"
         return AdapterResult.fail(
             f"{server} hands out {spans} on {identifier}, a {what} FreeSDN did not "
@@ -7965,13 +8008,43 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             done.append(result)
         return next((r for r in done if not r.data.get("already_absent")), done[0])
 
-    async def delete_dhcp_scope(self, interface: str) -> AdapterResult:
+    async def _handed_out_otherwise(
+        self, interface: str, made: list[str], on: list[str]
+    ) -> str | None:
+        """What a scope FreeSDN made for ``interface`` hands out now, on the servers that are
+        on, where that is not one of the ranges ``made`` ("first-last") alone."""
+        from app.adapters.opnsense.dhcp_scope_reads import handed_out
+
+        marker = vlan_l3.scope_marker(interface)
+        for backend in on:
+            rows = (
+                self._rows(await self._api.get_kea_dhcpv4_subnets())
+                if backend == "kea"
+                else await self._dnsmasq_ranges()
+            )
+            for row in rows:
+                if str(row.get("description") or "").strip() != marker:
+                    continue
+                ranges = handed_out(row)
+                if ranges not in [[tuple(r.split("-", 1))] for r in made]:
+                    now = ", ".join(
+                        f"{a}-{b}" if a and b else "a range that could not be read"
+                        for a, b in ranges
+                    )
+                    return f"{backend.capitalize()} now hands out {now or 'no range'}"
+        return None
+
+    async def delete_dhcp_scope(self, interface: str, *, range: str | None = None) -> AdapterResult:
         """
         Disable the DHCP scope on a specific interface.
 
         Called by the distribution engine for rollback or retraction. On Kea or
         Dnsmasq (26.x) the scope FreeSDN made is deleted. With neither on (ISC
         DHCP, which has no settings API) nothing is written and the reason is said.
+
+        An undo names the range FreeSDN set last (``range``, "first-last"): the scope goes
+        only while it hands out that one, as on pfSense and OpenWrt. One changed by hand
+        was deleted, and nothing said (review of 12-29).
         """
         try:
             # With both on, only the first was looked at, and a scope on the other stayed
@@ -7979,6 +8052,14 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
             on = await self._dhcp_backends()
             if not on:
                 return _no_dhcp_server(interface)
+            made = dhcp_scope_notes.ranges_set(range) if range else []
+            now = await self._handed_out_otherwise(interface, made, on) if made else None
+            if now is not None:
+                return AdapterResult.fail(
+                    f"{now} on {interface}, not {range} which FreeSDN set last; nothing was "
+                    "changed",
+                    error_code="CONFLICT",
+                )
             return await self._delete_scope_everywhere(interface, on)
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise

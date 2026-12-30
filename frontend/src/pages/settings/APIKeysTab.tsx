@@ -27,6 +27,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
   DialogContent,
@@ -114,7 +115,8 @@ function KeyCreatedDialog({
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-lg">
+      {/* Shown once: a stray click beside the window must not lose it. */}
+      <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-success" />
@@ -362,8 +364,8 @@ export function APIKeysTab() {
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex items-center justify-between gap-4">
+      <CardHeader className="@container">
+        <div className="flex flex-col items-start justify-between gap-4 @lg:flex-row @lg:items-center">
           <div>
             <CardTitle>{t('APIKeysTab.header.title')}</CardTitle>
             <CardDescription>
@@ -379,7 +381,7 @@ export function APIKeysTab() {
       <CardContent className="space-y-4">
 
       {isError && keys.length > 0 && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('APIKeysTab.loadError')}</span>
@@ -388,7 +390,9 @@ export function APIKeysTab() {
       )}
 
       {isLoading ? (
-        <div className="py-8 text-center text-sm text-muted-foreground">{t('APIKeysTab.loading')}</div>
+        <div role="status" aria-label={t('APIKeysTab.loading')} className="space-y-3">
+          {[1, 2, 3].map((i) => <Skeleton key={i} className="h-20 w-full rounded-lg" />)}
+        </div>
       ) : keys.length === 0 && isError ? (
         <ErrorState error={readFailure} message={t('APIKeysTab.loadError')} onRetry={() => void refetch()} />
       ) : keys.length === 0 ? (
@@ -428,7 +432,10 @@ export function APIKeysTab() {
                       </p>
                     )}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-muted-foreground">
-                      {(key.scopes?.length ?? 0) > 0 && (
+                      {/* A key without scopes has every right of its owner; the row said nothing about it. */}
+                      {(key.scopes?.length ?? 0) === 0 ? (
+                        <span>{t('APIKeysTab.scopeCount.all')}</span>
+                      ) : (
                         <span>
                           {key.scopes.length === 1
                             ? t('APIKeysTab.scopeCount.one', { count: key.scopes.length })
@@ -455,7 +462,7 @@ export function APIKeysTab() {
                 </div>
 
                 {key.is_active && (
-                  <Button aria-label={t('common:delete')}
+                  <Button aria-label={t('common:deleteNamed', { name: key.name })}
                     variant="ghost"
                     size="sm"
                     className="text-destructive hover:text-destructive hover:bg-destructive/10 shrink-0"

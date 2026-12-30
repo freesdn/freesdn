@@ -35,6 +35,9 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
+import { BuiltInBadge } from './BuiltInBadge';
+import { isBuiltIn } from './builtIn';
 const enc = encodeURIComponent;
 
 interface UniFiWlanGroup {
@@ -88,6 +91,7 @@ export function UniFiWlanGroupsTab({
   isActive,
 }: UniFiWlanGroupsTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_wlan_groups.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -165,7 +169,7 @@ export function UniFiWlanGroupsTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -208,7 +212,7 @@ export function UniFiWlanGroupsTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiWlanGroupsTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiWlanGroupsTab.unknownError'))}
           </div>
@@ -241,7 +245,8 @@ export function UniFiWlanGroupsTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button aria-label={t('common:delete')}
+                    {isBuiltIn(g) ? <BuiltInBadge /> : (
+                    <Button {...named(t('common:delete'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() =>
@@ -256,6 +261,7 @@ export function UniFiWlanGroupsTab({
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
+                    )}
                   </div>
                 </li>
               );

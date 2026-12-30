@@ -22,7 +22,10 @@ from app.core.agent_release_storage_root import initialize_release_storage_root
 from app.core.owned_async import complete_before_cancellation
 from app.db import session as sessions
 from app.services.agent_release_reference_validation import validate_release_reference_installation
-from app.services.agent_signing_identity import read_trusted_signing_identity
+from app.services.agent_signing_identity import (
+    NoSigningIdentityError,
+    read_trusted_signing_identity,
+)
 
 logger = logging.getLogger(__name__)
 State = Literal["observed", "unavailable"]
@@ -95,6 +98,9 @@ async def observe_release_startup(policy: ReleaseRuntimePolicy) -> ReleaseStartu
     try:
         await read_trusted_signing_identity()
         signing_identity = "observed"
+    except NoSigningIdentityError:
+        # Every new install: nothing is lost and nothing is to be recovered (E1614).
+        logger.info("No release signing identity yet; it is made before a release is signed")
     except Exception as error:
         logger.warning(
             "Release signing identity startup unavailable (%s); explicit recovery required",

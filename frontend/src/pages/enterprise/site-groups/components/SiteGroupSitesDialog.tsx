@@ -8,7 +8,7 @@ import { Loader2, Plus, X } from 'lucide-react';
 import { enterpriseApi, type SiteGroup } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useToast } from '@/hooks/use-toast';
-import { useMayWriteAt } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, useSiteLimited } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ErrorState } from '@/components/ui/empty-state';
@@ -23,6 +23,9 @@ export function SiteGroupSitesDialog({ group, onClose }: { group: SiteGroup; onC
   const [siteId, setSiteId] = useState('');
   // The server's own rule for the sites of a group (enterprise.py): "write" at the site that goes in or out.
   const mayWriteAt = useMayWriteAt();
+  const mayWrite = useMayWrite('config:write');
+  // The server lists only the sites of a limited account: "no sites" would be wrong for a group that has others.
+  const siteLimited = useSiteLimited();
   const queryKey = ['enterprise', 'site-groups', group.id, 'sites'];
   const { data: sites, isError, error: failure, refetch } = useQuery({
     queryKey,
@@ -56,7 +59,7 @@ export function SiteGroupSitesDialog({ group, onClose }: { group: SiteGroup; onC
         {sites ? (
           <>
             {sites.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t('SiteGroupsPage.members.none')}</p>
+              <p className="text-sm text-muted-foreground">{t(siteLimited ? 'SiteGroupsPage.members.noneOfYours' : 'SiteGroupsPage.members.none')}</p>
             ) : (
               <ul className="max-h-60 divide-y divide-border overflow-y-auto rounded-md border">
                 {sites.map((site) => (
@@ -77,7 +80,7 @@ export function SiteGroupSitesDialog({ group, onClose }: { group: SiteGroup; onC
                 ))}
               </ul>
             )}
-            <div className="flex flex-col gap-2 sm:flex-row">
+            {mayWrite && <div className="flex flex-col gap-2 sm:flex-row">
               <div className="min-w-0 flex-1">
                 <ScopeTargetSelect
                   kind="site"
@@ -91,7 +94,7 @@ export function SiteGroupSitesDialog({ group, onClose }: { group: SiteGroup; onC
                 {add.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
                 {t('SiteGroupsPage.members.add')}
               </Button>
-            </div>
+            </div>}
           </>
         ) : isError ? (
           <ErrorState variant="compact" error={failure} message={t('SiteGroupsPage.members.loadFailed')} onRetry={() => void refetch()} />

@@ -21,6 +21,7 @@
       "deliveryHistory": "Delivery history",
       "delete": "Delete",
       "replay": "Replay",
+      "replayNamed": "Replay: {{name}}",
       "replayAll": "Replay all",
       "menuFor": "Actions for {{name}}"
     },
@@ -55,7 +56,6 @@
     "columns": {
       "integration": "Integration",
       "status": "Status",
-      "events": "Events",
       "deliveries7d": "Deliveries (7d)",
       "successRate": "Success rate",
       "lastDelivery": "Last delivery",
@@ -68,8 +68,8 @@
     },
     "events": {
       "all": "All events",
-      "typeCount": "{{n}} type",
-      "typeCountPlural": "{{n}} types"
+      "typeCount": "{{n}} event type",
+      "typeCountPlural": "{{n}} event types"
     },
     "confirm": {
       "delete": "Delete this integration? This also removes all delivery history.",
@@ -87,6 +87,7 @@
       "deleteFailed": "Failed to delete integration",
       "testDelivered": "Test event delivered",
       "testFailed": "Test failed",
+      "replayQueued": "Queued to be sent again",
       "replayFailed": "Replay failed",
       "replayAllFailed": "Replay all failed"
     },
@@ -135,7 +136,7 @@
           "descN8n": "Copy the \"Webhook URL\" from your n8n workflow trigger node.",
           "descSlack": "Create an incoming webhook in your Slack app settings.",
           "descPagerduty": "Use your PagerDuty Events API v2 integration URL.",
-          "descDefault": "The HTTPS endpoint that will receive FreeSDN event payloads."
+          "descDefault": "The HTTPS address that receives the FreeSDN events."
         },
         "secret": {
           "label": "HMAC secret (optional)",
@@ -162,7 +163,7 @@
         "heading": "{{name}} created!",
         "subtitle": "Send a test event to verify the connection is working.",
         "testDelivered": "Test event delivered",
-        "httpStats": "HTTP {{code}} · {{ms}}ms",
+        "httpStats": "HTTP {{code}} · {{ms}} ms",
         "testFailed": "Test failed",
         "closeLabel": "Done"
       }
@@ -176,11 +177,13 @@
       "noDeliveries": "No deliveries yet",
       "attempt": "· Attempt {{n}}",
       "http": "HTTP {{code}}",
-      "dlqEmpty": "No dead-letter entries · all deliveries are healthy.",
+      "dlqEmpty": "No dead-letter entries. A delivery is listed here once all its retries have failed.",
+      "replayNeedsEnabled": "This integration is disabled. Enable it to replay its dead letters.",
       "attemptsCount": "· {{n}} attempts",
       "attemptsCount_one": "· {{n}} attempt",
       "unknownFailure": "Unknown failure",
       "finalAttempt": "Final attempt: {{time}}",
+      "recorded": "Recorded: {{time}}",
       "replayed": "Replayed: {{time}}"
     },
     "needsPlugin": "Needs a plugin",
@@ -194,11 +197,11 @@
       },
       "slack": {
         "label": "Slack",
-        "description": "An integration sends the raw event payload, which Slack rejects. Use Settings, Notifications for Slack, which formats the message properly."
+        "description": "An integration sends the event as plain data, and Slack rejects that. Set up Slack under Settings, Notifications, where the message gets the right format."
       },
       "teams": {
         "label": "Microsoft Teams",
-        "description": "An integration sends the raw event payload, which Teams rejects. Use Settings, Notifications for Teams, which formats the message properly."
+        "description": "An integration sends the event as plain data, and Teams rejects that. Set up Teams under Settings, Notifications, where the message gets the right format."
       },
       "pagerduty": {
         "label": "PagerDuty",

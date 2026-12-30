@@ -27,7 +27,7 @@ from uuid import UUID
 from celery import shared_task
 
 from app.adapters.grandstream.exceptions import GrandstreamLoginRefusedError
-from app.core.tls_errors import failure_name
+from app.core.tls_errors import failure_in_words
 from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
@@ -773,7 +773,7 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
                         read_through, imported = done, imported + new
             except Exception as exc:
                 logger.warning("CDR sync failed for PBX %s: %s", pbx_id, type(exc).__name__)
-                status, error = "error", f"CDR sync failed ({failure_name(exc)})"
+                status, error = "error", f"CDR sync failed ({failure_in_words(exc)})"
                 turn.failed(exc)
                 # The day it stopped in is read again; a call that could not be stored
                 # leaves the session unusable until this.
@@ -959,7 +959,7 @@ def sync_extensions(self, pbx_id: str) -> dict:
                 return {
                     "status": "partial",
                     "pbx_id": pbx_id,
-                    "error": reply_text(f"Extension sync failed ({failure_name(exc)})"),
+                    "error": reply_text(f"Extension sync failed ({failure_in_words(exc)})"),
                 }
 
             await session.commit()
@@ -1228,7 +1228,7 @@ def reboot_phone(
                 return {
                     "status": "error",
                     "phone_id": phone_id,
-                    "error": reply_text(f"Reboot failed ({failure_name(exc)})"),
+                    "error": reply_text(f"Reboot failed ({failure_in_words(exc)})"),
                 }
 
     return asyncio.run(run_reboot())

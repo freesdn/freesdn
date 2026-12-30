@@ -113,7 +113,7 @@ async def test_a_vlan_that_is_switched_off_is_found(db_session, world, two, wher
     assert event.message == f"VLAN 40 (v) is switched off on the {where} device: switch it on there"
 
     # A distribution does not switch it on: a reapply said "fixed" and sent nothing.
-    with pytest.raises(ValueError, match="FreeSDN cannot put this back"):
+    with pytest.raises(ValueError, match="this is there but was changed"):
         await DriftService(db_session).resolve_event(event.id, "reapply")
 
     box.refused = {"vlans": HAS}

@@ -294,7 +294,7 @@ async def test_a_refused_job_does_not_adopt_what_a_user_adopted(w: Any, page: st
 
 
 async def _adopt_in_a_batch(w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    w.omada.bulk_adopt_devices = AsyncMock(return_value={})
+    w.omada.bulk_adopt_devices = AsyncMock(return_value={w.mac: None})  # None: it was taken
     monkeypatch.setattr(GatewayBulkService, "_get_controller", AsyncMock(return_value=w.ctrl))
     monkeypatch.setattr(GatewayBulkService, "_get_client", AsyncMock(return_value=w.omada))
     monkeypatch.setattr(
@@ -303,6 +303,7 @@ async def _adopt_in_a_batch(w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     change: Any = SimpleNamespace(
         controller_id=w.ctrl.id,
         organization_id=w.org.id,
+        site_id=w.a.id,
         feature="bulk.device.adopt",
         operation="create",
         payload={"macs": [w.mac]},

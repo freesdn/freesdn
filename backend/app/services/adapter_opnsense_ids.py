@@ -66,6 +66,8 @@ class GatewayOpnsenseIdsService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"opnsense.ids.settings"})
+    ACTS_ON_TARGET = frozenset({"opnsense.ids.rule_enable", "opnsense.ids.rule_disable"})
 
     # ── Live reads ───────────────────────────────────────────────────
 

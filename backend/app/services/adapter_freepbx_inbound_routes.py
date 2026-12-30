@@ -74,6 +74,7 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"pbx.inbound_route.update", "pbx.inbound_route.delete"})
 
     @staticmethod
     def _envelope(

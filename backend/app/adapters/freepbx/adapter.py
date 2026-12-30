@@ -347,7 +347,9 @@ class FreePBXAdapter(BaseAdapter):
 
         self._ami_ari_hosts = tuple(ami_ari_hosts) or (host,)
 
-        # AMI client
+        # AMI client. Without a login of its own it tries the web one, which many a PBX
+        # refuses: AMI is not set up there, and what needs it does without (E1573).
+        self._ami_set_up = bool(ami_username or ami_secret)
         self._ami = AMIClient(
             host=self._ami_ari_hosts[0],
             username=ami_username or username,
@@ -932,7 +934,8 @@ class FreePBXAdapter(BaseAdapter):
             if not self._rest.api_available:
                 return AdapterResult.fail(error="REST API required to update extensions")
             # AMI puts back what FreePBX resets in Asterisk's database (E587).
-            result = await self._rest.update_extension(ext_number, data, astdb=self._ami)
+            astdb = self._ami if self._ami_set_up or self._ami.connected else None
+            result = await self._rest.update_extension(ext_number, data, astdb=astdb)
             said = (result or {}).get("message") or f"Extension {ext_number} updated"
             return AdapterResult.ok(data=result, message=said)
         except FreePBXReadOnlyError as exc:

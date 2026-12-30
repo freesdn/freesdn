@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import (
@@ -434,6 +434,13 @@ async def list_conversations(
         .limit(100)
     )
     convs = result.scalars().all()
+    # As the conversation itself counts them, the calls of tools too.
+    counts = await session.execute(
+        select(AIMessage.conversation_id, func.count())
+        .where(AIMessage.conversation_id.in_([c.id for c in convs]))
+        .group_by(AIMessage.conversation_id)
+    )
+    messages_in = dict(counts.tuples().all())
     # Serialize
     out = []
     for c in convs:
@@ -445,6 +452,7 @@ async def list_conversations(
                 model=c.model,
                 total_tokens=c.total_tokens,
                 created_at=c.created_at.isoformat(),
+                message_count=messages_in.get(c.id, 0),
             )
         )
     return out
@@ -891,8 +899,6 @@ async def get_governance_logs(
         raise HTTPException(status_code=403, detail="Requires ai.admin permission")
     if not current_user.organization_id:
         raise HTTPException(status_code=400, detail="Organization required")
-
-    from sqlalchemy import func
 
     from app.modules.ai.models import LLMCallLog
 

@@ -82,9 +82,15 @@ class _Firewall:
         # So many loads find the lock of OPNsense's own job taken: "ok", and no table filled.
         self.busy = 0
         self.job_runs_after: int | None = None  # that job fills the tables after so many looks
+        self.list_fails = 0  # so many reads of the list of aliases are answered with an error
+        self.tables_readable = True  # this key may read what is in them
+        self.updates: dict[str, int] = {}  # how often the entries of each table changed
 
     def job_of_every_minute(self) -> None:
         """OPNsense fills the tables of what is saved by itself (``update_tables.py``)."""
+        for name, entries in self.config["aliases"].items():
+            if entries != self.tables.get(name):
+                self.updates[name] = self.updates.get(name, 0) + 1
         self.tables = copy.deepcopy(self.config["aliases"])
 
     def timer_runs_out(self) -> None:
@@ -188,6 +194,9 @@ class _Firewall:
             self.config = copy.deepcopy(self.history[entry - 1])
             self._keep(path)
             body = {"status": "reverted"}
+        elif path == "/api/firewall/alias/searchItem" and self.list_fails:
+            self.list_fails -= 1
+            return httpx.Response(500, json={"errorMessage": "Unexpected error"})
         elif path == "/api/firewall/alias/searchItem":
             body = {
                 "rows": [
@@ -198,10 +207,13 @@ class _Firewall:
                         "type": "host",
                         "content": "\n".join(content),
                         "current_items": str(len(self.tables.get(name, []))),
+                        "last_updated": str(self.updates.get(name, 0)),
                     }
                     for name, content in self.config["aliases"].items()
                 ]
             }
+        elif path.startswith("/api/firewall/alias_util/list/") and not self.tables_readable:
+            return httpx.Response(403, json={"status": 403, "message": "Forbidden"})
         elif path.startswith("/api/firewall/alias_util/list/"):
             name = path.rsplit("/", 1)[1]
             body = {"rows": [{"ip": address} for address in self.tables.get(name, [])]}
@@ -395,6 +407,113 @@ async def test_a_load_that_filled_the_tables_is_asked_for_once(
     await _staged_load(box, before, monkeypatch)
 
     assert box.calls.count(RECONFIGURE) == 1
+
+
+def _restored_with(address: str) -> tuple[_Firewall, ConfigRestorePoint]:
+    """After a restore every alias of addresses may be a changed one. Twenty-two of them are not,
+    and ``bad_hosts``, listed behind them, gets ``address`` in the place of the one it has."""
+    same = {f"same_{number:02d}": ["192.0.2.1"] for number in range(22)}
+    box = _Firewall({"action": "pass", "source_net": "any"}, **same, bad_hosts=["192.0.2.7"])
+    box._keep("/api/core/backup/revert_backup/config-1796400000.0001.xml", "admin@192.0.2.5")
+    before = box.save(BLOCK_ALIAS, bad_hosts=[address], said="/api/firewall/alias/import")
+    return box, before
+
+
+async def test_an_alias_behind_the_twentieth_is_filled_before_freesdn_is_sure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1037: twenty tables are read before a load. The one that mattered came after them, and
+    was taken for one with nothing to fill: OPNsense left the load of the tables out, FreeSDN
+    kept it, and was out as soon as OPNsense's own job ran."""
+    box, before = _restored_with(FREESDN)
+    box.busy = 1
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    box.job_of_every_minute()
+    assert box.lets_freesdn_in()
+    assert box.config == box.history[1]
+    assert "put the configuration from before the change back" in caught.value.detail
+
+
+async def test_a_harmless_alias_behind_the_twentieth_is_loaded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1037: its table is looked at after the load, with those that were not read before."""
+    box, before = _restored_with("192.0.2.8")
+
+    await _staged_load(box, before, monkeypatch)
+
+    assert box.tables["bad_hosts"] == ["192.0.2.8"]
+    assert box.calls.count(RECONFIGURE) == 1
+    assert "/api/firewall/alias_util/list/bad_hosts" in box.calls
+
+
+async def test_a_list_that_could_not_be_read_before_the_load_is_no_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1037: the list of aliases was answered with an error right before the load. That counted
+    as "nothing to fill", so nobody looked whether the load of the tables had run."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=[FREESDN])
+    box.busy = box.list_fails = 1
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    box.job_of_every_minute()
+    assert box.lets_freesdn_in()
+    assert "put the configuration from before the change back" in caught.value.detail
+
+
+async def test_tables_nobody_could_look_at_are_not_reported_as_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1037: nothing is put back while FreeSDN gets in, but it does not say "loaded"."""
+    box = _Firewall({"action": "pass", "source_net": "any"})
+    before = box.save(BLOCK_ALIAS, bad_hosts=["192.0.2.7"])
+    box.list_fails = 99
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    assert "could not read whether OPNsense filled its alias tables" in caught.value.detail
+    assert box.config != box.history[0]
+
+
+@pytest.mark.parametrize("ran", ["192.0.2.7", None], ids=["one-in-the-place-of-another", "new"])
+async def test_a_key_that_may_read_no_table_sees_in_the_list_that_one_was_filled(
+    ran: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1037: such a key got no answer about any table, and nobody looked again."""
+    held = {"bad_hosts": [ran]} if ran else {}
+    box = _Firewall({"action": "pass", "source_net": "any"}, **held)
+    box.tables_readable = False
+    before = box.save(BLOCK_ALIAS, bad_hosts=[FREESDN], said="/api/firewall/alias/import")
+    box.busy = 1
+
+    with pytest.raises(HTTPException) as caught:
+        await _staged_load(box, before, monkeypatch)
+
+    assert box.lets_freesdn_in()
+    assert "put the configuration from before the change back" in caught.value.detail
+
+
+async def test_a_key_that_may_read_no_table_loads_them_as_often_as_it_may_need(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1037: nothing shows that a table was filled which holds the same as before. FreeSDN got
+    in after each of the loads, and the change is kept."""
+    held = {"bad_hosts": ["192.0.2.7"]}
+    box = _Firewall({"action": "pass", "source_net": "any"}, **held)
+    box.tables_readable = False
+    before = box.save(BLOCK_ALIAS, said="/api/firewall/alias/import", **held)
+
+    await _staged_load(box, before, monkeypatch)
+
+    assert box.calls.count(RECONFIGURE) == client_module._FILL_LOOKS
+    assert box.config != box.history[0]
 
 
 @pytest.mark.parametrize("entry", ["config-1796400000.0001.xml", ""])

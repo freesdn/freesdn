@@ -38,7 +38,7 @@ export function RefusedReceipt({ controllerId, receipt }: { controllerId: string
     <div role="alert" className="space-y-1 rounded border border-destructive/40 p-3 text-sm">
       <p className="font-medium text-destructive">{t('RefusedReceipt.title')}</p>
       {reason ? <p>{reason}</p> : change.isPending ? <p>{t('RefusedReceipt.loading')}</p> : <p>{t('RefusedReceipt.seePending')}</p>}
-      <p className="font-mono text-xs break-all">{receipt.change_id}</p>
+      <p className="font-mono text-xs wrap-anywhere">{receipt.change_id}</p>
     </div>
   );
 }

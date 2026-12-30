@@ -30,6 +30,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatBytes, formatSpeed, getPoeClassLabel, poeShare } from './_formatters';
+import { ReadState, type CardRead } from './ReadState';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 
@@ -83,11 +84,13 @@ export interface OverviewTabSwitch {
 export interface OverviewTabProps {
   selectedSwitch: OverviewTabSwitch;
   ports: OverviewTabPort[];
+  /** How the read of the ports went: "no port data" is only true once it answered. */
+  portsRead: CardRead;
   ledPending: boolean;
   onFlashLed: () => void;
 }
 
-export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: OverviewTabProps) {
+export function OverviewTab({ selectedSwitch, ports, portsRead, ledPending, onFlashLed }: OverviewTabProps) {
   const { t } = useTranslation('switches');
   const share = poeShare(selectedSwitch);
   // The server's own rule for the locator LED (devices.py).
@@ -189,7 +192,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
               <div className="text-center">
                 <div className="text-4xl font-bold tabular-nums">
                   {selectedSwitch.poe_used == null ? '-' : (
-                    <>{formatDecimal(selectedSwitch.poe_used, 1)}<span className="text-lg font-normal text-muted-foreground">W</span></>
+                    <>{formatDecimal(selectedSwitch.poe_used, 1)}<span className="text-lg font-normal text-muted-foreground"> W</span></>
                   )}
                 </div>
                 {selectedSwitch.poe_budget != null && (
@@ -254,7 +257,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
                               <span className="text-xs text-muted-foreground">({p.neighbor_device})</span>
                             )}
                           </div>
-                          <span className="font-medium tabular-nums">{formatDecimal((p.poe_power_draw || 0), 1)}W</span>
+                          <span className="font-medium tabular-nums">{formatDecimal((p.poe_power_draw || 0), 1)} W</span>
                         </div>
                       ))}
                     </div>
@@ -275,7 +278,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
             <CardDescription>{t('OverviewTab.traffic.description')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {ports.length > 0 ? (() => {
+            <ReadState read={portsRead}>{ports.length > 0 ? (() => {
               const totalTx = ports.reduce((sum, p) => sum + (p.tx_bytes || 0), 0);
               const totalRx = ports.reduce((sum, p) => sum + (p.rx_bytes || 0), 0);
               const topTraffic = ports
@@ -319,7 +322,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
               );
             })() : (
               <p className="text-sm text-muted-foreground">{t('OverviewTab.traffic.noData')}</p>
-            )}
+            )}</ReadState>
           </CardContent>
         </Card>
 
@@ -345,7 +348,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
                 { label: t('OverviewTab.device.site'), value: selectedSwitch.site_name },
                 { label: t('OverviewTab.device.vlans'), value: String(selectedSwitch.vlans_configured) },
                 { label: t('OverviewTab.device.clients'), value: String(selectedSwitch.connected_clients) },
-                { label: t('OverviewTab.device.fanStatus'), value: selectedSwitch.fan_status },
+                { label: t('OverviewTab.device.fanStatus'), value: selectedSwitch.fan_status && statusText(t, selectedSwitch.fan_status) },
                 { label: t('OverviewTab.device.status'), value: statusText(t, selectedSwitch.status) },
               ].filter((row) => row.value).map((row) => (
                 <div key={row.label} className="flex items-center justify-between text-sm">
@@ -421,7 +424,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
                         {p.poe_enabled && p.poe_power_draw && p.poe_power_draw > 0 ? (
                           <span className="flex items-center gap-1">
                             <Zap className="h-3.5 w-3.5 text-amber-500 fill-amber-500" /* PoE colour */ />
-                            {formatDecimal(p.poe_power_draw, 1)}W
+                            {formatDecimal(p.poe_power_draw, 1)} W
                             {getPoeClassLabel(p.poe_class) && (
                               <span className="text-[10px] px-1 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 font-medium">{getPoeClassLabel(p.poe_class)}</span>
                             )}

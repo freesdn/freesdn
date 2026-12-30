@@ -107,6 +107,7 @@ class DiscoveryService:
             Controller.is_active.is_(True),
             Controller.deleted_at.is_(None),
             Controller.no_pbx_pair(),
+            Controller.not_for_phones(),
         )
         if organization_id is not None:
             # Scope to the caller's org via the controller's Site, so a

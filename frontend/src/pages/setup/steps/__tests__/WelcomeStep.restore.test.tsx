@@ -56,6 +56,24 @@ async function openRecovery() {
     submit: screen.getByRole('button', { name: 'Restore this instance' }) };
 }
 
+describe('a card that stands alone has the page heading', () => {
+  it('the check of the system failed', async () => {
+    vi.mocked(setupApi.getWelcome).mockRejectedValue(new Error('down'));
+    renderWithProviders(<WelcomeStep onNext={vi.fn()} />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Error' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to check system requirements');
+  });
+
+  it('the notes after a restore', async () => {
+    const response = completeRecovery();
+    response.result.contributors[0].warnings = ['A controller came back without its login.'] as never;
+    vi.mocked(setupApi.restoreFromVault).mockResolvedValue(response as never);
+    const form = await openRecovery();
+    fireEvent.click(form.submit);
+    expect(await screen.findByRole('heading', { level: 1, name: 'The instance is restored' })).toBeInTheDocument();
+  });
+});
+
 describe('first-install recovery in the actual welcome screen', () => {
   it.each(['complete', 'false-success', 'empty', 'missing-report', 'missing-organization',
     'module-failure', 'record-errors', 'missing-core', 'preview-only'])(

@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiWlan {
@@ -89,6 +90,7 @@ export function UniFiWlansTab({
 }: UniFiWlansTabProps) {
   const queryClient = useQueryClient();
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_wlans.py).
   const mayWrite = useMayWrite('network:write');
   const { toast } = useToast();
@@ -165,7 +167,7 @@ export function UniFiWlansTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -180,7 +182,7 @@ export function UniFiWlansTab({
           <Label className="text-sm font-medium">
             {t('UniFiWlansTab.stageByWlanId')}
           </Label>
-          <Input aria-label={t('UniFiWlansTab.stageByWlanId')}
+          <Input verbatim aria-label={t('UniFiWlansTab.stageByWlanId')}
             placeholder={t('UniFiWlansTab.wlanIdPlaceholder')}
             value={manualWlanId}
             onChange={(e) => setManualWlanId(e.target.value)}
@@ -207,8 +209,8 @@ export function UniFiWlansTab({
               onClick={() =>
                 setConfirm({
                   kind: 'password',
-                  wlanId: manualWlanId,
-                  label: manualWlanId,
+                  wlanId: manualWlanId.trim(),
+                  label: manualWlanId.trim(),
                   psk: manualPsk,
                 })
               }
@@ -226,8 +228,8 @@ export function UniFiWlansTab({
               onClick={() =>
                 setConfirm({
                   kind: 'enable',
-                  wlanId: manualWlanId,
-                  label: manualWlanId,
+                  wlanId: manualWlanId.trim(),
+                  label: manualWlanId.trim(),
                   enabled: true,
                 })
               }
@@ -241,8 +243,8 @@ export function UniFiWlansTab({
               onClick={() =>
                 setConfirm({
                   kind: 'enable',
-                  wlanId: manualWlanId,
-                  label: manualWlanId,
+                  wlanId: manualWlanId.trim(),
+                  label: manualWlanId.trim(),
                   enabled: false,
                 })
               }
@@ -254,7 +256,7 @@ export function UniFiWlansTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiWlansTab.loadFailed')}{' '}
             {getApiErrorMessage(query.error, t('UniFiWlansTab.unknownError'))}
           </div>
@@ -290,6 +292,7 @@ export function UniFiWlansTab({
                   </div>
                   <div className="flex items-center gap-1">
                     <Button
+                      {...named(w.enabled ? t('UniFiWlansTab.actions.disable') : t('UniFiWlansTab.actions.enable'), label)}
                       size="sm"
                       variant="outline"
                       onClick={() =>

@@ -63,8 +63,10 @@ export function useDialogBehaviour<O extends Prevented, F extends Prevented>(
       if (!focusField || event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
       const field = firstVisibleField(event.target);
       if (!field) return;
-      event.preventDefault();
       field.focus({ preventScroll: true });
+      // A field in a fieldset that is off (read-only mode) takes no focus: then Radix places it, or the keyboard
+      // stayed on the page behind the dialog.
+      if (document.activeElement === field) event.preventDefault();
     },
     [reset, capture, onOpenAutoFocus, focusField],
   );

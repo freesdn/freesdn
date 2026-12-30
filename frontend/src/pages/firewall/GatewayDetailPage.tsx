@@ -11,6 +11,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { validatedAggregate } from './gateway-tabs/gatewayAggregateRead';
+import { connectionReason } from '@/lib/connectionReason';
 import { useAwaitedRead } from './gateway-tabs/useAwaitedRead';
 import { validatedSystemRead } from './gateway-tabs/gatewaySystemRead';
 import { GatewayLiveReadNotice, GatewayReadProblems } from './gateway-tabs/GatewayLiveReadNotice';
@@ -131,8 +132,9 @@ import { zonedTime } from '@/lib/zonedTime';
 import { statusText } from '@/lib/statusText';
 import { formatElapsedMs } from '@/lib/duration';
 import { passedTestToast } from './gatewayTestResultLine';
-import { hostOverrideName, reservationName } from './gateway-tabs/gatewayRowNames';
-import { gatewaySyncErrorText } from './gateway-tabs/gatewaySyncError';
+import { hostOverrideName, natRuleName, portForwardName, reservationName, ruleName } from './gateway-tabs/gatewayRowNames';
+import { gatewaySyncErrorText, syncSectionErrorsText } from './gateway-tabs/gatewaySyncError';
+import { serverNote } from './serverNote';
 
 // ─── Component ─────────────────────────────────────────────────────────
 
@@ -754,7 +756,7 @@ export default function GatewayDetailPage() {
       if (r.success) {
         toast(passedTestToast(t('GatewayDetailPage.toasts.connectionOk'), { ...r, hostname: r.hostname || gw?.host }));
       } else {
-        toast({ title: t('GatewayDetailPage.toasts.connectionFailed'), description: r.message, variant: 'destructive' });
+        toast({ title: t('GatewayDetailPage.toasts.connectionFailed'), description: connectionReason(t, r.message, gw?.vendor), variant: 'destructive' });
       }
       queryClient.invalidateQueries({ queryKey: ['gateways', id] });
     },
@@ -799,7 +801,7 @@ export default function GatewayDetailPage() {
         if (res === undefined) return;
         const r: GatewayWriteResponse = res.data;
         if (r.success) {
-          toast({ title: successMsg, description: r.message });
+          toast({ title: successMsg, description: serverNote(res) ?? undefined });
         } else {
           toast({ title: t('GatewayDetailPage.toasts.operationFailed'), description: r.message, variant: 'destructive' });
         }
@@ -819,7 +821,7 @@ export default function GatewayDetailPage() {
     onSuccess: (res) => {
       if (res === undefined) return;
       const r: GatewayWriteResponse = res.data;
-      toast({ title: r.success ? t('GatewayDetailPage.toasts.serviceUpdated') : t('GatewayDetailPage.toasts.failed'), description: r.message, variant: r.success ? 'default' : 'destructive' });
+      toast({ title: r.success ? t('GatewayDetailPage.toasts.serviceUpdated') : t('GatewayDetailPage.toasts.failed'), description: r.success ? serverNote(res) ?? undefined : r.message, variant: r.success ? 'default' : 'destructive' });
       queryClient.invalidateQueries({ queryKey: ['gateways', id, 'services'] });
     },
     onError: (err: any) => {
@@ -880,14 +882,14 @@ export default function GatewayDetailPage() {
 
   // Only a 404 means it does not exist; any other failure is a load error with a retry.
   if (gwError && !gw && !isNotFoundError(gwLoadError)) {
-    return <ErrorState error={gwLoadError} onRetry={() => void refetchGw()} />;
+    return <ErrorState error={gwLoadError} onRetry={() => void refetchGw()} back={{ label: t('GatewayDetailPage.notFound.back'), to: '/firewall/gateways' }} />;
   }
 
   if (!gw) {
     return (
       <div className="text-center py-20 space-y-4">
         <AlertCircle className="h-16 w-16 mx-auto text-muted-foreground" />
-        <h2 className="text-xl font-semibold">{t('GatewayDetailPage.notFound.title')}</h2>
+        <h1 className="text-xl font-semibold">{t('GatewayDetailPage.notFound.title')}</h1>
         <Button asChild variant="outline"><Link to="/firewall/gateways">
           <ArrowLeft className="h-4 w-4 mr-2" /> {t('GatewayDetailPage.notFound.back')}
         </Link></Button>
@@ -909,7 +911,7 @@ export default function GatewayDetailPage() {
   const services = servicesData?.data?.services ?? [];
 
   const syncLogColumns: DataTableColumn<any>[] = [
-    { id: 'started', header: t('GatewayDetailPage.syncLogColumns.started'), accessorKey: 'started_at', sortable: true, cell: (r: any) => (
+    { id: 'started', header: t('GatewayDetailPage.syncLogColumns.started'), accessorKey: 'started_at', sortable: true, className: 'min-w-32', cell: (r: any) => (
       <span className="text-sm">{formatDateTime(new Date(r.started_at))}</span>
     )},
     { id: 'status', header: t('GatewayDetailPage.syncLogColumns.status'), cell: (r: any) => (
@@ -921,14 +923,12 @@ export default function GatewayDetailPage() {
       <span className="text-sm">{r.duration_ms ? formatElapsedMs(r.duration_ms) : '-'}</span>
     )},
     { id: 'synced', header: t('GatewayDetailPage.syncLogColumns.itemsSynced'), accessorKey: 'items_synced' },
-    // No sync writes items_failed (the column read 0 on every row). A periodic sync that read the device but could not
+    // No sync writes items_failed (the column read 0 on every row). A periodic sync that could not read or could not
     // store a section names it in details.errors and leaves error empty, whatever its status: show the section then.
     { id: 'error', header: t('GatewayDetailPage.syncLogColumns.error'), accessorKey: 'error', cell: (r: any) => {
-      const sections = r.details && typeof r.details.errors === 'object' && r.details.errors ? Object.keys(r.details.errors) : [];
-      const text = r.error || (sections.length > 0
-        ? t('GatewayDetailPage.syncLogColumns.notStored', { sections: sections.map((k) => t(`GatewayDetailPage.syncSections.${k}`, { defaultValue: k })).join(', ') })
-        : '-');
-      return <span title={text} className="text-xs text-muted-foreground line-clamp-3 break-words max-w-xs">{text}</span>;
+      const parts = r.details && typeof r.details.errors === 'object' && r.details.errors ? syncSectionErrorsText(t, r.details.errors, r.details.not_stored) : '';
+      const text = r.error || parts || '-';
+      return <span title={text} className="text-xs text-muted-foreground line-clamp-3 break-words min-w-48 max-w-xs">{text}</span>;
     }},
   ];
 
@@ -937,7 +937,7 @@ export default function GatewayDetailPage() {
   const fwLogs = fwLogError || fwLogFetching ? null : parseGatewayLogInventory(fwLogData?.data, id ?? '', gw.vendor);
 
   const logColumns: DataTableColumn<GatewayLogEntry>[] = [
-    { id: 'timestamp', header: t('GatewayDetailPage.logColumns.time'), accessorKey: 'timestamp', sortable: true, cell: (r) => (
+    { id: 'timestamp', header: t('GatewayDetailPage.logColumns.time'), accessorKey: 'timestamp', sortable: true, className: 'min-w-32', cell: (r) => (
       // OPNsense's log times carry their offset: shown in the reader's time; a time with no zone stays as the box gave it.
       <span className="text-xs font-mono">{zonedTime(r.timestamp)}</span>
     )},
@@ -1504,7 +1504,7 @@ export default function GatewayDetailPage() {
             vendorLabel={vendorLabel}
             onAddRule={() => { setEditingRule(null); setShowRuleForm(true); }}
             onEditRule={(rule, vid) => { setEditingRule({ rule, vid }); setShowRuleForm(true); }}
-            onDeleteRule={(r, vid) => openDelete(t('GatewayDetailPage.resources.firewallRule'), r.description || r.descr || vid, (_, answer) => gatewayApi.deleteVendorRule(id!, vid, answer), ['firewall-rules'])}
+            onDeleteRule={(r, vid) => openDelete(t('GatewayDetailPage.resources.firewallRule'), ruleName(t, r), (_, answer) => gatewayApi.deleteVendorRule(id!, vid, answer), ['firewall-rules'])}
           />
         </TabsContent>
 
@@ -1521,8 +1521,8 @@ export default function GatewayDetailPage() {
             onEditNatRule={gw?.vendor === 'opnsense' ? (r) => { setEditingSnat(r); setShowSnatForm(true); } : undefined}
             onAddPortForward={() => { setEditingPortFwd(null); setShowPortFwdForm(true); }}
             onEditPortForward={(r) => { setEditingPortFwd(r); setShowPortFwdForm(true); }}
-            onDeleteNatRule={ifGatewayCan(gw?.vendor, 'sourceNat', (r, vid) => openDelete(t('GatewayDetailPage.resources.natRule'), r.description || vid, (confirmed) => gatewayApi.deleteSourceNATRule(id!, vid, confirmed), ['nat-rules']))}
-            onDeletePortForward={(r, vid) => openDelete(t('GatewayDetailPage.resources.portForward'), r.description || vid, () => gatewayApi.deletePortForward(id!, vid), ['port-forwards'])}
+            onDeleteNatRule={ifGatewayCan(gw?.vendor, 'sourceNat', (r, vid) => openDelete(t('GatewayDetailPage.resources.natRule'), natRuleName(t, r), (confirmed) => gatewayApi.deleteSourceNATRule(id!, vid, confirmed), ['nat-rules']))}
+            onDeletePortForward={(r, vid) => openDelete(t('GatewayDetailPage.resources.portForward'), portForwardName(t, r), () => gatewayApi.deletePortForward(id!, vid), ['port-forwards'])}
           />
         </TabsContent>
 
@@ -1537,8 +1537,8 @@ export default function GatewayDetailPage() {
             onAddWgPeer={() => { setEditingWgPeer(null); setShowWgPeerForm(true); }}
             onEditWgServer={gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense' ? (r) => { setEditingWgServer(r); setShowWgServerForm(true); } : undefined}
             onEditWgPeer={gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense' ? (r) => { setEditingWgPeer(r); setShowWgPeerForm(true); } : undefined}
-            onDeleteWgServer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardServer'), r.name || vid, (confirmed) => gatewayApi.deleteWireGuardServer(id!, vid, confirmed), ['wireguard'])}
-            onDeleteWgPeer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardPeer'), r.name || vid, (confirmed) => gatewayApi.deleteWireGuardPeer(id!, vid, confirmed), ['wireguard'])}
+            onDeleteWgServer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardServer'), r.name || vid, (confirmed) => gatewayApi.deleteWireGuardServer(id!, vid, confirmed), ['wireguard', 'wg-handshakes'])}
+            onDeleteWgPeer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardPeer'), r.name || vid, (confirmed) => gatewayApi.deleteWireGuardPeer(id!, vid, confirmed), ['wireguard', 'wg-handshakes'])}
             ovpnInstances={ovpnInstances}
             ovpnSessions={ovpnSessions}
             ovpnLoading={ovpnLoading}
@@ -1551,8 +1551,8 @@ export default function GatewayDetailPage() {
             ipsecLoading={ipsecLoading}
             ipsecStatusData={ipsecStatusData}
             onApplyIpsec={ifGatewayCan(gw?.vendor, 'ipsecApply', () => writeOp((confirmed) => gatewayApi.applyIPsecChanges(id!, confirmed), t('GatewayDetailPage.success.ipsecApplied'), ['ipsec', 'ipsec-status']))}
-            onConnectIpsec={(vid) => writeOp(() => gatewayApi.connectIPsecTunnel(id!, vid), t('GatewayDetailPage.success.tunnelConnected'), ['ipsec'])}
-            onDisconnectIpsec={(vid) => writeOp(() => gatewayApi.disconnectIPsecTunnel(id!, vid), t('GatewayDetailPage.success.tunnelDisconnected'), ['ipsec'])}
+            onConnectIpsec={(vid) => writeOp(() => gatewayApi.connectIPsecTunnel(id!, vid), t('GatewayDetailPage.success.tunnelConnecting'), ['ipsec', 'ipsec-status'])}
+            onDisconnectIpsec={(vid) => writeOp(() => gatewayApi.disconnectIPsecTunnel(id!, vid), t('GatewayDetailPage.success.tunnelDisconnecting'), ['ipsec', 'ipsec-status'])}
             tailscaleData={tailscaleData}
             tailscaleLoading={tailscaleLoading}
             tailscaleError={tailscaleError}

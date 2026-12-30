@@ -109,7 +109,7 @@ it('offers no change to an account that may only look', async () => {
     expect(await screen.findByText('Lobby kiosk')).toBeInTheDocument();
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-    await user.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+    await user.click(screen.getByRole('button', { name: 'Actions for Lobby kiosk' }));
     expect(await screen.findByRole('menuitem', { name: 'Block' })).toHaveAttribute('data-disabled');
     expect(screen.getByRole('menuitem', { name: 'View details' })).not.toHaveAttribute('data-disabled');
   } finally {
@@ -124,6 +124,13 @@ it('does not say that a client in the list was never seen when its first contact
   const sheet = await screen.findByRole('dialog');
   expect(within(sheet).getByText('First seen').parentElement).toHaveTextContent(/^First seen-$/);
   expect(within(sheet).queryByText('Never')).toBeNull();
+});
+
+// Side by side the two figures pushed "Last seen" under the row's menu on a 1440 pixel screen.
+it('puts the received and the sent traffic below each other until the screen is wide', { timeout: 20_000 }, async () => {
+  renderWithProviders(<NetworkClientsPage />);
+  const row = (await screen.findByText('Lobby kiosk')).closest('tr')!;
+  expect(within(row).getByText('10 B').parentElement).toHaveClass('flex-col', '2xl:flex-row', 'whitespace-nowrap');
 });
 
 describe('traffic the controller did not report', { timeout: 20_000 }, () => {

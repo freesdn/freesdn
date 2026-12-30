@@ -47,6 +47,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 interface UniFiPort {
@@ -140,6 +141,7 @@ export function UniFiSwitchTab({
   isActive,
 }: UniFiSwitchTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_switch.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -239,7 +241,7 @@ export function UniFiSwitchTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -297,13 +299,13 @@ export function UniFiSwitchTab({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="auto">auto</SelectItem>
-                  <SelectItem value="off">off</SelectItem>
+                  <SelectItem value="auto">{t('UniFiSwitchTab.poe.auto')}</SelectItem>
+                  <SelectItem value="off">{t('UniFiSwitchTab.poe.off')}</SelectItem>
                   {/* Value must be a literal the controller understands —
                       ``pasv24`` (passive 24V), NOT ``passv24``, which the
                       adapter's validate_poe_mode rejects with a 400. */}
-                  <SelectItem value="pasv24">passive 24V</SelectItem>
-                  <SelectItem value="passthrough">passthrough</SelectItem>
+                  <SelectItem value="pasv24">{t('UniFiSwitchTab.poe.pasv24')}</SelectItem>
+                  <SelectItem value="passthrough">{t('UniFiSwitchTab.poe.passthrough')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -313,8 +315,8 @@ export function UniFiSwitchTab({
               onClick={() =>
                 setConfirm({
                   kind: 'set_poe',
-                  mac,
-                  label: mac,
+                  mac: mac.trim(),
+                  label: mac.trim(),
                   port_idx: portIdx,
                   poe_mode: poeMode,
                 })
@@ -332,7 +334,7 @@ export function UniFiSwitchTab({
               <Label htmlFor="sw-profile" className="text-xs">
                 {t('UniFiSwitchTab.fields.profileId')}
               </Label>
-              <Input
+              <Input verbatim
                 id="sw-profile"
                 placeholder={t('UniFiSwitchTab.fields.profileIdPlaceholder')}
                 value={profileId}
@@ -346,8 +348,8 @@ export function UniFiSwitchTab({
               onClick={() =>
                 setConfirm({
                   kind: 'port_profile',
-                  mac,
-                  label: mac,
+                  mac: mac.trim(),
+                  label: mac.trim(),
                   port_idx: portIdx,
                   profile_id: profileId.trim(),
                 })
@@ -378,8 +380,8 @@ export function UniFiSwitchTab({
               onClick={() =>
                 setConfirm({
                   kind: 'update_port',
-                  mac,
-                  label: mac,
+                  mac: mac.trim(),
+                  label: mac.trim(),
                   port_idx: portIdx,
                   name: portName,
                 })
@@ -394,8 +396,8 @@ export function UniFiSwitchTab({
               onClick={() =>
                 setConfirm({
                   kind: 'power_cycle',
-                  mac,
-                  label: mac,
+                  mac: mac.trim(),
+                  label: mac.trim(),
                   port_idx: portIdx,
                 })
               }
@@ -408,7 +410,7 @@ export function UniFiSwitchTab({
         </div>
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiSwitchTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiSwitchTab.unknownError'))}
           </div>
@@ -446,9 +448,14 @@ export function UniFiSwitchTab({
                       </div>
                     </div>
                     <Button
+                      {...named(t('UniFiSwitchTab.actions.select'), label)}
                       size="sm"
                       variant="outline"
-                      onClick={() => setMac(sw.mac)}
+                      onClick={() => {
+                        setMac(sw.mac);
+                        // The form stands above the list, out of sight of a row further down.
+                        document.getElementById('sw-port')?.focus();
+                      }}
                       disabled={stageMut.isPending}
                     >
                       {t('UniFiSwitchTab.actions.select')}
@@ -460,12 +467,14 @@ export function UniFiSwitchTab({
                         <Badge
                           key={p.port_idx}
                           variant={p.up ? 'success' : 'secondary'}
+                          title={p.up === undefined ? undefined : t(`UniFiSwitchTab.status.${p.up ? 'up' : 'down'}`)}
                         >
                           {t('UniFiSwitchTab.portShort', { port: p.port_idx })}
                           {p.poe_enable ? ' · PoE' : ''}
                           {p.enable === false
                             ? ` · ${t('UniFiSwitchTab.status.disabled')}`
                             : ''}
+                          {p.up !== undefined && <span className="sr-only"> · {t(`UniFiSwitchTab.status.${p.up ? 'up' : 'down'}`)}</span>}
                         </Badge>
                       ))}
                     </div>

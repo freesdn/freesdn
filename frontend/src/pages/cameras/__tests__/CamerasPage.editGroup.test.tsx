@@ -137,3 +137,46 @@ it('has the group, its Edit and its Delete as three buttons beside each other', 
   await user.keyboard('{Enter}');
   expect((await screen.findAllByRole('button', { name: 'Parking' }))[0]).toHaveAttribute('aria-pressed', 'true');
 });
+
+it('offers no camera of a site the account may only look at, and leaves one that is in the group', async () => {
+  useAuthStore.setState({ user: { ...useAuthStore.getState().user!, role: 'site_admin', site_access: { s1: 'write', s2: 'read' } } as unknown as User });
+  FLEET.push(camera(901, 's2'));
+  try {
+    act(() => useSiteStore.setState({ selectedSiteId: null }));
+    const { user, dialog } = await openEdit();
+    await user.type(dialog.getByPlaceholderText(/Search/), 'Camera 90');
+    await waitFor(() => expect(dialog.getAllByRole('checkbox', { name: /Camera 90/ })).toHaveLength(2));
+    // Camera 90 of the own site, and 900 of the other one, which is a member; 901 is none.
+    expect(dialog.getByRole('checkbox', { name: /Camera 90$/ })).toBeEnabled();
+    expect(dialog.getByRole('checkbox', { name: /Camera 900$/ })).toBeDisabled();
+    expect(dialog.getByRole('checkbox', { name: /Camera 900$/ })).toBeChecked();
+  } finally {
+    FLEET.pop();
+  }
+});
+
+// E1590 (review of 2026-12-29): "Clear selection" also took out the cameras of a site one may only look at. Their boxes
+// are off, so they could not be put back, and the server refused the whole save.
+it('"Clear selection" keeps the cameras of a site the account may only look at, and says so', async () => {
+  useAuthStore.setState({ user: { ...useAuthStore.getState().user!, role: 'site_admin', site_access: { s1: 'write', s2: 'read' } } as unknown as User });
+  act(() => useSiteStore.setState({ selectedSiteId: null }));
+  const { user, dialog } = await openEdit();
+  await dialog.findByRole('checkbox', { name: /Camera 900$/ });
+  await user.click(dialog.getByRole('button', { name: 'Clear selection' }));
+  expect(dialog.getByText('1 selected')).toBeInTheDocument();
+  expect(dialog.getByRole('checkbox', { name: /Camera 900$/ })).toBeChecked();
+  // Nothing is left that it could clear, and the dialog says why one stays.
+  expect(dialog.getByText('Cameras of a site that you can only view stay in the group.')).toBeInTheDocument();
+  expect(dialog.queryByRole('button', { name: 'Clear selection' })).not.toBeInTheDocument();
+  await user.click(dialog.getByRole('button', { name: 'Update' }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect((writes[0].body as { remove_camera_ids: string[] }).remove_camera_ids.sort()).toEqual(['c1', 'c120']);
+});
+
+it('"Clear selection" takes out every camera for an account that may change them all', async () => {
+  const { user, dialog } = await openEdit();
+  await dialog.findByRole('checkbox', box('Camera 2'));
+  expect(dialog.queryByText(/that you can only view/)).not.toBeInTheDocument();
+  await user.click(dialog.getByRole('button', { name: 'Clear selection' }));
+  expect(dialog.getByText('0 selected')).toBeInTheDocument();
+});

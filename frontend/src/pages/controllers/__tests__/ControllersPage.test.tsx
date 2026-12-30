@@ -99,6 +99,17 @@ describe('ControllersPage bulk sync', () => {
     expect(vi.mocked(controllersApi.sync).mock.calls.map(([id]) => id)).toEqual(['a']);
   });
 
+  // Kept from before phones were refused as controllers. The server answers a sync with 409, so every run ended "partial".
+  it('leaves a Grandstream entry out, and says where phones belong', async () => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi.sync).mockResolvedValue({ data: {} } as never);
+    mount([row('a', 'HQ Omada', 'omada', 'connected'), row('b', 'Desk phone', 'grandstream', 'disconnected')]);
+    await selectAll(user);
+    await user.click(screen.getByRole('button', { name: 'Sync all' }));
+    await waitFor(() => expect(lastToast()?.description).toBe('Sync initiated for 1 controller. Left out because managed under VoIP: 1.'));
+    expect(vi.mocked(controllersApi.sync).mock.calls.map(([id]) => id)).toEqual(['a']);
+  });
+
   // The row that ties a PBX's pending changes to it has no login; the server refuses to sync or test it (409).
   it('leaves the row of a PBX out, and offers it neither a sync nor a test', async () => {
     const user = userEvent.setup();
@@ -128,6 +139,19 @@ describe('ControllersPage bulk delete', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByRole('heading', { name: 'Delete 2 controllers?' })).toBeInTheDocument();
     expect(within(dialog).getByText(/every device they manage/)).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['HQ Omada', 'Voice']);
+  });
+
+  it('says of each controller that stayed why it did', async () => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi.delete).mockImplementation(((id: string) => Promise.reject(refused(id === 'a' ? 'It is being read' : 'Access denied'))) as never);
+    mount();
+    await selectAll(user);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(notify.toast).toHaveBeenCalled());
+    expect(lastToast().title).toBe('No controller was deleted');
+    expect(lastToast().description).toBe('Deleted: 0. Not deleted: 2.\nHQ Omada: It is being read\nVoice: Access denied');
   });
 
   it('never says "successfully removed" when nothing was deleted', async () => {
@@ -258,7 +282,9 @@ it('goes by the access to each site, row by row', async () => {
     // Deleting it takes an "admin" level at the site.
     expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveAttribute('data-disabled');
     await user.keyboard('{Escape}');
-    await user.click(screen.getAllByRole('checkbox')[0]);
+    await user.click(screen.getByRole('checkbox', { name: 'Select HQ Omada' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Voice' }));
+    expect(screen.getByText('Your access does not cover every selected controller.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sync all' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
   } finally {

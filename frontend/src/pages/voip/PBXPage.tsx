@@ -11,6 +11,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { hostUrl } from '@/lib/hostUrl';
+import { connectionReason } from '@/lib/connectionReason';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, Link } from 'react-router-dom';
@@ -102,7 +103,7 @@ export default function PBXPage() {
 
   const [form, setForm] = useState({
     name: '', pbx_type: 'freepbx', ip_address: '', api_port: 443,
-    sip_port: 5060, description: '', api_username: '', api_password: '', api_key: '',
+    sip_port: 5060, description: '', api_username: '', api_password: '',
     // OAuth2 client_credentials for FreePBX 16+ Admin API → M2M app.
     // When both are filled in, the adapter prefers GraphQL + REST over
     // legacy AJAX (78 query fields, 105 mutations vs. ~4 endpoints).
@@ -188,7 +189,6 @@ export default function PBXPage() {
   const connection = {
     pbx_type: form.pbx_type, ip_address: form.ip_address, api_port: form.api_port,
     api_username: form.api_username || undefined, api_password: form.api_password || undefined,
-    api_key: form.api_key || undefined,
     api_client_id: form.api_client_id || undefined,
     api_client_secret: form.api_client_secret || undefined,
     verify_ssl: !form.tls_verify_disabled_acknowledged,
@@ -199,7 +199,7 @@ export default function PBXPage() {
     setForm({
       name: '', pbx_type: 'freepbx', ip_address: '', api_port: 443,
       sip_port: 5060, description: '',
-      api_username: '', api_password: '', api_key: '',
+      api_username: '', api_password: '',
       api_client_id: '', api_client_secret: '',
       tls_verify_disabled_acknowledged: false,
     });
@@ -223,7 +223,7 @@ export default function PBXPage() {
       api_port: form.api_port, sip_port: form.sip_port,
       description: form.description || undefined,
       api_username: form.api_username || undefined, api_password: form.api_password || undefined,
-      api_key: form.api_key || undefined, is_active: true,
+      is_active: true,
       api_client_id: form.api_client_id || undefined,
       api_client_secret: form.api_client_secret || undefined,
       tls_verify_disabled_acknowledged: form.tls_verify_disabled_acknowledged,
@@ -279,8 +279,9 @@ export default function PBXPage() {
       cell: (row) => <Badge variant="outline">{row.extension_count ?? 0}</Badge>,
     },
     {
-      id: 'last_sync',
-      header: t('PBXPage.columns.lastSynced'),
+      // `last_seen` moves with every contact, not only with a sync.
+      id: 'last_seen',
+      header: t('PBXPage.columns.lastContact'),
       cell: (row) => <span className="text-sm text-muted-foreground">{formatTimeAgo(row.last_seen)}</span>,
     },
     {
@@ -394,7 +395,7 @@ export default function PBXPage() {
       <ViewOnlyNote show={!mayWrite} />
 
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('PBXPage.errorBanner')}</span>
@@ -595,12 +596,7 @@ export default function PBXPage() {
                 <Input aria-label={t('PBXPage.dialog.fields.password')} type="password" autoComplete="new-password" placeholder="••••••••" value={form.api_password}
                   onChange={(e) => setForm({ ...form, api_password: e.target.value })} />
               </div>
-            </div>
-
-            <div className="grid gap-2">
-              <Label>{t('PBXPage.dialog.fields.apiKey')}</Label>
-              <Input aria-label={t('PBXPage.dialog.fields.apiKey')} type="password" autoComplete="new-password" placeholder={t('PBXPage.dialog.placeholders.apiKey')} value={form.api_key}
-                onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
+              <p className="col-span-2 text-xs text-muted-foreground">{t('PBXPage.dialog.loginHint')}</p>
             </div>
 
             {/* OAuth2 M2M client_credentials, FreePBX 16+ Admin API */}
@@ -609,7 +605,7 @@ export default function PBXPage() {
                 {t('PBXPage.dialog.oauth.heading')} <span className="font-normal text-muted-foreground">{t('PBXPage.dialog.oauth.optional')}</span>
               </div>
               <p className="text-xs text-muted-foreground">
-                {t('PBXPage.dialog.oauth.createAt')} <span className="font-mono">Admin → API → Applications → Machine-to-Machine app</span>.
+                {t('PBXPage.dialog.oauth.createAt')} <span className="font-mono">Connectivity → API → Applications → Machine-to-Machine app</span>.
                 {' '}{t('PBXPage.dialog.oauth.whenSet')}
               </p>
               <div className="grid grid-cols-2 gap-4">
@@ -657,7 +653,7 @@ export default function PBXPage() {
                     ? <CheckCircle className="h-5 w-5 text-success" />
                     : <XCircle className="h-5 w-5 text-destructive" />}
                   <div>
-                    <p className="text-sm font-medium">{testResult.message}</p>
+                    <p className="text-sm font-medium">{connectionReason(t, testResult.message, 'freepbx')}</p>
                     {testResult.response_time_ms && (
                       <p className="text-xs text-muted-foreground">
                         {t('PBXPage.test.responseTime', { ms: testResult.response_time_ms })}

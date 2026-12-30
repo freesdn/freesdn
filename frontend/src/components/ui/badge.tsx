@@ -5,7 +5,8 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../../lib/utils';
 
 const badgeVariants = cva(
-  'inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
+  // break-keep: a Chinese word of two characters broke in the middle of a narrow column.
+  'inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium break-keep transition-colors',
   {
     variants: {
       variant: {

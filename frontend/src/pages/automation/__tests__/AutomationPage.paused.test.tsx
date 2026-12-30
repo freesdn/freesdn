@@ -52,7 +52,7 @@ it('turns Run now off for a paused rule', async () => {
   const user = userEvent.setup();
   renderWithProviders(<AutomationPage />, { initialPath: '/automation' });
   const c = await card();
-  await user.click(within(c).getByRole('button', { name: 'More actions' }));
+  await user.click(within(c).getByRole('button', { name: /^More actions/ }));
   const run = await screen.findByRole('menuitem', { name: /Run now/ });
   expect(run).toHaveAttribute('data-disabled');
   expect(run).toHaveAttribute('title', expect.stringMatching(/paused rule cannot run/));
@@ -68,7 +68,7 @@ it('a rule whose conditions cannot be read is not sent to a save that would not 
     expect(within(c).getByText('Paused')).toBeInTheDocument();
     expect(within(c).getByText(/no event starts it\. Saving it on this page does not help/)).toBeInTheDocument();
     expect(within(c).queryByText(/until someone/)).toBeNull();
-    await user.click(within(c).getByRole('button', { name: 'More actions' }));
+    await user.click(within(c).getByRole('button', { name: /^More actions/ }));
     expect(await screen.findByRole('menuitem', { name: /Run now/ })).not.toHaveAttribute('data-disabled');
   } finally {
     paused = before;

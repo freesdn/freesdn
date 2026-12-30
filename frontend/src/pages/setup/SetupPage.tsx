@@ -5,15 +5,16 @@
  *
  * Responsive layout: full sidebar on md+, compact header on mobile.
  */
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { getApiErrorMessage } from '@/lib/api';
 import { setupApi } from '@/lib/setup-api';
 import { useAuthStore } from '@/stores/authStore';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
   CheckCircle,
@@ -89,13 +90,14 @@ export default function SetupPage() {
           return;
         }
         setLoading(false);
-      } catch (_err) {
-        setError(t('SetupPage.errors.checkStatus'));
+      } catch (err) {
+        // Right after an install the server may still be starting: say that, not only that the check failed.
+        setError(getApiErrorMessage(err));
         setLoading(false);
       }
     };
     checkStatus();
-  }, [t]);
+  }, []);
 
   // The server reports setup as complete as soon as the admin and the
   // organization exist, four steps before this wizard ends. After a reload the
@@ -113,6 +115,17 @@ export default function SetupPage() {
     }
     navigate('/login', { replace: true });
   }, [installed, loading, sessionChecked, isAuthenticated, user, adminId, stepsCompleted, currentStep, setCurrentStep, navigate]);
+
+  // The next step starts at its top, and a screen reader is told which one it is: the button that led there is gone.
+  const mainRef = useRef<HTMLElement>(null);
+  const shownStep = useRef(currentStep);
+  useEffect(() => {
+    if (shownStep.current === currentStep) return;
+    shownStep.current = currentStep;
+    if (!mainRef.current) return;
+    mainRef.current.scrollTop = 0;
+    mainRef.current.focus();
+  }, [currentStep]);
 
   const handleNext = () => {
     markStepCompleted(currentStep);
@@ -155,19 +168,19 @@ export default function SetupPage() {
 
   if (error) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+      <main className="min-h-screen flex items-center justify-center bg-background p-4">
         <Card className="max-w-md w-full">
           <CardHeader>
-            <CardTitle className="text-destructive">{t('SetupPage.errors.title')}</CardTitle>
+            <h1 className="text-lg font-semibold leading-tight tracking-tight text-destructive">{t('SetupPage.errors.title')}</h1>
           </CardHeader>
           <CardContent>
-            <p>{error}</p>
+            <p role="alert">{error}</p>
             <Button className="mt-4" onClick={() => window.location.reload()}>
               {t('SetupPage.actions.retry')}
             </Button>
           </CardContent>
         </Card>
-      </div>
+      </main>
     );
   }
 
@@ -215,7 +228,7 @@ export default function SetupPage() {
   );
 
   return (
-    <div className="h-screen bg-background flex flex-col md:flex-row overflow-hidden">
+    <div className="h-dvh bg-background flex flex-col md:flex-row overflow-hidden">
       {/* ===== Mobile header ===== */}
       <header className="md:hidden bg-card border-b border-border px-4 py-3">
         <div className="flex items-center justify-between">
@@ -268,7 +281,7 @@ export default function SetupPage() {
                 <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-primary to-primary/80 flex items-center justify-center shadow-lg shadow-primary/20">
                   <Network className="h-5 w-5 text-primary-foreground" />
                 </div>
-                <h1 className="text-xl font-bold text-primary">FreeSDN</h1>
+                <p className="text-xl font-bold text-primary">FreeSDN</p>
               </div>
               <p className="text-sm text-muted-foreground mt-1">{t('SetupPage.header.wizard')}</p>
             </div>
@@ -284,7 +297,7 @@ export default function SetupPage() {
             <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-primary to-primary/80 flex items-center justify-center shadow-lg shadow-primary/20">
               <Network className="h-5 w-5 text-primary-foreground" />
             </div>
-            <h1 className="text-2xl font-bold text-primary">FreeSDN</h1>
+            <p className="text-2xl font-bold text-primary">FreeSDN</p>
           </div>
           <p className="text-sm text-muted-foreground mt-1">{t('SetupPage.header.wizard')}</p>
           {environment && (
@@ -316,7 +329,12 @@ export default function SetupPage() {
       </aside>
 
       {/* ===== Main content ===== */}
-      <main className="flex-1 overflow-auto">
+      <main
+        ref={mainRef}
+        tabIndex={-1}
+        aria-label={t(`SetupPage.steps.${currentStepMeta.nameKey}.name`)}
+        className="flex-1 overflow-auto focus:outline-none"
+      >
         <div className="max-w-2xl mx-auto p-6 md:p-8 min-h-full">
           <StepContent
             step={currentStep}

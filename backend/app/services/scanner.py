@@ -146,6 +146,7 @@ class ScanProgress:
 
     scan_id: str
     started_at: datetime
+    completed_at: datetime | None = None
     status: ScanStatus = ScanStatus.RUNNING
 
     total_hosts: int = 0
@@ -495,7 +496,9 @@ def expand_targets(targets: list[str], exclude: list[str] | None = None) -> set[
             ipobj = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
-        if ip_str in _metadata or any(getattr(ipobj, p, False) for p in _blocked_props):
+        # ``::ffff:192.0.2.1`` is the host 192.0.2.1.
+        ipobj = getattr(ipobj, "ipv4_mapped", None) or ipobj
+        if str(ipobj) in _metadata or any(getattr(ipobj, p, False) for p in _blocked_props):
             logger.warning("Dropping SSRF-blocked scan target: %s", ip_str)
             continue
         safe.add(ip_str)
@@ -1098,8 +1101,9 @@ class NetworkScanner:
         self._progress.status = (
             ScanStatus.COMPLETED if not self._cancelled else ScanStatus.CANCELLED
         )
+        self._progress.completed_at = datetime.now(UTC)
         self._progress.elapsed_seconds = (
-            datetime.now(UTC) - self._progress.started_at
+            self._progress.completed_at - self._progress.started_at
         ).total_seconds()
         self._progress.discovered_hosts = len(discovered)
         self._progress.hosts_found = list(discovered.keys())

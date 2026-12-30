@@ -87,8 +87,12 @@ def _role_map(gw):
 
 
 def _brain_inputs(tag: int):
-    gw = SimpleNamespace(id=uuid4(), deleted_at=None, sync_enabled=True)
-    vlan = SimpleNamespace(id=uuid4(), vlan_id=tag, dhcp_enabled=True)
+    gw = SimpleNamespace(
+        id=uuid4(), name="gw", vendor="opnsense", deleted_at=None, sync_enabled=True
+    )
+    vlan = SimpleNamespace(
+        id=uuid4(), vlan_id=tag, name=f"v{tag}", subnet=f"10.0.{tag}.0/24", dhcp_enabled=True
+    )
     scope = SimpleNamespace(
         id=uuid4(),
         vlan_id=vlan.id,
@@ -167,10 +171,13 @@ async def test_dhcp_answering_static_hosts_where_a_rule_suppresses_it_is_seen(de
 
 
 async def test_a_scope_answering_static_hosts_only_does_not_serve_a_brain(device) -> None:
+    """It was "missing" (review of 12-29): a server is there, and a reapply, which that
+    event offered, is refused by it."""
     device["adapter"] = _Adapter([{**_OPT1, "enabled": False, "answers": True}])
     gw, scope, vlan = _brain_inputs(20)
     [event] = await DriftService(_DB([gw], [scope], [vlan]))._check_brain_dhcp(_role_map(gw))
-    assert event.drift_type == DriftType.RESOURCE_MISSING
+    assert event.drift_type == DriftType.RESOURCE_MODIFIED
+    assert "to its static hosts only" in event.message
 
 
 async def test_a_rule_for_another_interface_sees_nothing(device) -> None:

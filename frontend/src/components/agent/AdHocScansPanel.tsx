@@ -48,7 +48,7 @@ interface Props {
 }
 
 export function AdHocScansPanel({ agentId }: Props) {
-  const { t } = useTranslation('common');
+  const { t } = useTranslation(['common', 'agents']);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -143,6 +143,7 @@ export function AdHocScansPanel({ agentId }: Props) {
                   ? (result.devices as unknown[]).length
                   : undefined);
               const targets = (task.task_data?.targets as string[]) || [];
+              const what = [scanTypeText(t, (task.task_data?.scan_type as string) || 'quick'), ...targets].join(', ');
               return (
                 <TableRow key={task.id}>
                   <TableCell>
@@ -186,7 +187,8 @@ export function AdHocScansPanel({ agentId }: Props) {
                     {task.started_at ? (
                       <span title={formatDateTime(new Date(task.started_at))}>
                         <Clock className="h-3 w-3 inline mr-1" />
-                        {formatDateTime(new Date(task.started_at), 'time')}
+                        {/* The list goes back weeks: with the time alone, a scan of 12 December looked like one of today. */}
+                        {formatDateTime(new Date(task.started_at))}
                       </span>
                     ) : (
                       '-'
@@ -194,7 +196,14 @@ export function AdHocScansPanel({ agentId }: Props) {
                   </TableCell>
                   <TableCell>
                     {isRunning ? (
-                      <div className="w-24 bg-muted rounded h-1.5 overflow-hidden">
+                      <div
+                        role="progressbar"
+                        aria-label={t('AdHocScansPanel.columns.progress')}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={task.progress || 0}
+                        className="w-24 bg-muted rounded h-1.5 overflow-hidden"
+                      >
                         <div
                           className="h-full bg-info transition-all"
                           style={{ width: `${task.progress || 0}%` }}
@@ -205,15 +214,19 @@ export function AdHocScansPanel({ agentId }: Props) {
                         {formatPercent(task.progress || 0)}
                       </span>
                     )}
+                    {task.status === 'failed' && task.error_message && (
+                      <p className="mt-1 min-w-40 text-xs text-destructive [overflow-wrap:anywhere]">{task.error_message}</p>
+                    )}
                   </TableCell>
                   <TableCell>
-                    <Badge variant="outline">{total ?? 0}</Badge>
+                    <Badge variant="outline">{total ?? '-'}</Badge>
                   </TableCell>
                   <TableCell className="text-right">
                     {isRunning ? (
                       <Button
                         size="sm"
                         variant="ghost"
+                        aria-label={t('agents:rowAction', { action: t('AdHocScansPanel.actions.cancel'), name: what })}
                         onClick={() => cancelMutation.mutate(task.id)}
                         disabled={!mayWrite || cancelMutation.isPending}
                       >

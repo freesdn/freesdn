@@ -7,8 +7,18 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 
+.demo-mode {
+  --demo-banner: 4.25rem;
+  @media (width >= 640px) {
+    --demo-banner: 2.75rem;
+  }
+}
 .demo-mode body {
-  padding-bottom: 2.5rem;
+  padding-bottom: var(--demo-banner);
+}
+/* The menu ends above the banner: its last entries lay under it. */
+.demo-mode .sidebar-frame {
+  padding-bottom: var(--demo-banner);
 }
 
 /* The demo banner is fixed at the bottom of the screen (65 px on a phone, 43 px on a desktop) and covered what floats
@@ -22,12 +32,19 @@
 
 /* The notices have their distance inside, and scroll: up to the top of the screen, not past it. */
 .demo-mode .toast-stack {
-  --demo-banner: 4.25rem;
   bottom: var(--demo-banner);
   max-height: calc(100dvh - var(--demo-banner));
-  @media (width >= 640px) {
-    --demo-banner: 2.75rem;
-  }
+}
+
+/* Dialogs and side panels end above the banner too: it covered their last button on a phone. */
+.demo-mode .dialog-content {
+  top: calc((100dvh - var(--demo-banner)) / 2);
+  max-height: min(100dvh - var(--demo-banner) - 1rem, 90dvh);
+}
+.demo-mode .sheet-content {
+  bottom: var(--demo-banner);
+  height: auto;
+  max-height: calc(100dvh - var(--demo-banner));
 }
 
 /* Source detection (replaces content[] in tailwind.config.ts) */
@@ -173,6 +190,18 @@
    ══════════════════════════════════════════════════════════════ */
 
 /* Glassmorphism utility classes - Theme aware */
+/* A field in a row of fields: label, input and hint share their lines with the field beside it. One label that needs two
+   lines (Spanish) pushed its own input below its neighbour's. Give the row `gap-x-3` and no row gap of its own. */
+@utility field-cell {
+  display: grid;
+  grid-row: span 3 / span 3;
+  grid-template-rows: subgrid;
+
+  & > label {
+    align-self: end;
+  }
+}
+
 @utility glass {
   background: var(--glass-bg);
   backdrop-filter: blur(12px);
@@ -482,6 +511,19 @@
   :where(table),
   :where(.text-xl, .text-2xl, .text-3xl, .text-4xl, .text-5xl, .text-6xl):where(.font-bold, .font-semibold) {
     font-variant-numeric: tabular-nums;
+  }
+
+  /*
+    Chinese may break after every character, so in a narrow table a heading such as "下一地址池" stood on five lines.
+    Kept in one piece; Latin text is not touched by this.
+  */
+  th {
+    word-break: keep-all;
+  }
+
+  /* An icon beside a long text in a narrow row was squeezed, on the dashboard to nothing. It keeps its size. */
+  svg.lucide {
+    flex-shrink: 0;
   }
 
   /*
@@ -1060,6 +1102,11 @@
   z-index: 1;
   background-color: var(--surface, hsl(var(--background)));
 }
+/* A field or button that takes the focus is scrolled into view, and the pinned column covered it there. */
+[data-x-overflow] > table:has(.ui-actions-col) > tbody > tr > td:not(.ui-actions-col) :is(a[href], button, input, select, textarea),
+[data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr > td:not(:last-child) :is(a[href], button, input, select, textarea) {
+  scroll-margin-right: 7rem;
+}
 /* The edge is drawn by a pseudo-element: these tables collapse their borders, and a cell in a collapsed-border table
    paints no box-shadow, so the old shadow never showed. A border-coloured line, and a soft shade over the rows that
    pass under the column. */
@@ -1101,6 +1148,17 @@
     :is(button, a[href]):has(> svg)
     > svg {
     margin: 0;
+  }
+  /* Three buttons and more still took half of the phone: Fabric's five cut every connection's name. Two in a row. */
+  :is(
+      [data-x-overflow] > table > tbody > tr > .ui-actions-col,
+      [data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr > td:last-child
+    )
+    > div:has(> :nth-child(3)) {
+    flex-wrap: wrap;
+    width: min-content;
+    min-width: 5rem;
+    margin-left: auto;
   }
   /* A fixed width (/fabric's w-[300px]) would keep the column wide once the labels are gone. */
   [data-x-overflow] > table > :is(thead, tbody) > tr > .ui-actions-col {

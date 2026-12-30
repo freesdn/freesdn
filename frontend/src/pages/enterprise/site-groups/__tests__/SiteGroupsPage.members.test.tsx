@@ -126,9 +126,7 @@ it('offers no change to an account that may only look', async () => {
     await user.click(sites);
     const dialog = await screen.findByRole('dialog', { name: 'Sites in Campus' });
     expect(await within(dialog).findByRole('button', { name: 'Remove Headquarters from the group' })).toBeDisabled();
-    await user.click(within(dialog).getByRole('combobox', { name: 'Site' }));
-    await user.click(await screen.findByRole('option', { name: 'Annex' }));
-    expect(within(dialog).getByRole('button', { name: 'Add site' })).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: 'Add site' })).not.toBeInTheDocument();
   } finally {
     useAuthStore.setState({ user: before });
   }

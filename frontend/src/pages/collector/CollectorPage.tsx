@@ -325,7 +325,7 @@ export default function CollectorPage() {
                 void refetchStats();
                 if (canConfigure) { void refetchStatus(); void refetchConfig(); }
               }}
-              disabled={logsLoading}
+              busy={logsLoading}
             >
               <RefreshCw className={`mr-2 h-4 w-4 ${logsLoading ? 'animate-spin' : ''}`} />
               {t('CollectorPage.actions.refresh')}
@@ -346,7 +346,7 @@ export default function CollectorPage() {
       />
 
       {hasQueryError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('CollectorPage.errors.partialLoad')}</span>
@@ -436,7 +436,7 @@ export default function CollectorPage() {
                 <p className="text-sm font-medium">{t('CollectorPage.config.snmpTrap')}</p>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.port')}</Label>
-                  <IntegerInput aria-label={t('CollectorPage.config.port')} min={1} max={65535}
+                  <IntegerInput aria-label={t('CollectorPage.config.portOf', { name: t('CollectorPage.config.snmpTrap') })} min={1} max={65535}
                     value={configDraft.snmp_port ?? config.snmp_port}
                     onValueChange={(n) =>
                       setConfigDraft((d) => ({ ...d, snmp_port: n }))
@@ -464,7 +464,7 @@ export default function CollectorPage() {
                 <p className="text-sm font-medium">{t('CollectorPage.config.syslog')}</p>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.port')}</Label>
-                  <IntegerInput aria-label={t('CollectorPage.config.port')} min={1} max={65535}
+                  <IntegerInput aria-label={t('CollectorPage.config.portOf', { name: t('CollectorPage.config.syslog') })} min={1} max={65535}
                     value={configDraft.syslog_port ?? config.syslog_port}
                     onValueChange={(n) =>
                       setConfigDraft((d) => ({ ...d, syslog_port: n }))
@@ -476,7 +476,7 @@ export default function CollectorPage() {
                 <p className="text-sm font-medium">{t('CollectorPage.config.netflow')}</p>
                 <div className="space-y-1">
                   <Label className="text-xs">{t('CollectorPage.config.port')}</Label>
-                  <IntegerInput aria-label={t('CollectorPage.config.port')} min={1} max={65535}
+                  <IntegerInput aria-label={t('CollectorPage.config.portOf', { name: t('CollectorPage.config.netflow') })} min={1} max={65535}
                     value={configDraft.netflow_port ?? config.netflow_port}
                     onValueChange={(n) =>
                       setConfigDraft((d) => ({ ...d, netflow_port: n }))
@@ -577,6 +577,7 @@ export default function CollectorPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-1">
+              {!statsData.by_severity?.length && <p className="text-xs text-muted-foreground">{t('CollectorPage.stats.none')}</p>}
               {/* Syslog has eight: cut at six, the rarest were missing, often the emergencies. */}
               {(statsData.by_severity ?? []).map((s) => (
                 <div key={s.severity} className="flex items-center justify-between">
@@ -593,6 +594,7 @@ export default function CollectorPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-1">
+              {!statsData.top_sources?.length && <p className="text-xs text-muted-foreground">{t('CollectorPage.stats.none')}</p>}
               {(statsData.top_sources ?? []).slice(0, 5).map((s) => (
                 <div key={s.source_ip} className="flex justify-between text-xs">
                   <span className="font-mono">{s.source_ip}</span>
@@ -657,7 +659,7 @@ export default function CollectorPage() {
                       <SeverityBadge severity={log.severity} />
                     </TableCell>
                     <TableCell className="text-xs font-mono">{log.source_ip}</TableCell>
-                    <TableCell className="min-w-60 max-w-0 truncate text-sm text-muted-foreground max-sm:whitespace-normal max-sm:break-words">
+                    <TableCell className="min-w-60 text-sm text-muted-foreground whitespace-normal [overflow-wrap:anywhere]">
                       {log.hostname && (
                         <span className="mr-2 font-medium text-foreground">{log.hostname}</span>
                       )}

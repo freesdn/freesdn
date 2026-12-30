@@ -47,6 +47,9 @@ import { useRememberedState } from '@/hooks/useRememberedState';
 import { pollUntilFinal } from '@/lib/api/liveRead';
 import { ruleVerdict } from '@/lib/ruleAction';
 import { statusText } from '@/lib/statusText';
+import { useRowButtonName } from '../rowButtonName';
+import { BuiltInBadge } from './BuiltInBadge';
+import { isBuiltIn } from './builtIn';
 const enc = encodeURIComponent;
 
 // Writable resource kinds map to a URL segment + a singular feature
@@ -85,19 +88,18 @@ interface UniFiFirewallResponse {
   fetched_at: string;
 }
 
-// The zone matrix is a grid keyed by source → destination zone with an
-// allow/deny verdict per cell. The exact shape is adapter-defined; we
-// render it defensively as a list of source-zone rows.
+// The zone matrix as the controller sends it (lab Network 11.1.61): a row per source zone, and in `data` an entry per
+// destination zone, which has the ID of that zone only.
 interface UniFiZoneMatrixCell {
-  to_zone?: string;
-  to_zone_id?: string;
+  _id?: string;
   action?: string;
-  allowed?: boolean;
+  policy_count?: number;
 }
 interface UniFiZoneMatrixRow {
-  zone?: string;
-  zone_id?: string;
-  cells?: UniFiZoneMatrixCell[];
+  _id?: string;
+  name?: string;
+  zone_key?: string;
+  data?: UniFiZoneMatrixCell[];
 }
 interface UniFiZoneMatrixResponse {
   controller_id: string;
@@ -161,6 +163,7 @@ export function UniFiFirewallTab({
   isActive,
 }: UniFiFirewallTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_firewall.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -234,6 +237,7 @@ export function UniFiFirewallTab({
 
   const entries = listQuery.data?.data?.items ?? [];
   const matrixRows = matrixQuery.data?.data?.items ?? [];
+  const zoneName = (row: UniFiZoneMatrixRow | undefined) => row?.name || row?.zone_key || row?._id;
   const count = isMatrix ? matrixRows.length : entries.length;
   const canStage = name.trim().length > 0;
 
@@ -255,7 +259,7 @@ export function UniFiFirewallTab({
           variant="outline"
           size="sm"
           onClick={() => activeQuery.refetch()}
-          disabled={activeQuery.isFetching}
+          busy={activeQuery.isFetching}
         >
           {activeQuery.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -359,7 +363,7 @@ export function UniFiFirewallTab({
         )}
 
         {activeQuery.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiFirewallTab.loadError')}{' '}
             {getApiErrorMessage(activeQuery.error, t('UniFiFirewallTab.unknownError'))}
           </div>
@@ -379,23 +383,24 @@ export function UniFiFirewallTab({
             <ul className="space-y-2">
               {matrixRows.map((row, i) => (
                 <li
-                  key={row.zone_id || row.zone || i}
+                  key={row._id || i}
                   className="border border-border rounded-lg p-3"
                 >
                   <div className="text-sm font-medium">
-                    {row.zone || row.zone_id || t('UniFiFirewallTab.unnamed')}
+                    {zoneName(row) || t('UniFiFirewallTab.unnamed')}
                   </div>
                   <div className="mt-1 flex flex-wrap gap-1">
-                    {(row.cells ?? []).map((cell, j) => {
-                      const verdict = cell.allowed == null ? ruleVerdict(cell.action) : cell.allowed ? 'allow' : 'deny';
+                    {(row.data ?? []).map((cell, j) => {
+                      const verdict = ruleVerdict(cell.action);
                       return (
                         <Badge
-                          key={cell.to_zone_id || cell.to_zone || j}
+                          key={cell._id || j}
                           variant={verdict === 'allow' ? 'success' : verdict === 'deny' ? 'destructive' : 'outline'}
                         >
-                          {cell.to_zone || cell.to_zone_id || '?'}
+                          {zoneName(matrixRows.find((r) => r._id === cell._id)) || cell._id || '?'}
                           {': '}
                           {verdict === 'other' ? statusText(t, cell.action) : t(`UniFiFirewallTab.matrix.${verdict}`)}
+                          {cell.policy_count ? ` · ${t('UniFiFirewallTab.matrix.policyCount', { count: cell.policy_count })}` : ''}
                         </Badge>
                       );
                     })}
@@ -431,7 +436,8 @@ export function UniFiFirewallTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button aria-label={t('common:delete')}
+                    {isBuiltIn(e) ? <BuiltInBadge /> : (
+                    <Button {...named(t('common:delete'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() =>
@@ -447,6 +453,7 @@ export function UniFiFirewallTab({
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
+                    )}
                   </div>
                 </li>
               );

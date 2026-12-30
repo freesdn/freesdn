@@ -163,8 +163,8 @@ it('offers no change to an account that may only look', async () => {
     await screen.findByText('Core switch');
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-    for (const button of screen.getAllByRole('button', { name: 'Transition' })) expect(button).toBeDisabled();
-    await user.click(within(rowOf('Core switch')).getByRole('button', { name: 'History' }));
+    for (const button of screen.getAllByRole('button', { name: /^Transition / })) expect(button).toBeDisabled();
+    await user.click(within(rowOf('Core switch')).getByRole('button', { name: /^History of / }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
   } finally {
     useAuthStore.setState({ user: before });

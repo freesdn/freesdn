@@ -170,6 +170,16 @@ def prune_backups_option(**keeps: Any) -> str | None:
     return ",".join(parts) or None
 
 
+#: Why Proxmox did not begin to delete a guest (``client._DELETE_REFUSALS``).
+_DELETE_REFUSED = {
+    "HA": "The guest is in high availability. Take it out of HA first",
+    "REPLICATION": "The guest has a replication job. Remove that first",
+    "PROTECTED": "The guest is protected against removal in Proxmox",
+    "RUNNING": "The guest is running. Stop it first",
+    "LOCKED": "Another task has the guest locked. Wait until it is done",
+}
+
+
 def _api_failure(exc: BaseException) -> AdapterResult:
     """A refused call's result: the missing privilege when Proxmox named one.
 
@@ -182,6 +192,9 @@ def _api_failure(exc: BaseException) -> AdapterResult:
     agent = getattr(exc, "guest_agent", None)
     if isinstance(agent, str) and agent in GUEST_AGENT_REFUSED:
         return AdapterResult.fail(GUEST_AGENT_REFUSED[agent], error_code=agent)
+    kept = getattr(exc, "delete_refused", None)
+    if isinstance(kept, str) and kept in _DELETE_REFUSED:
+        return AdapterResult.fail(f"{_DELETE_REFUSED[kept]}. Nothing was deleted")
     privilege = getattr(exc, "missing_privilege", None)
     if isinstance(privilege, str) and privilege:
         acl_path = getattr(exc, "acl_path", None)
@@ -585,7 +598,11 @@ class ProxmoxAdapter(BaseAdapter):
             raise
 
     async def test_connection(self) -> AdapterResult:
-        """Test connection by fetching cluster status."""
+        """Test connection by fetching cluster status.
+
+        A failure is told in the fixed sentences of the controller pages: with an API
+        token connecting sends nothing, so a refusal shows only here, and the class name
+        alone told nobody that the token is wrong (E1787)."""
         try:
             client = ProxmoxClient(self._config, transport=self._transport)
             async with client:
@@ -594,7 +611,9 @@ class ProxmoxAdapter(BaseAdapter):
                     return AdapterResult.ok({"status": "connected", "cluster": data})
                 return AdapterResult.fail("No data returned from cluster status")
         except ProxmoxApiError as e:
-            return AdapterResult.fail(failure_name(e), error_code="CONNECTION_ERROR")
+            from app.services.connection_error_hint import connection_error_hint
+
+            return AdapterResult.fail(connection_error_hint(e), error_code="CONNECTION_ERROR")
         except Exception as e:
             return AdapterResult.fail(failure_name(e), error_code="UNEXPECTED_ERROR")
 

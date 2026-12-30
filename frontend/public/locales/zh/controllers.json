@@ -1,6 +1,7 @@
 {
   "ControllerDetailPage": {
     "pbxPair": "此 PBX 在 VoIP 中管理，其登录信息也保存在那里。此条目仅用于关联它的待处理更改，因此无法在这里同步或测试。",
+    "autoSyncOff": "自动同步已关闭，FreeSDN 不会自行查询此控制器。此处显示的是上次同步时的状态。",
     "common": {
       "notAvailable": "不适用",
       "enabled": "已启用",
@@ -30,7 +31,8 @@
       "successful": "连接成功",
       "failed": "连接失败",
       "failedMessage": "连接测试失败",
-      "version": "版本：{{version}}"
+      "version": "版本：{{version}}",
+      "label": "连接测试"
     },
     "toast": {
       "syncFailed": {
@@ -62,7 +64,7 @@
       "memory": "内存",
       "disk": "磁盘",
       "uptime": "运行时间",
-      "unavailable": "此控制器版本无法提供运行状况指标。",
+      "unavailable": "此控制器未提供 CPU、内存或运行时间数据。",
       "loadError": "无法读取控制器的运行状况。"
     },
     "breakdown": {
@@ -111,7 +113,12 @@
       "empty": {
         "title": "尚未发现任何设备",
         "description": "运行同步以发现此控制器管理的设备。",
-        "action": "运行发现"
+        "action": "运行发现",
+        "none": "没有设备",
+        "pbx": "此条目不会同步任何内容。话机列在 VoIP 下。",
+        "firewall": "防火墙有自己的页面。没有通过它发现其他设备。",
+        "afterSync": "上次同步未在此控制器上发现设备。",
+        "openGateway": "打开防火墙页面"
       }
     },
     "firmware": {
@@ -122,6 +129,7 @@
       "needsUpgradeOne": "{{count}} 台需要升级",
       "needsUpgradeOther": "{{count}} 台需要升级",
       "empty": "无可用的固件数据。运行同步以收集固件信息。",
+      "emptyNone": "没有设备，因此没有可比较的固件版本。",
       "columns": {
         "device": "设备",
         "currentVersion": "当前版本",
@@ -173,7 +181,8 @@
       "confirmTitle": "删除控制器 \"{{name}}\"？",
       "confirmBody_one": "FreeSDN 将停止管理它，并从 FreeSDN 中移除其 {{count}} 台设备。控制器本身不会有任何更改。",
       "confirmBody_other": "FreeSDN 将停止管理它，并从 FreeSDN 中移除其 {{count}} 台设备。控制器本身不会有任何更改。",
-      "confirmBodyNoCount": "FreeSDN 将停止管理它，并从 FreeSDN 中移除它管理的所有设备。控制器本身不会有任何更改。"
+      "confirmBodyNoCount": "FreeSDN 将停止管理它，并从 FreeSDN 中移除它管理的所有设备。控制器本身不会有任何更改。",
+      "needsDelete": "您的角色无权删除控制器。"
     },
     "copyValue": "复制{{label}}"
   },
@@ -198,7 +207,8 @@
     },
     "status": {
       "disabled": "已禁用",
-      "managedUnderVoip": "在 VoIP 中管理"
+      "managedUnderVoip": "在 VoIP 中管理",
+      "autoSyncOff": "自动同步已关闭：显示上次同步时的状态"
     },
     "statusLabels": {
       "connected": "已连接",
@@ -250,7 +260,8 @@
     "onlineSplit": "{{online}} 台在线，{{notOnline}} 台不在线",
     "bulkActions": {
       "syncAll": "全部同步",
-      "delete": "删除"
+      "delete": "删除",
+      "notAll": "您的权限未涵盖所有选中的控制器。"
     },
     "bulkDeleteDialog": {
       "title": "删除 {{count}} 个控制器？",
@@ -302,5 +313,8 @@
         "description": "控制器已成功移除。"
       }
     }
+  },
+  "AddControllerModal": {
+    "needsSite": "控制器必须属于一个 FreeSDN 站点。请至少将它的一个站点映射到 FreeSDN 站点，然后再添加。"
   }
 }

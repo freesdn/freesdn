@@ -16,7 +16,9 @@
       "createRule": "Create rule",
       "acknowledge": "Acknowledge",
       "resolve": "Resolve",
-      "close": "Close"
+      "close": "Close",
+      "acknowledgeNamed": "Acknowledge {{name}}",
+      "resolveNamed": "Resolve {{name}}"
     },
     "errorBanner": {
       "message": "Some data failed to load. Results may be incomplete."
@@ -124,14 +126,14 @@
       "notConfigured": "Not configured",
       "activeCount": "{{enabled}}/{{count}} active",
       "noProvidersTitle": "No notification providers",
-      "noProvidersDescription": "Configure notification providers to enable alert notifications via Email, Slack, SMS, Webhook, and more. Providers are managed in the system settings.",
+      "noProvidersDescription": "Configure notification providers to enable alert notifications via Email, Slack, SMS, Webhook, and more. They are managed on the Notification Providers page.",
       "configureProviders": "Configure providers",
       "providerCount_one": "{{count}} provider",
       "providerCount_other": "{{count}} providers",
       "default": "Default",
       "test": "Test",
       "availableTypesTitle": "Available provider types",
-      "availableTypesDescription": "These notification provider types can be configured in system settings.",
+      "availableTypesDescription": "These types can be set up on the Notification Providers page.",
       "failed": "The notification providers could not be loaded.",
       "builtIn": "No setup needed"
     },
@@ -182,7 +184,7 @@
       "eventTypePlaceholder": "e.g. device.status.changed, camera.alert.tamper",
       "minimumCount": "Minimum count",
       "timeWindow": "Time window (seconds)",
-      "anomalyDescription": "Compares each device with its own earlier readings and alerts when two readings in a row are further from the average than the deviation you set.",
+      "anomalyDescription": "Compares each device with its own earlier readings and alerts when two readings in a row are well past the deviation you set, or three in a row are past it.",
       "timingBehavior": "Timing & behavior",
       "checkInterval": "Check interval (seconds)",
       "checkIntervalHint": "How often to evaluate",
@@ -230,7 +232,8 @@
         "event_never_recorded": "it counts an event that FreeSDN never records, so it raises no alert. Choose another event and save the rule, or delete it"
       },
       "banner": "Paused: {{reason}}. Its alerts stay open until it runs again. Save it to run it again."
-    }
+    },
+    "hiddenRules": "Rules for the whole organization are not shown: your account is limited to some sites."
   },
   "BulkOperationsPage": {
     "title": "Bulk Operations",
@@ -256,7 +259,8 @@
       "details": "Details",
       "cancel": "Cancel",
       "creating": "Creating…",
-      "createAndRun": "Create & run"
+      "createAndRun": "Create & run",
+      "named": "{{action}}: {{name}}"
     },
     "stats": {
       "totalJobs": {
@@ -307,7 +311,7 @@
       "tag": "Tag",
       "tagPlaceholder": "floor-3",
       "deviceIds": "Devices",
-      "configPayload": "Config payload (JSON)",
+      "configPayload": "Configuration (JSON)",
       "confirmFirmware": "I understand this flashes firmware on every targeted device and cannot be undone."
     },
     "operations": {
@@ -368,8 +372,7 @@
       "cancelRequested": "Cancel requested",
       "queued": {
         "title": "Bulk operation queued",
-        "description": "{{operation}}. The devices are counted when the job starts.",
-        "description_one": "{{operation}} dispatched ({{count}} device)"
+        "description": "{{operation}}. The devices are counted when the job starts."
       },
       "nothingToCancel": {
         "title": "Nothing to cancel",
@@ -468,7 +471,12 @@
     "title": "Health trend",
     "empty": "No trend data available",
     "healthScore": "Health score",
-    "failed": "The health trend could not be loaded."
+    "failed": "The health trend could not be loaded.",
+    "ranges": {
+      "7d": "7d",
+      "30d": "30d",
+      "90d": "90d"
+    }
   },
   "InfrastructureHealthPanel": {
     "title": "Infrastructure health",
@@ -476,7 +484,7 @@
     "systemStatus": "System {{status}}",
     "uptime": "Uptime: {{hours}}h {{minutes}}m",
     "latencyLabel": "Latency:",
-    "latencyValue": "{{ms}}ms",
+    "latencyValue": "{{ms}} ms",
     "components": {
       "database": "Database"
     }
@@ -488,10 +496,10 @@
     "deviceCount_one": "{{count}} device",
     "deviceCount_other": "{{count}} devices",
     "counts": {
-      "healthy": "{{count}}h",
-      "warning": "{{count}}w",
-      "degraded": "{{count}}d",
-      "critical": "{{count}}c"
+      "healthy": "{{count}} healthy",
+      "warning": "{{count}} warning",
+      "degraded": "{{count}} degraded",
+      "critical": "{{count}} critical"
     },
     "modules": {
       "network": "Network",
@@ -585,7 +593,7 @@
     },
     "toast": {
       "reconcileDispatched": {
-        "title": "Reconcile dispatched",
+        "title": "Reconciliation started",
         "description": "{{count}} devices queued for drift check.",
         "description_one": "{{count}} device queued for drift check."
       },
@@ -627,7 +635,8 @@
     },
     "unmeasured_one": "{{count}} device has no health record. FreeSDN measures the devices it manages, every few minutes. It leaves out devices that wait for their adoption, that are in maintenance or out of service, or that nobody adopted.",
     "unmeasured_other": "{{count}} devices have no health record. FreeSDN measures the devices it manages, every few minutes. It leaves out devices that wait for their adoption, that are in maintenance or out of service, or that nobody adopted.",
-    "unmeasuredLink": "See lifecycle states"
+    "unmeasuredLink": "See lifecycle states",
+    "noSite": "No site"
   },
   "IncidentsPage": {
     "limitedNote": "Correlation rules cover the whole organization, so an account limited to some sites cannot create, change or run them. You can change the incidents of your own sites.",
@@ -655,7 +664,6 @@
     },
     "tabs": {
       "incidents": "Incidents",
-      "rules": "Correlation rules ({{count}})",
       "rulesLabel": "Correlation rules"
     },
     "columns": {
@@ -715,7 +723,8 @@
       "assign": "Assign",
       "close": "Close",
       "startInvestigation": "Start investigation",
-      "resolve": "Resolve"
+      "resolve": "Resolve",
+      "investigateNamed": "Investigate {{name}}"
     },
     "detail": {
       "statusLabel": "Status:",
@@ -770,6 +779,19 @@
         "description": "It stops grouping new events into incidents. Incidents it already opened are kept.",
         "confirmLabel": "Delete rule"
       }
+    },
+    "rulesHidden": "Correlation rules cover the whole organization. An account limited to some sites does not see them.",
+    "run": {
+      "finished": "Correlation finished",
+      "dryFinished": "Dry run finished: nothing was changed",
+      "created_one": "{{count}} incident created",
+      "created_other": "{{count}} incidents created",
+      "updated_one": "{{count}} incident updated",
+      "updated_other": "{{count}} incidents updated",
+      "wouldCreate_one": "{{count}} incident would be created",
+      "wouldCreate_other": "{{count}} incidents would be created",
+      "wouldUpdate_one": "{{count}} incident would be updated",
+      "wouldUpdate_other": "{{count}} incidents would be updated"
     }
   },
   "LifecyclePage": {
@@ -827,7 +849,9 @@
       "history": "History",
       "transition": "Transition",
       "transitioning": "Transitioning…",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "historyNamed": "History of {{name}}",
+      "transitionNamed": "Transition {{name}}"
     },
     "bulkActions": {
       "approve": "Mark as adopting",
@@ -955,13 +979,14 @@
       "enabled": "Enabled",
       "verified": "Verified",
       "errors": "Errors",
-      "needsAttention": "needs attention"
+      "needsAttention": "Needs attention"
     },
     "dashboard": {
-      "errCount": "{{count}} err",
+      "errCount": "{{count}} errors",
       "activeVerified": "{{enabled}}/{{total}} active · {{verified}} verified",
       "defaultSet": "Default set",
-      "noDefault": "No default"
+      "noDefault": "No default",
+      "errCount_one": "{{count}} error"
     },
     "status": {
       "verified": "Verified",
@@ -972,7 +997,8 @@
       "verifyConnection": "Verify connection",
       "sendTest": "Send test",
       "setDefault": "Set as default",
-      "deleteProvider": "Delete provider"
+      "deleteProvider": "Delete provider",
+      "moreActionsNamed": "More actions for {{name}}"
     },
     "toolbar": {
       "searchPlaceholder": "Search providers…",
@@ -1060,8 +1086,9 @@
       "default": "Default",
       "ratePerHour": "Rate / hour",
       "ratePerDay": "Rate / day",
-      "invalidJson": "Invalid JSON, fix the syntax before saving (last valid value is kept).",
-      "saving": "Saving…"
+      "invalidJson": "Invalid JSON. Write it as {\"name\": \"value\"}.",
+      "saving": "Saving…",
+      "typesFailed": "The provider types could not be loaded."
     },
     "testing": {
       "selectProviderFirst": "Select a provider first",
@@ -1116,7 +1143,8 @@
       "updatedLabel": "Updated",
       "neverCapitalized": "Never",
       "hideConfig": "Hide config",
-      "viewConfig": "View config (masked)"
+      "viewConfig": "View config (masked)",
+      "configNamed": "{{action}}: {{name}}"
     },
     "channels": {
       "whatsapp": "WhatsApp",
@@ -1159,7 +1187,9 @@
       "clearFilters": "Clear filters",
       "rerun": "Re-run",
       "dismissDiff": "Dismiss diff",
-      "reconcileSite": "Reconcile this site"
+      "reconcileSite": "Reconcile this site",
+      "inspectNamed": "Inspect {{name}}",
+      "reconcileNamed": "Reconcile {{name}}"
     },
     "status": {
       "notCompared": "Nothing to compare",
@@ -1241,7 +1271,7 @@
         "description": "Top-level"
       },
       "activeDeviceGroups": {
-        "title": "Active DG",
+        "title": "Active groups",
         "description": "Active device groups"
       }
     },
@@ -1360,7 +1390,8 @@
       "none": "No sites in this group yet.",
       "loadFailed": "The sites of this group could not be loaded.",
       "add": "Add site",
-      "remove": "Remove {{name}} from the group"
+      "remove": "Remove {{name}} from the group",
+      "noneOfYours": "None of your sites is in this group."
     }
   },
   "SLAPage": {
@@ -1373,7 +1404,11 @@
     },
     "toast": {
       "errorTitle": "Error",
-      "operationFailed": "Operation failed"
+      "operationFailed": "Operation failed",
+      "evaluatedTitle": "Evaluation finished",
+      "evaluated": "Policies evaluated: {{evaluated}}. New breaches: {{created}}. Resolved breaches: {{resolved}}.",
+      "policiesDeleted_one": "{{count}} policy deleted",
+      "policiesDeleted_other": "{{count}} policies deleted"
     },
     "stats": {
       "notAvailable": "N/A",
@@ -1410,7 +1445,8 @@
       "acknowledge": "Acknowledge",
       "clearFilters": "Clear filters",
       "editThresholds": "Edit thresholds",
-      "delete": "Delete"
+      "delete": "Delete",
+      "acknowledgeNamed": "Acknowledge {{name}}"
     },
     "columns": {
       "name": "Name",
@@ -1474,7 +1510,7 @@
         "camera": "Camera",
         "nvr": "Recorder (NVR)"
       },
-      "evalWindow": "Eval window (min)",
+      "evalWindow": "Window (minutes)",
       "healthScoreMin": "Health score min",
       "uptimePercentMin": "Uptime % min",
       "targetRequired": "Choose what the policy is for",
@@ -1484,7 +1520,7 @@
       "scopeNotMeasured": "FreeSDN does not measure {{scope}} policies yet. You can still rename this one; its thresholds stay as stored.",
       "thresholdsNotMeasured": "FreeSDN does not measure these for this scope: {{metrics}}. Saving a threshold removes them."
     },
-    "measurementScope": "Compliance requires data for every configured target. Site and organization policies currently measure device health; sampled uptime is available for camera and NVR policies. Missing observations show N/A, not success. Historical reports are not a contractual availability guarantee.",
+    "measurementScope": "A compliance figure needs data for every target of the policy. Site and organization policies measure the health of devices for now; camera and NVR policies can also measure sampled uptime. Where data is missing the page shows N/A and does not count it as met. Reports of the past are not a contractual guarantee of availability.",
     "confirm": {
       "deleteOne": {
         "title": "Delete SLA policy \"{{name}}\"?",
@@ -1628,9 +1664,6 @@
       "title": "Network Topology",
       "description": "Interactive network graph with device relationships and health overlay"
     },
-    "error": {
-      "loadFailed": "Failed to load topology data. Please try again."
-    },
     "stats": {
       "cut": "Not every device is on this map. It holds {{max}} at most, with gateways, switches and access points first. The numbers count only what is shown, and a device can look unconnected because its neighbor is not on the map.",
       "devices": "Devices",
@@ -1658,7 +1691,8 @@
       "saving": "Saving…",
       "viewDevice": "View device",
       "reboot": "Reboot",
-      "rebooting": "Rebooting…"
+      "rebooting": "Rebooting…",
+      "restartNeedsAdmin": "Restarting a firewall takes its site off the network, so it needs an administrator."
     },
     "loading": "Loading topology…",
     "empty": {
@@ -1676,7 +1710,8 @@
     },
     "node": {
       "health": "Health: {{value}}%",
-      "layer": "Layer: {{layer}}"
+      "layer": "Layer: {{layer}}",
+      "keys": "Press Enter to open the device. Press Space to select it, then move it with the arrow keys."
     },
     "detail": {
       "sheetTitle": "Device details",
@@ -1698,7 +1733,7 @@
     "toast": {
       "unknownError": "Unknown error",
       "rebootDispatched": {
-        "title": "Reboot dispatched",
+        "title": "Reboot sent",
         "description": "{{label}} will restart shortly."
       },
       "rebootFailed": {
@@ -1713,7 +1748,9 @@
       "noSiteSelected": {
         "title": "No site selected",
         "description": "Pick a site from the site selector before saving a layout."
-      }
+      },
+      "layoutSaved": "Layout saved",
+      "exportFailed": "The picture could not be made"
     },
     "deviceTypes": {
       "switch": "Switch",
@@ -1759,7 +1796,8 @@
       "policiesHint": "No selection means all accessible policies.",
       "format": "Format",
       "formatAria": "Report format",
-      "submit": "Generate"
+      "submit": "Generate",
+      "endTooEarly": "The end must be later than the start. For one day, choose the day after it."
     },
     "archive": {
       "title": "Report archive",
@@ -1851,8 +1889,13 @@
       "policyNotListed": "Not in the list ({{id}}…)"
     },
     "errors": {
-      "fallback": "The request failed. Refresh and try again."
-    }
+      "fallback": "The request failed. Refresh and try again.",
+      "reports": "The reports could not be loaded.",
+      "schedules": "The report schedules could not be loaded.",
+      "providers": "The email providers could not be loaded.",
+      "deliveries": "The delivery status could not be loaded."
+    },
+    "actionNamed": "{{action}}: {{name}}"
   },
   "RecordsOnlyNote": {
     "templates": "Records only: a template is kept in FreeSDN and changes no device. To change firewalls, use",

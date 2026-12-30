@@ -9,7 +9,7 @@
       "no": "No",
       "unknown": "Unknown",
       "unknownLower": "unknown",
-      "notServed": "This controller does not serve this.",
+      "notServed": "FreeSDN cannot read this from this controller.",
       "auto": "Auto",
       "ch": "Ch",
       "cancel": "Cancel",
@@ -145,7 +145,7 @@
       "clients": "Clients",
       "channel": "Channel",
       "configure": "Configure",
-      "bandRadio": "{{band}} Radio",
+      "bandRadio": "{{band}} radio",
       "noDataForAp": "No radio data available for this access point."
     },
     "ssids": {

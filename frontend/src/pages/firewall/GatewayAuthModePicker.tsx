@@ -25,7 +25,7 @@ export function GatewayAuthModePicker({ vendor, modes, value, onChange }: Gatewa
   const hint = value ? t(`GatewayCredentials.hint.${vendor}.${value}`, { defaultValue: '' }) : '';
   return (
     <div className="grid gap-2">
-      <span id={labelId} className="text-sm font-medium leading-none">
+      <span id={labelId} className="text-sm font-medium leading-tight">
         {t('GatewayCredentials.mode.label')}
       </span>
       <div role="radiogroup" aria-labelledby={labelId} className="inline-flex w-fit gap-1 rounded-md border p-0.5">

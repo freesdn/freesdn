@@ -121,6 +121,8 @@ function PlatformCard({
   const commands = platform
     ? installCommands(platform, { siteId: siteId || t('DownloadsPage.site.placeholderId') }, t)
     : info.install_commands;
+  // Every platform has the same buttons, so each names its platform.
+  const named = (action: string) => t('rowAction', { action, name: info.display_name });
   const files = [
     { release: info.daemon, label: t('DownloadsPage.buttons.daemonAgent') },
     { release: info.desktop, label: t('DownloadsPage.buttons.desktopApp') },
@@ -169,7 +171,7 @@ function PlatformCard({
           {/* Download buttons */}
           <div className="flex flex-wrap gap-3">
             {hasDaemon && info.daemon && safeExternalUrl(info.daemon.download_url) && (
-              <Button asChild size="lg" className="gap-2"><a href={safeExternalUrl(info.daemon.download_url)!} download>
+              <Button asChild size="lg" className="gap-2"><a href={safeExternalUrl(info.daemon.download_url)!} download aria-label={named(`${t('DownloadsPage.buttons.daemonAgent')} v${info.daemon.version}`)}>
                   <Download className="w-4 h-4" />
                   {t('DownloadsPage.buttons.daemonAgent')}
                   <Badge variant="secondary" className="ml-1 text-xs">
@@ -178,7 +180,7 @@ function PlatformCard({
                 </a></Button>
             )}
             {hasDesktop && info.desktop && safeExternalUrl(info.desktop.download_url) && (
-              <Button asChild variant="outline" size="lg" className="gap-2"><a href={safeExternalUrl(info.desktop.download_url)!} download>
+              <Button asChild variant="outline" size="lg" className="gap-2"><a href={safeExternalUrl(info.desktop.download_url)!} download aria-label={named(`${t('DownloadsPage.buttons.desktopApp')} v${info.desktop.version}`)}>
                   <Download className="w-4 h-4" />
                   {t('DownloadsPage.buttons.desktopApp')}
                   <Badge variant="secondary" className="ml-1 text-xs">
@@ -204,7 +206,7 @@ function PlatformCard({
                 <span className="font-mono truncate max-w-[200px]" title={release.checksum_sha256}>
                   SHA-256: {release.checksum_sha256}
                 </span>
-                <CopyButton value={release.checksum_sha256} className="h-6 w-6 shrink-0" aria-label={t('DownloadsPage.copyChecksum')} />
+                <CopyButton value={release.checksum_sha256} className="h-6 w-6 shrink-0" aria-label={named(`${t('DownloadsPage.copyChecksum')}, ${label}`)} />
               </span>
             </div>
           ))}
@@ -214,8 +216,9 @@ function PlatformCard({
             <div>
               <button
                 aria-expanded={expanded}
+                aria-label={named(t('DownloadsPage.installInstructions'))}
                 onClick={() => setExpanded(!expanded)}
-                className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+                className="flex min-h-6 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
               >
                 {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 {t('DownloadsPage.installInstructions')}

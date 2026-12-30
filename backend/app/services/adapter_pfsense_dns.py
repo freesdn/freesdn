@@ -43,8 +43,8 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
-from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_pfsense_keys import host_override_key, host_override_label
+from app.services.adapter_pfsense_opened import PfsenseStagedService
 
 # Allowlist of keys accepted on a ``pfsense.dns.override`` create
 # payload. Anything outside this set is rejected at the applier so a
@@ -80,13 +80,14 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
-class GatewayPfsenseDnsService(GatewayServiceBase):
+class GatewayPfsenseDnsService(PfsenseStagedService):
     """Live reads + staged writes for pfSense Unbound DNS config."""
 
     SUPPORTED_CONTROLLER_TYPE = "pfsense"
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"pfsense.dns.override"})
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -130,6 +131,12 @@ class GatewayPfsenseDnsService(GatewayServiceBase):
                 return {"host": host, "domain": domain}, None
             return {"host": host, "domain": domain}, label
         return payload, target_id
+
+    async def staged_object(
+        self, client: Any, feature: str, operation: str, target_id: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        host, domain = host_override_key(target_id, payload)
+        return dict(await client.get_dns_host_override({"host": host, "domain": domain}))
 
     # ── Apply path ───────────────────────────────────────────────────
 
@@ -205,4 +212,4 @@ class GatewayPfsenseDnsService(GatewayServiceBase):
                 return await method(force=True)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        return self.unless_changed(_apply)

@@ -115,7 +115,7 @@
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Describe what this role is for…",
       "levelLabel": "Level (1-100)",
-      "levelHelp": "Higher level = more authority",
+      "levelHelp": "A higher level has more permissions",
       "optionsLabel": "Options",
       "defaultRoleLabel": "Default role for new users",
       "defaultRoleNote": "Not applied to new users yet.",

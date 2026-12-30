@@ -54,10 +54,11 @@ describe('PageHeader', () => {
     render(<PageHeader title="Controllers" onRefresh={onRefresh} />);
     const button = screen.getAllByRole('button')[0];
     await user.click(button);
-    expect(button).toBeDisabled();
     expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button).toHaveFocus();
+    await user.click(button); // a second press while it reads does nothing
     resolve();
-    await vi.waitFor(() => expect(button).not.toBeDisabled(), { timeout: 2000 });
+    await vi.waitFor(() => expect(button).not.toHaveAttribute('aria-busy'), { timeout: 2000 });
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
@@ -127,6 +128,15 @@ describe('PageHeader', () => {
     );
     const [titleColumn, actions] = Array.from(container.firstElementChild!.children);
     expect(titleColumn).toHaveClass('sm:flex-1', 'sm:min-w-64');
+    // They go below the title when they do not fit beside it.
+    expect(titleColumn?.parentElement).toHaveClass('sm:flex-wrap');
     expect(actions).toHaveClass('flex-wrap', 'sm:shrink');
+  });
+
+  it('makes a lone Back link tall enough for a finger', () => {
+    const { container } = render(<PageHeader title="HQ switch" breadcrumbs={<a href="/switches">Back</a>} />);
+    // The link is one line of small text (20px); jsdom has no sizes, so the rule itself is checked.
+    const row = container.querySelector('a')!.parentElement!;
+    expect(row).toHaveClass('[&>a]:min-h-6', '[&>button]:min-h-6');
   });
 });

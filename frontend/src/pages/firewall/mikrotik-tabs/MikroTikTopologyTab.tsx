@@ -428,8 +428,8 @@ export function MikroTikTopologyTab({
       {/* Card 2: Discovery settings */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Wifi className="h-4 w-4" /> {t('MikroTikTopologyTab.settings.title')}
               </CardTitle>
@@ -557,7 +557,7 @@ export function MikroTikTopologyTab({
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mtk-disc-protocol">{t('MikroTikTopologyTab.dialog.protocolLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-disc-protocol"
                 value={protocolForm}
                 onChange={(e) => setProtocolForm(e.target.value)}
@@ -569,7 +569,7 @@ export function MikroTikTopologyTab({
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-disc-scope">{t('MikroTikTopologyTab.dialog.scopeLabel')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-disc-scope"
                 value={scopeForm}
                 onChange={(e) => setScopeForm(e.target.value)}

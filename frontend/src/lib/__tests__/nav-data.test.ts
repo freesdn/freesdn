@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, it, expect } from 'vitest';
-import { buildSections, flattenItems } from '../nav-data';
+import { buildSections, flattenItems, navPath } from '../nav-data';
 import appSource from '@/App.tsx?raw';
 import { moduleManifests } from '@/modules';
 
@@ -119,4 +119,9 @@ it('the pages below such an entry ask for the same', () => {
     const after = appSource.slice(appSource.indexOf(`path="${path}"`));
     expect(after.match(/<ProtectedRoute[^>]*>/)?.[0], path).toBe(`<ProtectedRoute requiredPermissions={['${right}']}>`);
   }
+});
+
+it('knows VLANs and WiFi under both of their addresses', () => {
+  expect(['/network/vlans', '/network/wifi', '/network/clients', '/network', '/vlans', '/network/vlans-old'].map(navPath))
+    .toEqual(['/vlans', '/wifi', '/network/clients', '/network', '/vlans', '/network/vlans-old']);
 });

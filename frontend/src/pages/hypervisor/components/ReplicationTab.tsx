@@ -129,7 +129,7 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8"></TableHead>
+                  <TableHead className="w-8" aria-label={t('common:details')} />
                   <TableHead>{t('ReplicationTab.columns.id')}</TableHead>
                   <TableHead>{t('ReplicationTab.columns.type')}</TableHead>
                   <TableHead>{t('ReplicationTab.columns.source')}</TableHead>

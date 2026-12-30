@@ -52,9 +52,9 @@ it('camera: no setting to save, no clip and no evidence hold', async () => {
 
 it('events: nothing to mark as reviewed', async () => {
   renderWithProviders(<CameraEventsPage />, { initialPath: '/cameras/events' });
-  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Review' }).length).toBeGreaterThan(0), WAIT);
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /^Review: / }).length).toBeGreaterThan(0), WAIT);
   expect(screen.getByText(VIEW_ONLY_NOTE)).toBeInTheDocument();
-  expectDisabled(['Review', 'Review all shown']);
+  expectDisabled([/^Review: /, 'Review all shown']);
 });
 
 it('recorders: nothing to add', async () => {

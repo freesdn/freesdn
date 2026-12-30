@@ -28,7 +28,7 @@ const NOTE = /Saved passwords are not copied/;
 it('copies every setting to the template\'s own site and says what it cannot copy', async () => {
   const user = userEvent.setup();
   renderWithProviders(<TemplatesPage />, { initialPath: '/voip/templates' });
-  await user.click(within((await screen.findByText('Desk phones')).closest('tr')!).getByRole('button', { name: /more/i }));
+  await user.click(within((await screen.findByText('Desk phones')).closest('tr')!).getByRole('button', { name: /^Actions for Desk phones/ }));
   await user.click(await screen.findByRole('menuitem', { name: 'Duplicate' }));
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getByText(NOTE)).toBeInTheDocument();
@@ -41,7 +41,7 @@ it('copies every setting to the template\'s own site and says what it cannot cop
 it('a new template after a cancelled copy starts empty', async () => {
   const user = userEvent.setup();
   renderWithProviders(<TemplatesPage />, { initialPath: '/voip/templates' });
-  await user.click(within((await screen.findByText('Desk phones')).closest('tr')!).getByRole('button', { name: /more/i }));
+  await user.click(within((await screen.findByText('Desk phones')).closest('tr')!).getByRole('button', { name: /^Actions for Desk phones/ }));
   await user.click(await screen.findByRole('menuitem', { name: 'Duplicate' }));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
   await user.click(screen.getByRole('button', { name: /New template/ }));

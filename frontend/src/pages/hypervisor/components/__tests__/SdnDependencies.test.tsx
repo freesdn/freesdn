@@ -54,10 +54,10 @@ describe('SDN dependency observations', () => {
     await inspect();
     await screen.findByText('Permission denied');
     expect(screen.queryByText(/No visible objects/)).not.toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'ipams');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'ipams');
     await userEvent.selectOptions(screen.getByLabelText('Configuration view'), 'running');
     expect(screen.getByText('Not read')).toBeInTheDocument();
-    expect(screen.getByText(/does not expose this configuration view/)).toBeInTheDocument();
+    expect(screen.getByText(/does not offer this view/)).toBeInTheDocument();
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledTimes(1);
   });
   it('hides previous observations during refresh and after failure without exposing diagnostics', async () => {
@@ -67,7 +67,7 @@ describe('SDN dependency observations', () => {
     vi.mocked(hypervisorApi.inspectSdnDependencies).mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
     await userEvent.click(screen.getByRole('button', { name: 'Read dependencies again' }));
     expect(screen.queryByText('VNet: v1')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Read dependencies again' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Read dependencies again' })).toHaveAttribute('aria-busy', 'true');
     reject(new Error('secret upstream diagnostic'));
     await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText('VNet: v1')).not.toBeInTheDocument();
@@ -84,19 +84,19 @@ describe('SDN dependency observations', () => {
     const data = observation(); delete data.unobserved_dependencies;
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
     await inspect();
-    await screen.findByText('Additional dependencies remain unverified; coverage details are unavailable.');
+    await screen.findByText('There may be more dependencies. Which ones were not read is not known.');
   });
   it('resets the request and selection on controller changes', async () => {
     const rendered = renderWithProviders(<SdnDependencies controllerId="controller" />);
     await inspect(); await screen.findByText('VNet: v1');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'dns');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'dns');
     rendered.rerender(<SdnDependencies controllerId="other" />);
-    expect(screen.queryByLabelText('Dependency family')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('What to read')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Inspect dependencies' })).toBeEnabled();
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledTimes(1);
     respond({ ...observation(), controller_id: 'other' });
     await inspect(); await screen.findByText('VNet: v1');
-    expect(screen.getByLabelText('Dependency family')).toHaveValue('subnets');
+    expect(screen.getByLabelText('What to read')).toHaveValue('subnets');
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenLastCalledWith('other');
   });
   it('shows selection and response limits without hiding incomplete coverage', async () => {
@@ -106,22 +106,22 @@ describe('SDN dependency observations', () => {
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
     await inspect(); await screen.findByText(/7 additional visible parents were omitted/);
     expect(screen.getByRole('alert')).toHaveTextContent(/do not treat them as empty/);
-    expect(screen.getByText(/collection exceeded the aggregate response budget/)).toBeInTheDocument();
+    expect(screen.getByText(/more to read than one check allows/)).toBeInTheDocument();
   });
   it('distinguishes invisible targets from unreadable target collections', async () => {
     const data = observation();
     data.references = [{ ...data.references[0], status: 'not_visible' }, { ...data.references[0], target_id: 'v2', status: 'target_unavailable' }];
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByText(/Target not visible; existence is unverified/);
-    expect(screen.getByText(/Target collection unavailable/)).toBeInTheDocument();
-    expect(screen.getByText(/Pending-field overlays are not resolved/)).toBeInTheDocument();
+    await inspect(); await screen.findByText(/Target not visible; it may not exist/);
+    expect(screen.getByText(/Target could not be read/)).toBeInTheDocument();
+    expect(screen.getByText(/Pending changes are not followed here/)).toBeInTheDocument();
   });
   it('identifies catalogues and explicitly discloses presentation limits', async () => {
     const data = observation();
     data.collections = [{ ...data.collections[0], resource: 'route-maps', parent_id: null, content_scope: 'identities_only', items: Array.from({ length: 51 }, (_, i) => ({ id: `route${i}` })) }];
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'route-maps');
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'route-maps');
     expect(screen.getByText(/The rules inside are not part of this list/)).toBeInTheDocument();
     expect(screen.getByText('Showing the first 50 of 51 returned entries.')).toBeInTheDocument();
     expect(screen.queryByText(/"route50"/)).not.toBeInTheDocument();
@@ -131,12 +131,12 @@ describe('SDN dependency observations', () => {
     data.collections = [{ ...data.collections[0], resource: 'route-map-entries', view: 'pending', parent_id: null, items: [{ 'route-map-id': 'new-map', order: 10, entry_id: 'new-map_10', identity_source: 'pending', state: 'new', pending: { action: 'permit', call: 'deleted' } }] }];
     data.references = [];
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'route-map-entries');
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'route-map-entries');
     await userEvent.selectOptions(screen.getByLabelText('Configuration view'), 'pending');
     expect(screen.getByText(/"identity_source": "pending"/)).toHaveTextContent('"call": "deleted"');
-    expect(screen.getByText(/FRR evaluation and live enforcement are unverified/)).toBeInTheDocument();
-    expect(screen.getByText(/Pending-field overlays are not resolved/)).toBeInTheDocument();
+    expect(screen.getByText(/not what the router \(FRR\) does with it/)).toBeInTheDocument();
+    expect(screen.getByText(/Pending changes are not followed here/)).toBeInTheDocument();
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: /apply|create|delete/i })).not.toBeInTheDocument();
   });
@@ -146,8 +146,8 @@ describe('SDN dependency observations', () => {
     data.collections = [{ ...data.collections[0], resource: 'prefix-list-entries', parent_id: null, items: [{ id: 'pl1', entries, pending: { entries: entries.map(e => ({ ...e, prefix: `pending-${e.seq}` })) } }] }];
     const before = JSON.stringify(data);
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'prefix-list-entries');
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'prefix-list-entries');
     expect(screen.getByText(/"prefix-49"/)).toHaveTextContent('pending-49');
     expect(screen.queryByText(/"prefix-50"|"pending-50"/)).not.toBeInTheDocument();
     expect(screen.getByText('entries: showing the first 50 of 51 returned items.')).toBeInTheDocument();
@@ -159,33 +159,33 @@ describe('SDN dependency observations', () => {
     data.collections = [{ ...data.collections[0], resource: 'route-map-entries', parent_id: null, items: null, status: 'denied' }];
     data.references = [{ ...data.references[0], source_resource: 'route-map-entries', source_id: 'rm1_10', field: 'call', target_resource: 'route-maps', target_id: 'rm2', status: 'target_unavailable' }];
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'route-map-entries');
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'route-map-entries');
     expect(screen.getByText('Permission denied')).toBeInTheDocument();
     expect(screen.queryByText(/No visible objects/)).not.toBeInTheDocument();
     expect(screen.getByText('rm1_10 · call → route-maps/rm2')).toBeInTheDocument();
-    expect(screen.getByText(/Target collection unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/Target could not be read/)).toBeInTheDocument();
   });
   it('shows separate memberships for the same node with a fabric configuration boundary', async () => {
     const data = observation();
     data.collections = [{ ...data.collections[0], resource: 'fabric-nodes', parent_id: null, items: [{ node_key: 'f1_pve1', node_id: 'pve1', fabric_id: 'f1', protocol: 'wireguard' }, { node_key: 'f2_pve1', node_id: 'pve1', fabric_id: 'f2', protocol: 'wireguard' }] }];
     data.references = [{ ...data.references[0], source_resource: 'fabric-nodes', source_id: 'f1_pve1', field: 'peers[0].node', target_resource: 'fabric-nodes', target_id: 'f1_pve2', status: 'not_visible' }];
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'fabric-nodes');
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'fabric-nodes');
     expect(screen.getByText(/"node_key": "f1_pve1"/)).toBeInTheDocument();
     expect(screen.getByText(/"node_key": "f2_pve1"/)).toBeInTheDocument();
-    expect(screen.getByText(/do not prove host interface existence, active sessions/)).toBeInTheDocument();
+    expect(screen.getByText(/does not prove that the interface exists on the host/)).toBeInTheDocument();
     expect(screen.getByText('f1_pve1 · peers[0].node → fabric-nodes/f1_pve2')).toBeInTheDocument();
-    expect(screen.getByText(/Target not visible; existence is unverified/)).toBeInTheDocument();
+    expect(screen.getByText(/Target not visible; it may not exist/)).toBeInTheDocument();
   });
   it('discloses nested fabric detail limits without changing the response', async () => {
     const data = observation();
     data.collections = [{ ...data.collections[0], resource: 'fabric-nodes', parent_id: null, view: 'pending', items: [{ node_key: 'f1_pve1', identity_source: 'pending', state: 'new', pending: { interfaces: Array.from({ length: 51 }, (_, i) => ({ name: `wg${i}` })), peers: Array.from({ length: 51 }, (_, i) => ({ node: `peer${i}` })) } }] }];
     const before = JSON.stringify(data);
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'fabric-nodes');
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'fabric-nodes');
     await userEvent.selectOptions(screen.getByLabelText('Configuration view'), 'pending');
     expect(screen.getByText(/"wg49"/)).toHaveTextContent('peer49');
     expect(screen.queryByText(/"wg50"|"peer50"/)).not.toBeInTheDocument();
@@ -198,9 +198,9 @@ describe('SDN dependency observations', () => {
     const unsupported = { protocol: 'future', details_status: 'unsupported_protocol' };
     data.collections = [{ ...data.collections[0], resource: 'fabric-nodes', parent_id: null, items: [{ node_key: 'f1_pve1', ...(source === 'base' ? unsupported : { protocol: 'wireguard', pending: unsupported }) }] }];
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByLabelText('Dependency family');
-    await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'fabric-nodes');
-    expect(screen.getByText(/This fabric protocol is not supported by this reader/)).toBeInTheDocument();
+    await inspect(); await screen.findByLabelText('What to read');
+    await userEvent.selectOptions(screen.getByLabelText('What to read'), 'fabric-nodes');
+    expect(screen.getByText(/FreeSDN does not know this fabric protocol/)).toBeInTheDocument();
     expect(screen.queryByText(/No visible objects/)).not.toBeInTheDocument();
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledTimes(1);
   });

@@ -10,7 +10,7 @@
  * Static routes: netifd routes, each on a logical interface (lan, wan) the route dialog offers (135ff2334).
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,8 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { flagOn } from '@/lib/vendorFlag';
 import { DESCRIPTION_COLUMN } from '../gateway-tabs/gatewayColumns';
 import { openWrtRouteNetwork, rowWriteId } from '../gateway-tabs/gatewayRowForms';
+import { openWrtRouteName, openWrtSnatName } from '../gateway-tabs/gatewayRowNames';
+import { YesNoIcon } from '../gateway-tabs/YesNoIcon';
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v));
 
@@ -28,10 +30,6 @@ function endpoint(host: unknown, port: unknown, any: string): string {
   const p = str(port);
   if (!p) return h;
   return `${h.includes(':') ? `[${h}]` : h}:${p}`;
-}
-
-function EnabledIcon({ on }: { on: boolean }) {
-  return on ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
 }
 
 export function OpenWrtSourceNat({
@@ -60,13 +58,14 @@ export function OpenWrtSourceNat({
     // fw4's redirect default when no proto is set.
     { id: 'proto', header: t('OpenWrtTab.sourceNat.col.proto'), accessorFn: (r: any) => str(r.proto) || 'tcp udp' },
     { id: 'rewrite', header: t('OpenWrtTab.sourceNat.col.rewrite'), cell: (r: any) => <span className="font-mono text-xs">{str(r.src_dip) || '-'}</span> },
-    { id: 'enabled', header: t('OpenWrtTab.sourceNat.col.enabled'), cell: (r: any) => <EnabledIcon on={flagOn(r.enabled, true)} /> },
+    { id: 'enabled', header: t('OpenWrtTab.sourceNat.col.enabled'), cell: (r: any) => <YesNoIcon yes={flagOn(r.enabled, true)} /> },
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = rowWriteId(r);
+      const named = (action: string) => t('GatewayWords.row.named', { action: t(`common:${action}`), name: openWrtSnatName(t, r) });
       return vid ? (
         <div className="flex items-center justify-end gap-1">
-          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          <Button disabled={!mayWrite} aria-label={named('edit')} title={named('edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          <Button disabled={!mayWrite} aria-label={named('delete')} title={named('delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -74,8 +73,8 @@ export function OpenWrtSourceNat({
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle>{t('OpenWrtTab.sourceNat.title')}</CardTitle>
             <CardDescription>{t('OpenWrtTab.sourceNat.description')}</CardDescription>
           </div>
@@ -115,13 +114,14 @@ export function OpenWrtStaticRoutes({
     { id: 'interface', header: t('OpenWrtTab.routes.col.interface'), accessorFn: (r: any) => str(r.interface) || '-' },
     { id: 'metric', header: t('OpenWrtTab.routes.col.metric'), className: 'tabular-nums', accessorFn: (r: any) => (r.metric ? String(r.metric) : '-') },
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('OpenWrtTab.routes.col.description'), accessorFn: (r: any) => str(r.description) || '-' },
-    { id: 'enabled', header: t('OpenWrtTab.routes.col.enabled'), cell: (r: any) => <EnabledIcon on={flagOn(r.enabled, true)} /> },
+    { id: 'enabled', header: t('OpenWrtTab.routes.col.enabled'), cell: (r: any) => <YesNoIcon yes={flagOn(r.enabled, true)} /> },
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = rowWriteId(r);
+      const named = (action: string) => t('GatewayWords.row.named', { action: t(`common:${action}`), name: openWrtRouteName(r) });
       return vid ? (
         <div className="flex items-center justify-end gap-1">
-          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          <Button disabled={!mayWrite} aria-label={named('edit')} title={named('edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          <Button disabled={!mayWrite} aria-label={named('delete')} title={named('delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -129,8 +129,8 @@ export function OpenWrtStaticRoutes({
   return (
     <Card className="border-border/50">
       <CardHeader className="pb-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
             <CardTitle>{t('OpenWrtTab.routes.title')}</CardTitle>
             <CardDescription>{t('OpenWrtTab.routes.description')}</CardDescription>
           </div>

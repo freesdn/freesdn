@@ -109,7 +109,7 @@ export function LoginPage() {
   // MFA Verification Form
   if (mfaPending) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+      <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
         <div className="w-full max-w-md space-y-8">
           {/* Logo */}
           <div className="flex flex-col items-center gap-2">
@@ -177,7 +177,7 @@ export function LoginPage() {
                       // Reset to login form
                       window.location.reload();
                     }}
-                    className="text-sm text-muted-foreground hover:text-primary transition-colors"
+                    className="py-1 text-sm text-muted-foreground hover:text-primary transition-colors"
                   >
                     {t('LoginPageComponent.mfa.backToLogin')}
                   </button>
@@ -186,13 +186,13 @@ export function LoginPage() {
             </CardContent>
           </Card>
         </div>
-      </div>
+      </main>
     );
   }
   
   // Login Form
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+    <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
       <div className="w-full max-w-md space-y-8">
         {/* Logo */}
         <div className="flex flex-col items-center gap-2">
@@ -328,6 +328,6 @@ export function LoginPage() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </main>
   );
 }

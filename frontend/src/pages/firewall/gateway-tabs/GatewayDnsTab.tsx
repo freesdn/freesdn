@@ -20,7 +20,7 @@ import { useGatewayReadNotice, useGatewayTableEmpty } from './useGatewayNotSuppo
 import { flagOn } from '@/lib/vendorFlag';
 import { hostOverrideAddresses, hostOverrideType, isAddressRecord } from '../gatewayRowValues';
 import { firstOf, splitPort } from '../gatewayWriteFields';
-import { keyLabel } from '@/lib/statusText';
+import { fieldLabel, statusText } from '@/lib/statusText';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
 import { hostOverrideName } from './gatewayRowNames';
 
@@ -81,8 +81,8 @@ export function GatewayDnsTab({
       return (
         <div className="flex items-center gap-1">
           {/* The form writes address records only: an MX or TXT record can be read and deleted here, not edited. */}
-          {isAddressRecord(r) && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditOverride(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteOverride(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          {isAddressRecord(r) && <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: hostOverrideName(r) || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditOverride(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: hostOverrideName(r) || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteOverride(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -99,8 +99,8 @@ export function GatewayDnsTab({
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditDomain(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteDomain(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: r.domain || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditDomain(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: r.domain || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteDomain(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -121,8 +121,8 @@ export function GatewayDnsTab({
                 .filter(([, val]) => val !== null && typeof val !== 'object')
                 .map(([key, val]) => (
                 <div key={key}>
-                  <dt className="text-muted-foreground">{keyLabel(key)}</dt>
-                  <dd className="font-medium">{typeof val === 'boolean' ? (val ? t('GatewayDnsTab.common.yes') : t('GatewayDnsTab.common.no')) : String(val ?? '-')}</dd>
+                  <dt className="text-muted-foreground">{fieldLabel(t, key)}</dt>
+                  <dd className="font-medium">{typeof val === 'boolean' ? (val ? t('GatewayDnsTab.common.yes') : t('GatewayDnsTab.common.no')) : key === 'status' ? statusText(t, String(val)) : String(val ?? '-')}</dd>
                 </div>
               ))}
             </dl>
@@ -134,8 +134,8 @@ export function GatewayDnsTab({
 
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayDnsTab.hostOverrides.title')}</CardTitle>
               <CardDescription>{t('GatewayDnsTab.hostOverrides.description')}</CardDescription>
             </div>
@@ -148,8 +148,8 @@ export function GatewayDnsTab({
       </Card>
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle>{t('GatewayDnsTab.domainOverrides.title')}</CardTitle>
               <CardDescription>{t('GatewayDnsTab.domainOverrides.description')}</CardDescription>
             </div>

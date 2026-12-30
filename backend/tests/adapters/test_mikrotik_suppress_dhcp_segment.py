@@ -261,7 +261,7 @@ def _segments_sharing_vlan20() -> tuple[MikroTikAdapter, MagicMock]:
     other = {".id": "*O", "name": "vlan20", "vlan-id": "20", "interface": "ether4"}
     served = {
         ".id": "*S1",
-        "name": "FreeSdn_vlan20",
+        "name": "ether4-dhcp",
         "interface": "vlan20",
         "address-pool": "FreeSdn_vlan20_pool",
     }
@@ -310,7 +310,7 @@ async def test_a_removal_of_a_server_here_keeps_the_pool_it_shares() -> None:
     adapter, api = _segments_sharing_vlan20()
     here = {
         ".id": "*S2",
-        "name": "FreeSdn_guest",
+        "name": "FreeSdn_vlan20",
         "interface": "guest",
         "address-pool": "FreeSdn_vlan20_pool",
     }
@@ -337,7 +337,7 @@ async def _static_only_segments(
     served = {**(await api.get_dhcp_servers())[0], "address-pool": "static-only"}
     here = {
         ".id": "*S2",
-        "name": "FreeSdn_guest",
+        "name": "FreeSdn_vlan20",
         "interface": "guest",
         "address-pool": "static-only",
     }
@@ -477,7 +477,7 @@ async def test_one_segment_on_the_tag_removes_its_named_network_unread() -> None
     api.get_vlan_interfaces = AsyncMock(return_value=[guest])
     here = {
         ".id": "*S2",
-        "name": "FreeSdn_guest",
+        "name": "FreeSdn_vlan20",
         "interface": "guest",
         "address-pool": "static-only",
     }

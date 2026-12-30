@@ -77,17 +77,18 @@ export function BulkActionsBar({
         className={cn(
           'fixed bottom-6 left-1/2 -translate-x-1/2 z-50',
           'flex items-center gap-2 rounded-full',
-          'bg-foreground text-background',
+          // Dark in the light theme: without on-dark, "Delete" took the red that is written for a white page.
+          'bg-foreground text-background on-dark',
           'shadow-2xl ring-1 ring-foreground/10',
           'px-2 py-2',
-          // Mobile: stay inside the viewport. The pill scrolls horizontally on
-          // narrow widths so action buttons remain reachable instead of being
-          // pushed off-screen.
+          // Stays inside the viewport: the pill scrolls. On a phone nothing showed that it does, and the last
+          // button was cut off, so there it takes the width of the screen and its buttons wrap.
           'max-w-[calc(100vw-1rem)] overflow-x-auto scrollbar-hide',
+          'max-sm:inset-x-2 max-sm:max-w-none max-sm:translate-x-0 max-sm:flex-wrap max-sm:justify-center max-sm:rounded-2xl',
           className,
         )}
       >
-        {/* Nothing here wraps: the pill scrolls. Chinese labels broke after each character. */}
+        {/* No label wraps: Chinese ones broke after each character. */}
         <div className="flex shrink-0 items-center gap-2 whitespace-nowrap pl-3">
           <CheckSquare className="h-4 w-4" />
           <span className="text-sm font-medium">
@@ -110,9 +111,9 @@ export function BulkActionsBar({
           )}
         </div>
 
-        <div className="mx-1 h-5 w-px shrink-0 bg-background/20" />
+        <div className="mx-1 h-5 w-px shrink-0 bg-background/20 max-sm:hidden" />
 
-        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap max-sm:shrink max-sm:flex-wrap max-sm:justify-center">
           {actions?.map((action, index) => {
             const Icon = action.icon;
             const isDestructive = action.variant === 'destructive';

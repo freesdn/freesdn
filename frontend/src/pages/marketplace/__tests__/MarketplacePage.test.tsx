@@ -95,7 +95,7 @@ describe('a plugin that is installed but does not run', () => {
   // An update that failed leaves it in "error", and updating it again is the way out (E904).
   it('one in error can be installed again', async () => {
     show('error');
-    expect(await screen.findByRole('button', { name: 'Install v1.0.1 again' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Install v1.0.1 again: Port Hygiene' })).toBeEnabled();
     expect(screen.getByText('Installed, not running')).toBeInTheDocument();
     expect(screen.queryByText(/Enable the plugin first/)).not.toBeInTheDocument();
   });
@@ -158,7 +158,7 @@ it('keeps an install that still runs locked while another one ends', async () =>
   }));
   const user = userEvent.setup();
   renderWithProviders(<MarketplacePage />);
-  const buttons = () => screen.getAllByRole('button', { name: 'Install' });
+  const buttons = () => screen.getAllByRole('button', { name: /^Install:/ });
   await waitFor(() => expect(buttons()).toHaveLength(2));
   for (const i of [0, 1]) {
     await user.click(buttons()[i]);
@@ -170,4 +170,12 @@ it('keeps an install that still runs locked while another one ends', async () =>
   finish['/marketplace/plugins/b/install']();
   await waitFor(() => expect(buttons()[1]).toBeEnabled());
   expect(buttons()[0]).toBeDisabled();
+});
+
+it('an empty catalog is not blamed on a search nobody made', async () => {
+  renderWithProviders(<MarketplacePage />);
+  expect(await screen.findByText('No plugins in the catalog yet')).toBeInTheDocument();
+  expect(screen.queryByText('Try adjusting your search or category filter')).toBeNull();
+  await userEvent.type(screen.getByPlaceholderText('Search plugins…'), 'zzz');
+  expect(await screen.findByText('Try adjusting your search or category filter')).toBeInTheDocument();
 });

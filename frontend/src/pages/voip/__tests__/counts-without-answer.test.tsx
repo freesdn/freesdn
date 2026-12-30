@@ -6,7 +6,7 @@
  * failed (or, on the VoIP page, while they loaded):
  * "Total phones 0" about a fleet that could not be read. They read "-" now.
  */
-import type { AxiosResponse } from 'axios';
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { AxiosError } from 'axios';
 import { cleanup, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -19,7 +19,7 @@ import PBXPage from '../PBXPage';
 import ExtensionsPage from '../ExtensionsPage';
 
 const oldAdapter = api.defaults.adapter;
-const FAILING = ['/voip/phones', '/voip/phones/stats', '/voip/extensions', '/voip/ring-groups', '/voip/voicemails', '/voip/voicemails/stats', '/voip/pbx'];
+const FAILING = ['/voip/phones', '/voip/phones/stats', '/voip/extensions', '/voip/ring-groups', '/voip/pbx'];
 
 beforeEach(() => {
   useAuthStore.setState({
@@ -47,8 +47,8 @@ const cardValue = async (title: string) => {
 
 it('the Voicemail page does not count messages it could not read', async () => {
   renderWithProviders(<VoicemailPage />, { initialPath: '/voip/voicemail' });
-  await screen.findAllByText(/could not|couldn't|failed/i);
-  const text = await cardValue('Total messages');
+  await screen.findByRole('button', { name: /Try again|Retry/ });
+  const text = await cardValue('New messages');
   expect(text).toContain('-');
   expect(text).not.toMatch(/\b0\b/);
 });
@@ -67,9 +67,18 @@ it.each([
   }
 });
 
+// Walk of 2026-12-29: "0 extensions, 0 ring groups" stood in the title line, and 0 on both tabs, until the lists came.
+it('the extensions page does not count while its lists are still being read', async () => {
+  const answering = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = (config) => (/^\/voip\/(extensions|ring-groups)/.test(String(config.url)) ? new Promise<AxiosResponse>(() => {}) : answering(config));
+  renderWithProviders(<ExtensionsPage />, { initialPath: '/voip/extensions' });
+  expect(await screen.findByText('-, -')).toBeInTheDocument();
+  for (const tab of screen.getAllByRole('tab')) expect(tab.textContent).not.toMatch(/\d/);
+});
+
 it('the line under the Voicemail title does not count them either', async () => {
   renderWithProviders(<VoicemailPage />, { initialPath: '/voip/voicemail' });
-  await screen.findAllByText(/could not|couldn't|failed/i);
-  expect(screen.getByText('- messages · - unread')).toBeInTheDocument();
-  expect(screen.queryByText(/0 messages/)).not.toBeInTheDocument();
+  await screen.findByRole('button', { name: /Try again|Retry/ });
+  expect(screen.getByText('The mailboxes of your PBXs')).toBeInTheDocument();
+  expect(screen.queryByText(/\b0 (mailbox|new)/)).not.toBeInTheDocument();
 });

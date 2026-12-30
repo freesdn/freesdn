@@ -72,10 +72,10 @@ export function ClusterOperationDialog({ controllerId, intent, onClose, onTracke
         <p>{reviewed.snapshot.cluster.name} · {t('ClusterOperationDialog.quorum')}: {reviewed.snapshot.cluster.quorate === null ? t('ClusterOperationDialog.standalone') : reviewed.snapshot.cluster.quorate ? t('ClusterOperationDialog.quorate') : t('ClusterOperationDialog.notQuorate')}</p>
         <div><h3 className="font-semibold">{t('ClusterOperationDialog.nodes')}</h3><ul className="list-disc pl-5">{reviewed.snapshot.nodes.map((node) => <li key={node.name}>{node.name} · {statusText(t, node.online ? 'online' : 'offline')}</li>)}</ul></div>
         <div><h3 className="font-semibold">{t('ClusterOperationDialog.guests')} ({reviewed.snapshot.guests.length})</h3><ul className="list-disc pl-5">{reviewed.snapshot.guests.map((guest) => <li key={guest.vmid}>{guest.type} {guest.vmid} {guest.name} · {guest.node} · {statusText(t, guest.status)}</li>)}</ul></div>
-        <details><summary>{t('ClusterOperationDialog.resources')}</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify({ resources: reviewed.snapshot.resources, groups: reviewed.snapshot.groups, ...(reviewed.snapshot.rules ? { rules: reviewed.snapshot.rules } : {}) }, null, 2)}</pre></details>
+        <details><summary>{t('ClusterOperationDialog.resources')}</summary><pre className="whitespace-pre-wrap wrap-anywhere">{JSON.stringify({ resources: reviewed.snapshot.resources, groups: reviewed.snapshot.groups, ...(reviewed.snapshot.rules ? { rules: reviewed.snapshot.rules } : {}) }, null, 2)}</pre></details>
       </div>}
-      {'options' in frozen.intent && <div><h3 className="text-sm font-semibold">{t('ClusterOperationDialog.options')}</h3><pre className="text-xs whitespace-pre-wrap break-all">{JSON.stringify(frozen.intent.options, null, 2)}</pre></div>}
-      <p className="font-mono text-xs break-all">{frozen.controllerId} · {frozen.request_id}</p>
+      {'options' in frozen.intent && <div><h3 className="text-sm font-semibold">{t('ClusterOperationDialog.options')}</h3><pre className="text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(frozen.intent.options, null, 2)}</pre></div>}
+      <p className="font-mono text-xs wrap-anywhere">{frozen.controllerId} · {frozen.request_id}</p>
       <div><Label htmlFor="cluster-confirm">{t('ClusterOperationDialog.confirm', { target: frozen.intent.target })}</Label><Input id="cluster-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={mutation.isPending || !!mutation.data} autoComplete="off" /></div>
       {changed && <p role="alert">{t('ClusterOperationDialog.changed')}</p>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}

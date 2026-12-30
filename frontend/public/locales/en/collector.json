@@ -136,12 +136,14 @@
       "communityHelp": "The stored community is not shown. Leave blank to keep it.",
       "portHelp": "A port changed here must also be published by the deployment: set COLLECTOR_SNMP_PORT, COLLECTOR_SYSLOG_PORT or COLLECTOR_NETFLOW_PORT to the same number.",
       "allowedSources": "Allowed sources",
-      "allowedSourcesHelp": "One address or range (CIDR) per line. Only these addresses are accepted. Empty: nothing is accepted."
+      "allowedSourcesHelp": "One address or range (CIDR) per line. Only these addresses are accepted. Empty: nothing is accepted.",
+      "portOf": "Port: {{name}}"
     },
     "stats": {
       "events24h": "Events (24h)",
       "bySeverity24h": "By severity (24h)",
-      "topSources24h": "Top sources (24h)"
+      "topSources24h": "Top sources (24h)",
+      "none": "No events"
     },
     "stream": {
       "title": "Live event stream",

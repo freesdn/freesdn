@@ -20,11 +20,11 @@ import pytest
 from app.modules.firewall.gateway_service import GatewayService
 
 
-def _svc() -> GatewayService:
+def _svc(vendor: str) -> GatewayService:
     svc = GatewayService(MagicMock())
 
     async def _get_gw(gw_id, org_id):  # tenant-scope stub
-        return MagicMock()
+        return MagicMock(vendor=vendor)
 
     svc._get_gw = _get_gw  # type: ignore[assignment]
     return svc
@@ -43,14 +43,16 @@ def _svc() -> GatewayService:
         ("opnsense.firewall.apply", "create", "safe", False),
         ("opnsense.services.restart", "create", "destructive", False),
         # Another vendor: what its apply asks for.
-        ("mikrotik.firewall.rule", "delete", "catastrophic", True),
+        ("mikrotik.firewall.filter_rule", "delete", "catastrophic", True),
         ("pfsense.firewall.rule", "delete", "catastrophic", True),
         ("mikrotik.system.tool_fetch", "create", "catastrophic", True),
-        ("mikrotik.firewall.rule", "create", "safe", False),
+        ("mikrotik.firewall.filter_rule", "create", "safe", False),
     ],
 )
 async def test_preflight_preview_matches_gate(feature, operation, risk, confirm) -> None:
-    out = await _svc().preflight_preview(uuid.uuid4(), uuid.uuid4(), feature, operation, {})
+    # A gateway takes its own vendor's changes, and only those there are (E1718).
+    svc = _svc(feature.split(".")[0])
+    out = await svc.preflight_preview(uuid.uuid4(), uuid.uuid4(), feature, operation, {})
     assert out["feature"] == feature
     assert out["risk"] == risk
     assert out["requires_confirmation"] is confirm

@@ -284,7 +284,8 @@ async def refuse_own_login_lockout(
         change = "deleting it"
     elif str(payload.get("disabled", "")).strip().lower() in ("true", "yes"):
         change = "disabling it"
-    elif payload.get("password") and payload["password"] != getattr(client, "password", None):
+    elif "password" in payload and payload["password"] != getattr(client, "password", None):
+        # An empty one too: the router takes it for a login without a password (E1570).
         change = "changing its password"
     else:
         for key, what in _LOGIN_CHANGES.items():
@@ -336,6 +337,20 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset(
+        {
+            "mikrotik.security.radius_incoming",
+            "mikrotik.security.snmp.settings",
+            "mikrotik.security.snmp_settings",
+            _SNMP_TRAP_TARGET_FEATURE,  # the payload names the host
+        }
+    )
+    ACTS_ON_TARGET = frozenset(
+        {
+            "mikrotik.security.certificate_revoke",
+            "mikrotik.security.certificate_sign",
+        }
+    )
 
     def prepare_staged_change(
         self,

@@ -110,10 +110,14 @@ async def test_a_vpn_menu_that_was_not_read_is_named() -> None:
     assert result.data["unread"] == ["wireguard"]
 
 
-async def test_a_whole_read_names_nothing_and_the_live_reply_keeps_its_shape() -> None:
+async def test_a_whole_read_names_nothing_and_a_partial_one_says_what() -> None:
     whole = (await _adapter().get_vpn_status()).data
     assert "unread" not in whole
     partial = (await _adapter(get_l2tp_server=MikroTikAPIError("busy", 500)).get_vpn_status()).data
     assert partial["unread"] == ["l2tp"]
     live = aggregate_payload(AdapterResult.ok(data=partial), "vpn", vendor="mikrotik")
     assert set(live["tunnels"]) == {"ipsec", "wireguard", "l2tp", "pptp"}
+    # The page is told too (E1567): the part is empty there, like one with no tunnels.
+    assert live["unread"] == ["l2tp"]
+    complete = aggregate_payload(AdapterResult.ok(data=whole), "vpn", vendor="mikrotik")
+    assert "unread" not in complete

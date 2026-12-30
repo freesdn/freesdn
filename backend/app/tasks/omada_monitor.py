@@ -408,17 +408,21 @@ async def _read_current(adapter: Any, ctrl: Any = None, first: str | None = None
             cur["partial"] = True
             cur["next_site"] = site_id
             break
+        counted: list[int] = []
         try:
             if site_id is not None:
                 adapter.set_active_site(site_id)
             rows = await asyncio.wait_for(
-                adapter.get_alerts(limit=_ALERT_READ_LIMIT, strict=True),
+                adapter.get_alerts(limit=_ALERT_READ_LIMIT, strict=True, counted=counted),
                 timeout=_READ_TIMEOUT,
             )
         except Exception:  # noqa: BLE001 - the other sites are read
             cur["partial"] = True
             continue
         alerts = [r for r in (rows or []) if isinstance(r, dict)]
+        if counted and len(alerts) < counted[-1]:
+            # A page shorter than asked for, of a log that holds more: not the whole log.
+            cur["partial"] = True
         cur["alerts"] = [*(cur["alerts"] or []), *alerts]
         if site_id is not None:
             read[site_id] = [str(a["id"]) for a in alerts if a.get("id") is not None]

@@ -63,6 +63,9 @@ async def deletion(power, monkeypatch):
                 raise httpx.ReadTimeout("private-secret", request=request)
             if state.mode == "crash":
                 raise asyncio.CancelledError()
+            if state.mode == "in_ha":
+                said = "unable to remove VM 101 - used in HA resources and purge parameter not set."
+                return httpx.Response(500, json={"data": None, "message": said + "\n"})
             if state.mode == "reject":
                 return httpx.Response(400, json={"errors": "private-secret"})
             return httpx.Response(
@@ -208,6 +211,17 @@ async def test_lost_or_rejected_response_never_replays(deletion, mode, expected)
     assert len(deletion.deletion.writes) == 1
     assert "private-secret" not in first.model_dump_json()
     assert "private-secret" not in ((await rows(deletion))[0].failure_reason or "")
+
+
+async def test_a_guest_in_ha_is_not_deleted_and_the_answer_says_why(deletion):
+    """E1659: it read as an outcome nobody knows, and the guest took no other change until
+    somebody had looked and cleared it."""
+    deletion.deletion.mode = "in_ha"
+    assert (await submit(deletion)).status == "failed"
+    row = (await rows(deletion))[0]
+    assert row.failure_reason == (
+        "The guest is in high availability. Take it out of HA first. Nothing was deleted"
+    )
 
 
 @pytest.mark.parametrize("ack", ["OK", task(vmid=102), task(node="pve2"), task("lxc"), "UPID:evil"])

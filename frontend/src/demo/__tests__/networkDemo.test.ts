@@ -6,6 +6,7 @@
  */
 import type { InternalAxiosRequestConfig } from 'axios';
 import { describe, expect, it } from 'vitest';
+import { demoIds } from '../identity';
 import { demoAxiosAdapter } from '../mockApi';
 
 const get = async (url: string, params: Record<string, unknown> = {}) =>
@@ -19,6 +20,25 @@ describe('device capabilities', () => {
       effective_caps: { port_config: { supported: true, can_write: true }, ssid_control: { supported: false, can_write: false } },
     });
     expect(await get('/devices/dev-ap-lobby/capabilities')).toMatchObject({ can_port_config: false, can_ssid_control: true });
+  });
+});
+
+describe('the gateway pages of an Omada controller', () => {
+  const at = (area: string, rest: string) => get(`/gateway-${area}/${demoIds.omada}/${rest}`);
+  const site = `sites/${demoIds.hq}`;
+
+  it.each([
+    ['insights', `${site}/anomalies`], ['insights', `${site}/mesh-topology`], ['routing', `${site}/vrrp`],
+    ['system', 'configs/notifications'], ['hotspot', `${site}/free-auth-policies`], ['firmware', `${site}/history`],
+    ['vpn', `${site}/ipsec/policies`], ['vpn', `${site}/wireguard/status`],
+  ])('%s/%s is refused as on a real one, not empty', async (area, rest) => {
+    await expect(at(area, rest)).rejects.toMatchObject({ response: { status: 501 } });
+  });
+
+  it('still answers what a real one answers', async () => {
+    for (const [area, rest] of [['routing', `${site}/routing_table`], ['system', 'configs/smtp'], ['hotspot', `${site}/operators`], ['vpn', `${site}/changes`]]) {
+      await expect(at(area, rest)).resolves.toBeDefined();
+    }
   });
 });
 
@@ -63,10 +83,31 @@ describe('the health of one device', () => {
 });
 
 describe('the hotspot page', () => {
-  it('has its three tabs for an Omada controller only', async () => {
+  it('has its tabs for an Omada controller only', async () => {
     const { items } = await get('/controllers');
     const of = async (vendor: string) => (await get(`/controllers/${items.find((c: { vendor: string }) => c.vendor === vendor).id}/capabilities`)).capabilities;
-    expect(await of('omada')).toEqual(expect.arrayContaining(['hotspot.operators', 'hotspot.sms_gateway', 'hotspot.free_auth']));
+    expect(await of('omada')).toEqual(expect.arrayContaining(['hotspot.operators', 'hotspot.free_auth']));
     expect((await of('opnsense')).filter((c: string) => c.startsWith('hotspot'))).toEqual([]);
+  });
+});
+
+describe('devices of a controller', () => {
+  // The list said 28 devices where the page of the same controller counted 35.
+  it('are the same number in the list and on its page', async () => {
+    const { items } = await get('/controllers');
+    expect(items.length).toBeGreaterThan(3);
+    for (const c of items) {
+      const { device_counts: counts } = await get(`/controllers/${c.id}/metadata`);
+      expect([c.name, counts.total, counts.online]).toEqual([c.name, c.device_count, c.online_device_count]);
+    }
+  });
+
+  it('are the same number on the Analytics page', async () => {
+    const { items } = await get('/controllers');
+    const { controllers } = await get('/analytics/dashboard/enterprise');
+    expect(controllers.length).toBeGreaterThan(3);
+    for (const c of controllers) {
+      expect([c.name, c.device_count]).toEqual([c.name, items.find((i: { id: string }) => i.id === c.id).device_count]);
+    }
   });
 });

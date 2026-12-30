@@ -278,6 +278,38 @@ async def test_a_tool_call_runs_the_callers_organizations_runtime() -> None:
         ai_bridge.unregister_plugin_tools("owned")
 
 
+@pytest.mark.parametrize(("may", "runs"), [("alert:read", False), ("alert:update", True)])
+async def test_a_tool_asks_the_permission_of_the_one_that_runs(may: str, runs: bool) -> None:
+    """E1564: the registry shows the newest registration, and only its permission was asked.
+    A plugin that asks for more in one organization ran there for whoever holds less."""
+    bridge = PluginAIBridge()
+    ours, theirs = (SimpleNamespace(_ctx=SimpleNamespace(organization_id=uuid4())) for _ in "ab")
+
+    async def handler(**_kwargs: Any) -> dict[str, bool]:
+        return {"ran": True}
+
+    try:
+        for owner, permission in ((ours, "alert:update"), (theirs, "alert:read")):
+            tool = AITool(
+                name="t", description="d", parameters={}, handler=handler, permission=permission
+            )
+            bridge.register_plugin_tool("owned", tool, owner=owner)
+            bridge.publish_owner("owned", owner)
+        shown = TOOL_REGISTRY[TOOL]
+        assert shown.permission == "alert:read"
+
+        caller = SimpleNamespace(
+            organization_id=ours._ctx.organization_id, has_permission=lambda asked: asked == may
+        )
+        answer = await shown.handler(user=caller)
+
+        assert answer == (
+            {"ran": True} if runs else {"error": "Permission denied: requires alert:update"}
+        )
+    finally:
+        bridge.unregister_plugin_tools("owned")
+
+
 class _FailingWithAnUnownedTool(_ToolPlugin):
     async def on_start(self, _org: Any, _db: Any) -> None:
         async def handler(**_kwargs: Any) -> dict[str, str]:

@@ -36,7 +36,7 @@ afterEach(() => { api.defaults.adapter = oldAdapter; });
 
 const open = async () => {
   renderWithProviders(<VPNPage />, { initialPath: '/vpn/connections', routePath: '/vpn/:tab' });
-  await screen.findByRole('button', { name: 'Edit connection' });
+  await screen.findByRole('button', { name: /^Edit connection: / });
 };
 
 it.each([
@@ -47,15 +47,15 @@ it.each([
 ])('%s: Disconnect %s, Connect %s', async (state, disconnect, connect) => {
   status = state;
   await open();
-  expect(screen.queryAllByRole('button', { name: 'Disconnect' })).toHaveLength(disconnect ? 1 : 0);
-  expect(screen.queryAllByRole('button', { name: 'Connect' })).toHaveLength(connect ? 1 : 0);
+  expect(screen.queryAllByRole('button', { name: /^Disconnect: / })).toHaveLength(disconnect ? 1 : 0);
+  expect(screen.queryAllByRole('button', { name: /^Connect: / })).toHaveLength(connect ? 1 : 0);
 });
 
 it('disconnects a connection that is still connecting, after asking', async () => {
   status = 'connecting';
   const user = userEvent.setup();
   await open();
-  await user.click(screen.getByRole('button', { name: 'Disconnect' }));
+  await user.click(screen.getByRole('button', { name: /^Disconnect: / }));
   const dialog = await screen.findByRole('alertdialog');
   expect(actions).toHaveLength(0);
   await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
@@ -68,7 +68,7 @@ it('offers no change to an account that may only look', async () => {
   status = 'error';
   try {
     await open();
-    for (const name of ['Disconnect', 'Connect', 'Edit connection', 'Delete connection', 'New connection']) {
+    for (const name of [/^Disconnect: /, /^Connect: /, /^Edit connection: /, /^Delete connection: /, 'New connection']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
     expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();

@@ -14,12 +14,12 @@
     },
     "stats": {
       "totalDevices": "Total devices",
-      "managedDevices": "managed devices",
+      "managedDevices": "Managed devices",
       "upToDate": "Up to date",
       "updatesAvailable": "Updates available",
-      "devicesNeedUpdating": "devices need updating",
+      "devicesNeedUpdating": "Devices need updating",
       "criticalUpdates": "Critical updates",
-      "securityUpdatesPending": "security updates pending",
+      "securityUpdatesPending": "Security updates pending",
       "upToDatePercent": "{{percent}}% of managed devices"
     },
     "banner": {
@@ -74,11 +74,12 @@
       "upgradeNow": "Upgrade now",
       "versionHistory": "Version history",
       "cancel": "Cancel",
-      "retryFailed": "Retry failed",
       "edit": "Edit",
       "runNow": "Run now",
       "delete": "Delete",
-      "close": "Close"
+      "close": "Close",
+      "menuFor": "Actions for {{name}}",
+      "rowAction": "{{action}}: {{name}}"
     },
     "table": {
       "device": "Device",
@@ -125,7 +126,7 @@
       "devices": "Devices",
       "progress": "Progress",
       "started": "Started",
-      "initiatedBy": "Initiated By",
+      "initiatedBy": "Initiated by",
       "failedCount": "({{count}} failed)",
       "empty": "No upgrade jobs yet"
     },
@@ -196,6 +197,7 @@
     },
     "scheduleDialog": {
       "title": "Create upgrade schedule",
+      "editTitle": "Edit upgrade schedule",
       "description": "Set up automatic firmware updates",
       "name": "Schedule name",
       "namePlaceholder": "e.g., Weekly AP Updates",
@@ -230,12 +232,19 @@
     },
     "toasts": {
       "operationFailed": "Operation failed",
+      "scheduleCreated": "Upgrade schedule created",
+      "scheduleSaved": "Upgrade schedule saved",
+      "scheduleStarted": "Upgrade schedule started",
+      "scheduleDeleted": "Upgrade schedule deleted",
+      "jobCancelled": "Upgrade cancelled",
+      "imageCached": "Firmware downloaded to FreeSDN",
+      "imageUploaded": "Firmware uploaded",
       "validationError": "Validation error",
       "selectFirmware": "Please select a firmware version",
       "upgradeFailed": "Upgrade failed",
       "unknownError": "Unknown error"
     },
-    "catalogExecutionUnavailable": "This catalog stores firmware images and job history. Catalog deployment, automatic backup and rollback are unavailable. Use the controller-specific staged firmware workflow for supported upgrades. Historical catalog completions were not verified against hardware.",
+    "catalogExecutionUnavailable": "This catalog keeps firmware files and the history of jobs. It cannot install firmware, make automatic backups or roll back. For supported upgrades, stage the update on the firmware page of the controller. Jobs shown as completed here were not checked on the device.",
     "confirm": {
       "deleteSchedule": {
         "title": "Delete schedule \"{{name}}\"?",

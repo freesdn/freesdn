@@ -4,7 +4,7 @@ import { api } from './client';
 import { deleteParams, type DeleteOptions } from './asked';
 import type {
   SwitchSummary, SwitchPort, PortUpdate, SwitchPortProfile, SwitchLAG,
-  STPConfig, ACLRule, IGMPConfig, StaticRoute,
+  STPConfig, ACLRule, StaticRoute,
   DHCPSnoopingConfig, QoSConfig, MACTableEntry, LLDPNeighbor,
   SwitchEvent, SwitchClient, BandwidthControl, StormControl,
   CableTestResult, PingResult, TracerouteResult,
@@ -202,12 +202,6 @@ export const switchesApi = {
     api.put(`/switches/${switchId}/acl/${ruleId}`, config),
   deleteAclRule: (switchId: string, ruleId: string) =>
     api.delete(`/switches/${switchId}/acl/${ruleId}`),
-
-  // IGMP Snooping
-  getIgmpConfig: (switchId: string) =>
-    api.get<IGMPConfig>(`/switches/${switchId}/igmp`),
-  updateIgmpConfig: (switchId: string, config: Partial<IGMPConfig>) =>
-    api.put(`/switches/${switchId}/igmp`, config),
 
   // Port Isolation
   setPortIsolation: (switchId: string, portIndex: number, enabled: boolean) =>

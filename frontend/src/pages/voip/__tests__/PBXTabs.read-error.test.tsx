@@ -9,7 +9,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test-utils';
 import { PBXDidsTab } from '../pbx-tabs/PBXDidsTab';
+import { PBXExtensionsTab } from '../pbx-tabs/PBXExtensionsTab';
 import { PBXQueuesTab } from '../pbx-tabs/PBXQueuesTab';
+import { PBXRingGroupsTab } from '../pbx-tabs/PBXRingGroupsTab';
 
 describe('PBX tabs on a failed read', () => {
   it('shows the error with a retry, not the empty state', async () => {
@@ -30,6 +32,21 @@ describe('PBX tabs on a failed read', () => {
     expect(screen.queryByText(/no dids/i)).not.toBeInTheDocument();
     await user.click(within(screen.getByRole('alert')).getByRole('button'));
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  // Walk of 2026-12-29: "0 inbound routes configured" stood over the loading table and over the error.
+  it.each([['while it loads', true, undefined], ['after a failed read', false, new Error('PBX unreachable')]] as const)('counts nothing %s', async (_when, loading, loadError) => {
+    const none = () => {};
+    renderWithProviders(
+      <>
+        <PBXDidsTab dids={[]} didColumns={[]} didLoading={loading} loadError={loadError} onSync={none} />
+        <PBXRingGroupsTab ringGroups={[]} rgColumns={[]} rgLoading={loading} loadError={loadError} onSelectRingGroup={none} />
+        <PBXExtensionsTab extensions={[]} extensionColumns={[]} extLoading={loading} loadError={loadError} onRefresh={none} onCreate={none} onSelectExtension={none} onSync={none} />
+      </>,
+    );
+    expect(await screen.findByText('- inbound routes configured')).toBeInTheDocument();
+    expect(screen.getByText('- ring groups configured')).toBeInTheDocument();
+    expect(screen.getByText('- extensions on this PBX')).toBeInTheDocument();
   });
 
   it('keeps the empty state when the read answered with nothing', async () => {

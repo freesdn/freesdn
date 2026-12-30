@@ -73,6 +73,8 @@ import { changedDescription } from '@/lib/changedDescription';
 import type { CredentialTestTarget } from '@/lib/api/security';
 import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
+import { useBulkRun } from '@/hooks/useBulkRun';
+import { useConfirm } from '@/hooks';
 import { formatDateTime } from '@/lib/formatLocale';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -134,7 +136,7 @@ function getTypeIcon(type: string) {
 // mode (where empty = "keep existing value").
 
 const baseCredentialSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
+  name: z.string().trim().min(1, 'Name is required'),
   type: z.enum([
     'basic_auth',
     'username_password',
@@ -254,6 +256,8 @@ export default function CredentialsPage() {
   const { t } = useTranslation('credentials');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const bulkRun = useBulkRun();
+  const confirm = useConfirm();
   const TYPE_LABELS = buildTypeLabels(t);
   // Every write needs this permission, which only a super admin holds.
   const canWrite = useAuthStore((s) => s.hasPermission('settings:write'));
@@ -266,8 +270,6 @@ export default function CredentialsPage() {
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [testDialogOpen, setTestDialogOpen] = useState(false);
   const [selectedCredential, setSelectedCredential] = useState<Credential | null>(null);
   const [selectedRows, setSelectedRows] = useState<Credential[]>([]);
@@ -378,7 +380,6 @@ export default function CredentialsPage() {
 
   // ---- Export: client-side CSV of NON-secret metadata only ----------------
   const handleExport = () => {
-    if (credentials.length === 0) return;
     const headers = [
       t('CredentialsPage.columns.credential'),
       t('CredentialsPage.columns.type'),
@@ -386,7 +387,7 @@ export default function CredentialsPage() {
       t('CredentialsPage.columns.devices'),
       t('CredentialsPage.columns.lastUsed'),
     ];
-    const lines = credentials.map((c) =>
+    const lines = filteredCredentials.map((c) =>
       [
         c.name,
         TYPE_LABELS[c.type] ?? c.type,
@@ -401,24 +402,24 @@ export default function CredentialsPage() {
     downloadCsv(`credentials-${localDate()}.csv`, csv);
   };
 
-  // ---- Bulk delete: confirm + per-row deleteMutation + summary toast ------
+  // ---- Bulk delete: one question that names them, one message with what was refused ------
   const handleBulkDelete = async () => {
     const targets = [...selectedRows];
-    if (targets.length === 0) return;
-    setBulkDeleting(true);
-    const results = await Promise.allSettled(targets.map((c) => credentialsApi.delete(c.id)));
-    setBulkDeleting(false);
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
-    queryClient.invalidateQueries({ queryKey: ['credentials'] });
-    setBulkDeleteOpen(false);
-    setSelectedRows([]);
-    toast({
-      title: failed === 0
-        ? t('CredentialsPage.notifications.deleted.title')
-        : t('CredentialsPage.notifications.error.title'),
-      description: `${t('CredentialsPage.actions.delete')}: ${ok} / ${results.length}`,
-      variant: failed === 0 ? 'default' : 'destructive',
+    const ok = await confirm({
+      title: t('CredentialsPage.dialogs.delete.titleMany'),
+      description: t('CredentialsPage.dialogs.delete.descriptionMany'),
+      count: targets.length,
+      items: targets.map((c) => c.name),
+      confirmLabel: t('CredentialsPage.dialogs.delete.confirm'),
+      destructive: true,
+    });
+    if (!ok) return;
+    await bulkRun(targets, (c) => c.name, (c) => credentialsApi.delete(c.id), () => {
+      queryClient.invalidateQueries({ queryKey: ['credentials'] });
+      setSelectedRows([]);
+    }, {
+      title: t('CredentialsPage.notifications.bulkDelete.title'),
+      description: t('common:BulkDelete.allDeleted', { count: targets.length }),
     });
   };
 
@@ -603,7 +604,7 @@ export default function CredentialsPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('CredentialsPage.actions.export'), icon: Download, onClick: handleExport },
+          { label: t('CredentialsPage.actions.export'), icon: Download, onClick: handleExport, disabled: filteredCredentials.length === 0 },
         ]}
         primaryAction={{
           label: t('CredentialsPage.actions.addCredential'),
@@ -659,6 +660,7 @@ export default function CredentialsPage() {
         <SearchBar
           value={searchQuery}
           resultCount={filteredCredentials.length}
+          resultsPending={isLoading}
           onChange={setSearchQuery}
           placeholder={t('CredentialsPage.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -692,6 +694,7 @@ export default function CredentialsPage() {
         searchable={false}
         itemName={t('CredentialsPage.itemNamePlural')}
         getRowId={(c) => c.id}
+        getRowLabel={(c) => c.name}
       />
 
       {/* Bulk actions · bulk Test removed (needs a per-credential target host
@@ -705,7 +708,7 @@ export default function CredentialsPage() {
             label: t('CredentialsPage.actions.delete'),
             icon: Trash2,
             variant: 'destructive',
-            onClick: () => setBulkDeleteOpen(true),
+            onClick: () => void handleBulkDelete(),
           },
         ]}
       />
@@ -749,37 +752,6 @@ export default function CredentialsPage() {
               onClick={() => selectedCredential && deleteMutation.mutate(selectedCredential.id)}
             >
               {deleteMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                  {t('CredentialsPage.dialogs.delete.deleting')}
-                </>
-              ) : (
-                t('CredentialsPage.dialogs.delete.confirm')
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Bulk delete confirmation */}
-      <AlertDialog open={bulkDeleteOpen} pending={bulkDeleting} onOpenChange={setBulkDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('CredentialsPage.dialogs.delete.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('CredentialsPage.dialogs.delete.description', {
-                name: `${selectedRows.length} ${t('CredentialsPage.itemNamePlural')}`,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('CredentialsPage.dialogs.delete.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={(e) => { e.preventDefault(); handleBulkDelete(); }}
-              disabled={bulkDeleting}
-            >
-              {bulkDeleting ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                   {t('CredentialsPage.dialogs.delete.deleting')}

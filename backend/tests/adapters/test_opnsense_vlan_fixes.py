@@ -178,10 +178,18 @@ class TestUndoOfAMadeVlan:
         assert not result.success and result.error_code == "VLAN_CHANGED"
         a._api.delete_vlan_item.assert_not_awaited()
 
+    async def test_an_item_made_again_is_left_and_said(self):
+        """E1641: the same VLAN under another uuid, made by a later run or by hand."""
+        a = self._box([{**self.MADE, "uuid": U_LAN}])
+        result = await a.delete_vlan(20, uuid=U_OPT, parent_if="vtnet2")
+        assert result.success and "VLAN 20 again (vlan02)" in result.data["left_in_place"]
+        a._api.delete_vlan_item.assert_not_awaited()
+
     async def test_an_item_gone_is_nothing_to_delete(self):
         a = self._box([self.BEFORE], parent_interface="vtnet0")
         result = await a.delete_vlan(20, uuid=U_OPT, parent_if="vtnet2")
         assert result.success and (result.data or {}).get("already_absent") is True
+        assert "left_in_place" not in result.data  # the other one is on another parent
         a._api.delete_vlan_item.assert_not_awaited()
 
     @pytest.mark.parametrize(

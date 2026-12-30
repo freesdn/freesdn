@@ -67,14 +67,21 @@ describe("SLA report operator controls", () => {
     { id: "second", name: "Lobby uptime" },
   ] as never[];
 
-  /** What a browser does on ctrl+click: the options change, then one change event. */
   const pick = (...names: string[]) => {
-    const select = screen.getByLabelText(/no selection means all policies/);
-    for (const name of names)
-      within(select).getByRole<HTMLOptionElement>("option", { name }).selected =
-        true;
-    fireEvent.change(select);
+    const group = screen.getByRole("group", { name: /no selection means all policies/ });
+    for (const name of names) fireEvent.click(within(group).getByRole("checkbox", { name }));
   };
+
+  it("one more click adds a policy and does not drop the others", () => {
+    renderWithProviders(<SLAReportsPanel policies={policies} />);
+    const report = screen.getByRole("group", { name: "Report policies" });
+    expect(report).toHaveAccessibleDescription("No selection means all accessible policies.");
+    for (const name of ["Lobby uptime", "HQ health"]) fireEvent.click(within(report).getByRole("checkbox", { name }));
+    for (const box of within(report).getAllByRole("checkbox")) expect(box).toBeChecked();
+    fireEvent.click(within(report).getByRole("checkbox", { name: "HQ health" }));
+    expect(within(report).getByRole("checkbox", { name: "HQ health" })).not.toBeChecked();
+    expect(within(report).getByRole("checkbox", { name: "Lobby uptime" })).toBeChecked();
+  });
 
   it("picks the policies of a schedule by name", async () => {
     renderWithProviders(<SLAReportsPanel policies={policies} />);
@@ -116,8 +123,8 @@ describe("SLA report operator controls", () => {
     renderWithProviders(<SLAReportsPanel policies={policies} />);
     fireEvent.click(await screen.findByRole("button", { name: /^Edit/ }));
     expect(
-      screen.getByRole("option", { name: "Not in the list (camera-p…)" }),
-    ).toBeInTheDocument();
+      screen.getByRole("checkbox", { name: "Not in the list (camera-p…)" }),
+    ).toBeChecked();
     pick("Lobby uptime");
     fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
     await waitFor(() => expect(mock.api.update).toHaveBeenCalledTimes(1));
@@ -201,11 +208,75 @@ describe("SLA report operator controls", () => {
     mock.api.list.mockRejectedValue(new Error("Report service unavailable"));
     renderWithProviders(<SLAReportsPanel policies={[]} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Report service unavailable",
+      "The reports could not be loaded.",
     );
     expect(
       screen.queryByText("No reports have been generated."),
     ).not.toBeInTheDocument();
+    // Nor a count of what was never read.
+    await screen.findByText("No report schedules.");
+    expect(screen.getAllByText("0 results")).toHaveLength(1);
+  });
+
+  it("counts nothing while it still reads", () => {
+    mock.api.list.mockReturnValue(new Promise(() => {}));
+    mock.api.schedules.mockReturnValue(new Promise(() => {}));
+    renderWithProviders(<SLAReportsPanel policies={[]} />);
+    expect(screen.getByText("Loading reports…")).toBeInTheDocument();
+    expect(screen.queryByText("0 results")).not.toBeInTheDocument();
+  });
+
+  // Every error stood above the first card: a refused schedule, saved far below, looked as if nothing had happened.
+  it("says why a schedule was refused next to the form", async () => {
+    mock.api.create.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 422, data: { error: { code: 422, message: "Unknown timezone" } } },
+    });
+    renderWithProviders(<SLAReportsPanel policies={[]} />);
+    const name = screen.getByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Monthly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create schedule" }));
+    const alert = await screen.findByText("Unknown timezone");
+    expect(name.closest("form")).toContainElement(alert);
+  });
+
+  it("says why a report of a single day written as one date cannot be made", () => {
+    renderWithProviders(<SLAReportsPanel policies={[]} />);
+    const end = screen.getByLabelText("Report end");
+    fireEvent.change(screen.getByLabelText("Report start"), { target: { value: "2026-12-20" } });
+    fireEvent.change(end, { target: { value: "2026-12-20" } });
+    // The button was dead without a word.
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
+    expect(end).toHaveAccessibleDescription("The end must be later than the start. For one day, choose the day after it.");
+    fireEvent.change(end, { target: { value: "2026-12-21" } });
+    expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled();
+    expect(end).not.toHaveAccessibleDescription();
+  });
+
+  it("names the report and the schedule on their buttons, and opens an edit at its form", async () => {
+    mock.api.list.mockResolvedValue({
+      data: {
+        reports: [
+          { id: "r-1", title: "November", format: "pdf", period_start: "2026-11-01T00:00:00Z", period_end: "2026-12-01T00:00:00Z", generated_at: "2026-12-01T09:00:00Z" },
+        ],
+        total: 1,
+      },
+    });
+    mock.api.schedules.mockResolvedValue({
+      data: {
+        schedules: [
+          { id: "s-1", name: "Weekly HQ", frequency: "weekly", day_of_week: 0, day_of_month: 1, timezone: "UTC", time_of_day: "09:00", enabled: true, recipients: [], sla_policy_ids: [], delivery_enabled: false, delivery_provider_id: null },
+        ],
+        total: 1,
+      },
+    });
+    renderWithProviders(<SLAReportsPanel policies={[]} />);
+    expect(await screen.findByRole("button", { name: "Download PDF: November" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delivery status: November" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Pause: Weekly HQ" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Edit.*: Weekly HQ$/ }));
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveFocus());
+    expect(screen.getByLabelText("Name")).toHaveValue("Weekly HQ");
   });
 
   it("survives list envelopes without the expected arrays", async () => {

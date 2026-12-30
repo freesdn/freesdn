@@ -3947,6 +3947,99 @@ async def test_another_session_of_the_same_login_is_not_freesdns_way(
     assert len(router.writes) == 1
 
 
+def _two_signed_in(router: Router) -> None:
+    router.signed_in = (FREESDN, OTHER)
+
+
+#: Deletes that end the way of one of the two and leave the other's.
+ENDS_ONE_WAY: dict[str, tuple[str, str, Callable[[Router], None], str]] = {
+    "a rule": (RULE, "*9", _another_signed_in, "would stop it once *9 (chain input"),
+    "a NAT rule": (
+        NAT,
+        "*2",
+        _both(_translated(action="redirect", **{"src-address": FREESDN}), _two_signed_in),
+        "port 8443, and nothing on the router answers at that port once *2",
+    ),
+    "a list entry": (
+        LIST,
+        "*1",
+        _both_let_in_by_one_rule,
+        "once the entry 198.51.100.0/24 of the address list mgmt is gone",
+    ),
+    "a route": (
+        ROUTE,
+        "*1",
+        _another_by_the_bridge,
+        "by the route to 0.0.0.0/0 by 192.0.2.254, and has no other one for it",
+    ),
+    "a VLAN entry": (
+        BRIDGE_VLAN,
+        "*1",
+        _both(_by_a_vlan_entry(), _two_signed_in),
+        "this entry (VLAN 99) is what lets that VLAN in there",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ENDS_ONE_WAY)
+async def test_a_delete_that_ends_one_of_two_ways_says_so_first(
+    db_session: Any,
+    controller: Any,
+    router: Router,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    """E1571: the question read as that about any other delete, since the router was only
+    looked at once it was answered. The same answer lets it through."""
+    feature, target, setup, said = ENDS_ONE_WAY[name]
+    setup(router)
+    monkeypatch.setattr(vpn, "_local_source_toward", lambda _router: "172.18.0.5")
+    change = await _stage(db_session, controller, feature, "delete", {}, target)
+    words = await _refused(db_session, change)
+    assert "could cut FreeSDN off from this router" in words, words
+    assert "could not tell which of the addresses its login comes from is its own" in words
+    assert said in words and "confirmed=true" in words, words
+    assert router.writes == []
+    assert (await _apply(db_session, change, confirmed=True)).status == "applied"
+    assert len(router.writes) == 1
+
+
+@pytest.mark.parametrize("name", ["the rule that lets it in", "the only route to it"])
+async def test_a_sure_end_is_refused_before_anything_is_confirmed(
+    db_session: Any, controller: Any, router: Router, name: str
+) -> None:
+    """E1571: a question no answer helps with is not asked."""
+    feature, target, setup, said = LET_IN_BY[name]
+    setup(router)
+    change = await _stage(db_session, controller, feature, "delete", {}, target)
+    words = await _refused(db_session, change)
+    assert said in words and "confirmed=true" not in words, words
+    assert router.writes == []
+
+
+@pytest.mark.parametrize(
+    ("feature", "target"),
+    [
+        (RULE, "*3"),
+        (RULE, "*77"),
+        (NAT, "*77"),
+        (LIST, "*77"),
+        (ROUTE, "*3"),
+        (ROUTE, "*77"),
+        (BRIDGE_VLAN, "*77"),
+    ],
+)
+async def test_every_delete_is_still_asked_about(
+    db_session: Any, controller: Any, router: Router, feature: str, target: str
+) -> None:
+    """E1571: one the router's rows say nothing about, or which are gone, has the question
+    it had, and waits for the answer."""
+    change = await _stage(db_session, controller, feature, "delete", {}, target)
+    words = await _refused(db_session, change)
+    assert "confirmed=true" in words and "cut FreeSDN off" not in words, words
+    assert router.writes == []
+
+
 def _nobody_signed_in(router: Router) -> None:
     router.username = "another login"
 

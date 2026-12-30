@@ -7,3 +7,11 @@
 export function isPbxPair(controller: { config?: Record<string, unknown> | null }): boolean {
   return controller.config?.paired_from === 'voip.pbx';
 }
+
+/**
+ * Whether the server refuses to sync a controller row or to discover on it (409), because what it names is managed under
+ * VoIP: the row of a PBX, and a Grandstream entry from before phones were refused as controllers.
+ */
+export function isManagedUnderVoip(controller: { controller_type?: string; config?: Record<string, unknown> | null }): boolean {
+  return isPbxPair(controller) || controller.controller_type === 'grandstream';
+}

@@ -221,6 +221,66 @@ async def test_other_server_errors_after_a_write_stay_unknown(status, message):
         await client._http.aclose()
 
 
+HA_REFUSAL = "unable to remove VM 101 - used in HA resources and purge parameter not set.\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,message,why",
+    [
+        ("qemu", HA_REFUSAL, "in high availability"),
+        ("lxc", HA_REFUSAL.replace("VM", "CT"), "in high availability"),
+        (
+            "qemu",
+            "There is a replication job '101-0' for guest '101' - Please remove that first.\n",
+            "a replication job",
+        ),
+        ("lxc", "can't remove CT 101 - protection mode enabled\n", "protected against removal"),
+        ("qemu", "VM 101 is running - destroy failed\n", "is running"),
+        ("qemu", "VM is locked (backup)\n", "locked"),
+    ],
+)
+async def test_a_guest_proxmox_does_not_delete_is_refused_with_the_reason(kind, message, why):
+    """E1659: Proxmox checks this before it starts the deletion (the first two are its words on
+    the lab, PVE 9.3.1). FreeSDN said the outcome was unknown and held the guest."""
+    calls = []
+
+    def dispatch(request):
+        calls.append(request.method)
+        return httpx.Response(500, json={"data": None, "message": message})
+
+    adapter, client = connected(dispatch)
+    try:
+        result = await adapter.delete_vm("pve1", 101, kind, confirmed=True, force=True)
+        assert not result.success
+        assert why in result.error and result.error.endswith("Nothing was deleted")
+        assert calls == ["DELETE"]
+        assert client._circuit._failure_count == 0
+    finally:
+        await client._http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,message",
+    [
+        (502, HA_REFUSAL),
+        (500, "proxy: " + HA_REFUSAL),
+        (500, "got timeout\n"),
+        (500, "VM 101 is running\n"),
+    ],
+)
+async def test_another_error_after_a_deletion_stays_unknown(status, message):
+    adapter, client = connected(
+        lambda _request: httpx.Response(status, json={"data": None, "message": message})
+    )
+    try:
+        with pytest.raises(AdapterOutcomeUnknownError):
+            await adapter.delete_vm("pve1", 101, "qemu", confirmed=True, force=True)
+    finally:
+        await client._http.aclose()
+
+
 @pytest.mark.asyncio
 async def test_null_data_is_a_valid_synchronous_acknowledgement():
     _, client = connected(lambda _request: httpx.Response(200, json={"data": None}))

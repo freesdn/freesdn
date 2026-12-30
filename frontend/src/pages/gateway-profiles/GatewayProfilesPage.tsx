@@ -257,7 +257,7 @@ function ProfileListCard({
                       {String(it.type ?? it.profileType ?? '-')}
                     </Badge>
                   </TableCell>
-                  <TableCell className="max-w-md truncate text-xs text-muted-foreground">
+                  <TableCell className="min-w-[16rem] max-w-md whitespace-normal break-words text-xs text-muted-foreground">
                     {String(it.description ?? it.desc ?? '')}
                   </TableCell>
                 </TableRow>

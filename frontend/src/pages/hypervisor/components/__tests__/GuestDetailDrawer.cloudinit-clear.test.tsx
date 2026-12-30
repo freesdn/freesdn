@@ -32,6 +32,8 @@ describe('cloud-init clearing', () => {
     const user = userEvent.setup();
     renderWithProviders(<GuestDetailDrawer vm={vm} controllerId="controller" isOpen onClose={() => {}} onAction={vi.fn()} />);
     await user.click(screen.getByRole('tab', { name: /cloud-init/i }));
+    // Each tab names a panel that is there, also the ones that are not open.
+    for (const tab of screen.getAllByRole('tab')) expect(document.getElementById(tab.getAttribute('aria-controls')!)).not.toBeNull();
     const nameserver = await screen.findByLabelText('Nameserver');
     await waitFor(() => expect(nameserver).toHaveValue('192.0.2.53'));
     await user.clear(nameserver);

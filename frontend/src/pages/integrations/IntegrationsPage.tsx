@@ -17,6 +17,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useToast } from '@/hooks/use-toast';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { useConfirm } from '@/hooks';
 import {
   integrationsApi,
@@ -50,6 +51,7 @@ import {
   Dialog,
   DialogContent,
   DialogHeader,
+  DialogFooter,
   DialogTitle,
 } from '@/components/ui/dialog';
 import { WizardDialog, type WizardStep } from '@/components/ui/wizard-dialog';
@@ -89,7 +91,7 @@ import {
   Download,
 } from 'lucide-react';
 import { ListCapNote } from '@/components/ui/list-cap-note';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { useEventCategories } from '@/hooks/useEventCategories';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -209,7 +211,7 @@ type TFunc = (key: string, opts?: Record<string, unknown>) => string;
 const buildSetupSchema = (t: TFunc) =>
   z.object({
     type: z.string().min(1, t('IntegrationsPage.validation.typeRequired')),
-    name: z.string().min(1, t('IntegrationsPage.validation.nameRequired')),
+    name: z.string().trim().min(1, t('IntegrationsPage.validation.nameRequired')),
     // Backend rejects non-HTTPS endpoints (integrations.py:154-156), so require
     // https:// client-side to avoid an avoidable 422 round-trip.
     url: z
@@ -324,30 +326,32 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                         disabled={unavailable}
                         onClick={() => {
                           if (unavailable) return;
+                          const before = types.find((other) => other.id === field.value);
                           field.onChange(type.id);
-                          // Pre-fill name + default events when a type is chosen.
-                          if (!form.getValues('name')) {
+                          // Pre-fill name + default events when a type is chosen. The name of the type chosen before was not typed.
+                          const name = form.getValues('name');
+                          if (!name || (before && name === typeText(t, before).label)) {
                             form.setValue('name', text.label);
                           }
                           form.setValue('events', type.default_events ?? []);
                         }}
                         className={`flex items-start space-x-3 p-4 rounded-xl border text-left transition-all group ${
                           unavailable
-                            ? 'border-border opacity-60 cursor-not-allowed'
+                            ? 'border-border cursor-not-allowed'
                             : isSelected
                               ? 'border-primary bg-primary/5 ring-1 ring-primary'
                               : 'border-border hover:border-primary hover:bg-primary/5'
                         }`}
                       >
                         <div
-                          className={`rounded-lg p-2 flex-shrink-0 ${
+                          className={`rounded-lg p-2 flex-shrink-0 ${unavailable ? 'opacity-60 ' : ''}${
                             TYPE_COLORS[type.id] ?? TYPE_COLORS.webhook
                           }`}
                         >
                           {TYPE_ICONS[type.id] ?? <Globe className="h-6 w-6" />}
                         </div>
                         <div className="min-w-0">
-                          <p className="font-medium text-foreground text-sm">
+                          <p className={`font-medium text-sm ${unavailable ? 'text-muted-foreground' : 'text-foreground'}`}>
                             {text.label}
                             <UnavailableTag type={type} />
                           </p>
@@ -539,7 +543,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                 <Skeleton className="h-24 w-full" />
               </div>
             ) : (
-              <div className="space-y-4 max-h-64 overflow-y-auto pr-1">
+              <div className="relative space-y-4 max-h-64 overflow-y-auto pr-1">
                 {categories.map((cat) => {
                   const allSelected = cat.events.every((e) => selectedEvents.includes(e));
                   return (
@@ -713,11 +717,14 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
 
 interface DeliveryHistoryModalProps {
   integrationId: string | null;
+  /** The server refuses to replay anything of a disabled one (409). */
+  enabled: boolean;
   webhookId: string | null;
   onClose: () => void;
 }
 
 const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
+  enabled,
   webhookId,
   onClose,
 }) => {
@@ -770,6 +777,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
     try {
       setReplayingId(dlqId);
       await integrationsApi.replayDeadLetter(webhookId, dlqId);
+      toast({ title: t('IntegrationsPage.toasts.replayQueued') });
       refetchDlq();
       refetchDeliveries();
     } catch (err: unknown) {
@@ -788,6 +796,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
     try {
       setReplayingAll(true);
       await integrationsApi.replayAllDeadLetters(webhookId);
+      toast({ title: t('IntegrationsPage.toasts.replayQueued') });
       refetchDlq();
       refetchDeliveries();
     } catch (err: unknown) {
@@ -845,7 +854,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                         >
                           {statusText(t, d.status)}
                         </span>
-                        <span className="text-xs text-muted-foreground font-mono break-all">{d.event_type}</span>
+                        <span className="text-xs text-muted-foreground font-mono wrap-anywhere">{d.event_type}</span>
                         <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attempt', { n: d.attempt_number })}</span>
                       </div>
                       <span className="text-xs text-muted-foreground">
@@ -859,7 +868,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                       </p>
                     )}
                     {d.error_message && (
-                      <p className="text-xs text-destructive mt-1 line-clamp-1">{d.error_message}</p>
+                      <p className="text-xs text-destructive mt-1 break-words">{d.error_message}</p>
                     )}
                   </div>
                 ))}
@@ -873,12 +882,13 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
           {/* Dead-Letter Queue tab */}
           <TabsContent value="dlq" className="flex-1 overflow-y-auto mt-0">
             {dlqWaiting > 0 && (
-              <div className="flex justify-end mb-2 px-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 mb-2 px-1">
+                {!enabled && <p className="flex-1 min-w-48 text-xs text-muted-foreground">{t('IntegrationsPage.history.replayNeedsEnabled')}</p>}
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={handleReplayAll}
-                  disabled={replayingAll}
+                  disabled={!enabled || replayingAll || replayingId !== null}
                 >
                   {replayingAll ? (
                     <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
@@ -900,10 +910,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                 onRetry={() => refetchDlq()}
               />
             ) : dlqItems.length === 0 ? (
-              <div className="text-center text-muted-foreground py-10">
-                <Check className="h-8 w-8 mx-auto mb-2 text-success" />
-                {t('IntegrationsPage.history.dlqEmpty')}
-              </div>
+              <div className="text-center text-muted-foreground py-10">{t('IntegrationsPage.history.dlqEmpty')}</div>
             ) : (
               <div className="space-y-2 p-1">
                 {dlqItems.map((d: any) => (
@@ -912,12 +919,15 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <AlertTriangle className="h-3.5 w-3.5 text-destructive flex-shrink-0" />
-                          <span className="text-xs font-mono text-muted-foreground break-all">{d.event_type}</span>
-                          <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attemptsCount', { count: d.attempt_count, n: d.attempt_count })}</span>
+                          <span className="text-xs font-mono text-muted-foreground wrap-anywhere">{d.event_type}</span>
+                          {d.attempt_count > 0 && (
+                            <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attemptsCount', { count: d.attempt_count, n: d.attempt_count })}</span>
+                          )}
                         </div>
                         <p className="text-xs text-destructive mt-1 break-words">{d.failure_reason || t('IntegrationsPage.history.unknownFailure')}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {t('IntegrationsPage.history.finalAttempt', { time: formatDateTime(new Date(d.final_attempt_at)) })}
+                          {/* Without an attempt it was never sent: the server wrote it down at once. */}
+                          {t(d.attempt_count > 0 ? 'IntegrationsPage.history.finalAttempt' : 'IntegrationsPage.history.recorded', { time: formatDateTime(new Date(d.final_attempt_at)) })}
                         </p>
                         {d.replayed_at && (
                           <p className="text-xs text-success mt-0.5">
@@ -929,8 +939,9 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                         <Button
                           variant="outline"
                           size="sm"
+                          aria-label={t('IntegrationsPage.actions.replayNamed', { name: d.event_type })}
                           onClick={() => handleReplay(d.id)}
-                          disabled={replayingId === d.id}
+                          disabled={!enabled || replayingAll || replayingId !== null}
                           className="flex-shrink-0 ml-2"
                         >
                           {replayingId === d.id ? (
@@ -999,14 +1010,15 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
   };
 
   const applyMutation = useMutation({
-    mutationFn: () =>
-      integrationsApi.applyTemplate(selected!.id, {
-        ...templateText(t, selected!),
+    mutationFn: (template: IntegrationTemplate) =>
+      integrationsApi.applyTemplate(template.id, {
+        ...templateText(t, template),
         url: url.trim(),
         secret: secret.trim() || undefined,
       }),
-    onSuccess: () => {
-      toast({ title: t('common:success') });
+    // Not `selected`: that is empty when the window was closed before the answer came.
+    onSuccess: (_answer, template) => {
+      toast({ title: t('common:nameCreated', { name: templateText(t, template).name }) });
       reset();
       onApplied();
       onClose();
@@ -1065,21 +1077,21 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
                     onClick={() => setSelected(tmpl)}
                     className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
                       unavailable
-                        ? 'border-border opacity-60 cursor-not-allowed'
+                        ? 'border-border cursor-not-allowed'
                         : isSel
                           ? 'border-primary bg-primary/5 ring-1 ring-primary'
                           : 'border-border hover:border-primary hover:bg-primary/5'
                     }`}
                   >
                     <div
-                      className={`rounded-lg p-2 flex-shrink-0 ${
+                      className={`rounded-lg p-2 flex-shrink-0 ${unavailable ? 'opacity-60 ' : ''}${
                         TYPE_COLORS[tmpl.integration_type] ?? TYPE_COLORS.webhook
                       }`}
                     >
                       {TYPE_ICONS[tmpl.integration_type] ?? <Globe className="h-5 w-5" />}
                     </div>
                     <div className="min-w-0">
-                      <p title={text.name} className="font-medium text-sm">
+                      <p title={text.name} className={`font-medium text-sm ${unavailable ? 'text-muted-foreground' : ''}`}>
                         {text.name}
                         <UnavailableTag type={type} />
                       </p>
@@ -1121,18 +1133,18 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <DialogFooter className="pt-2">
               <Button variant="outline" onClick={() => { reset(); onClose(); }}>
                 {t('common:cancel')}
               </Button>
               <Button
-                onClick={() => applyMutation.mutate()}
+                onClick={() => selected && applyMutation.mutate(selected)}
                 disabled={!selected || !urlValid || applyMutation.isPending}
               >
                 {applyMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-                {t('common:apply')}
+                {t('common:create')}
               </Button>
-            </div>
+            </DialogFooter>
           </div>
         )}
       </DialogContent>
@@ -1146,6 +1158,7 @@ export default function IntegrationsPage() {
   const { t } = useTranslation('integrations');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const bulkRun = useBulkRun();
   const confirm = useConfirm();
   const [showWizard, setShowWizard] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -1225,38 +1238,28 @@ export default function IntegrationsPage() {
   };
 
   // ── Bulk actions ──
-  // Loop the existing per-row mutations over the selection with
-  // Promise.allSettled so one failure never blocks the rest, then surface a
-  // single summary toast. Per-row mutations already raise their own
-  // destructive toast on individual failures, so this avoids false success.
-  const summarize = (titleKey: string, failed: number, total: number) => {
-    if (total === 0) {
-      toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.noneEnabled') });
-    } else if (failed === 0) {
-      toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.allDone', { total }) });
-    } else {
-      toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.someFailed', { failed, total }), variant: 'destructive' });
-    }
-  };
-
-  const handleBulkTest = async () => {
-    const targets = selectedRows.filter((i) => i.is_enabled);
-    const results = await Promise.allSettled(targets.map((i) => testMutation.mutateAsync(i.id)));
-    // A delivery the endpoint refused is a 200 here with its own status.
-    const failed = results.filter((r) => r.status === 'rejected' || !wasDelivered(r.value.data.status)).length;
-    summarize('IntegrationsPage.bulk.test.title', failed, targets.length);
-    setSelectedRows([]);
-  };
-
-  const handleBulkDisable = async () => {
-    const targets = selectedRows.filter((i) => i.is_enabled);
-    const results = await Promise.allSettled(
-      targets.map((i) => toggleMutation.mutateAsync({ id: i.id, enabled: false })),
+  // One request for each integration, and one message that names those that failed.
+  const runForSelection = async (targets: Integration[], titleKey: string, run: (i: Integration) => Promise<unknown>) => {
+    if (targets.length === 0) toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.noneEnabled') });
+    await bulkRun(
+      targets,
+      (i) => i.name,
+      run,
+      () => queryClient.invalidateQueries({ queryKey: ['integrations'] }),
+      { title: t(titleKey), description: t('IntegrationsPage.bulk.allDone', { total: targets.length }) },
     );
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('IntegrationsPage.bulk.disable.title', failed, targets.length);
     setSelectedRows([]);
   };
+
+  const handleBulkTest = () =>
+    runForSelection(selectedRows.filter((i) => i.is_enabled), 'IntegrationsPage.bulk.test.title', async (i) => {
+      // A delivery the endpoint refused is a 200 here with its own status.
+      const result: TestResult = (await integrationsApi.test(i.id)).data;
+      if (!wasDelivered(result.status)) throw new Error(result.error || t('IntegrationsPage.common.unknownError'));
+    });
+
+  const handleBulkDisable = () =>
+    runForSelection(selectedRows.filter((i) => i.is_enabled), 'IntegrationsPage.bulk.disable.title', (i) => integrationsApi.disable(i.id));
 
   const handleBulkDelete = async () => {
     const targets = [...selectedRows];
@@ -1269,10 +1272,7 @@ export default function IntegrationsPage() {
       destructive: true,
     });
     if (!ok) return;
-    const results = await Promise.allSettled(targets.map((i) => deleteMutation.mutateAsync(i.id)));
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('IntegrationsPage.bulk.delete.title', failed, targets.length);
-    setSelectedRows([]);
+    await runForSelection(targets, 'IntegrationsPage.bulk.delete.title', (i) => integrationsApi.delete(i.id));
   };
 
   // Client-side CSV export of the currently filtered rows.
@@ -1344,6 +1344,12 @@ export default function IntegrationsPage() {
       cell: (i) => {
         const iconColorClass = TYPE_COLORS[i.integration_type] ?? TYPE_COLORS.webhook;
         const icon = TYPE_ICONS[i.integration_type] ?? <Globe className="h-5 w-5" />;
+        const events = i.event_subscriptions.length;
+        const about = `${typeLabel(i.integration_type)} · ${
+          events === 0
+            ? t('IntegrationsPage.events.all')
+            : t(events === 1 ? 'IntegrationsPage.events.typeCount' : 'IntegrationsPage.events.typeCountPlural', { n: events })
+        }`;
         return (
           <div className="flex items-center gap-3 min-w-0">
             <div className={`flex h-9 w-9 items-center justify-center rounded-lg flex-shrink-0 ${iconColorClass}`}>
@@ -1351,8 +1357,9 @@ export default function IntegrationsPage() {
             </div>
             <div className="min-w-0">
               <div title={i.name} className="font-medium truncate">{i.name}</div>
-              <div title={typeLabel(i.integration_type)} className="text-xs text-muted-foreground truncate">
-                {typeLabel(i.integration_type)}
+              {/* The number of event types had a column of its own, which pushed the switch under the menu at 1440 px. */}
+              <div title={about} className="text-xs text-muted-foreground truncate">
+                {about}
               </div>
             </div>
           </div>
@@ -1378,32 +1385,18 @@ export default function IntegrationsPage() {
       },
     },
     {
-      id: 'events',
-      header: t('IntegrationsPage.columns.events'),
-      accessorFn: (i) => i.event_subscriptions.length,
-      cell: (i) => (
-        <span className="text-sm text-muted-foreground">
-          {i.event_subscriptions.length === 0
-            ? t('IntegrationsPage.events.all')
-            : i.event_subscriptions.length === 1
-              ? t('IntegrationsPage.events.typeCount', { n: i.event_subscriptions.length })
-              : t('IntegrationsPage.events.typeCountPlural', { n: i.event_subscriptions.length })}
-        </span>
-      ),
-    },
-    {
       id: 'deliveries',
       header: t('IntegrationsPage.columns.deliveries7d'),
       accessorFn: (i) => i.delivery_count_7d,
       cell: (i) => (
-        <span className="text-sm font-medium tabular-nums">{i.delivery_count_7d}</span>
+        <span className="text-sm font-medium tabular-nums">{i.delivery_count_7d.toLocaleString(formatLocale())}</span>
       ),
     },
     {
       id: 'rate',
       header: t('IntegrationsPage.columns.successRate'),
       accessorFn: (i) =>
-        i.delivery_count_7d > 0 ? Math.round((i.success_count_7d / i.delivery_count_7d) * 100) : 0,
+        i.delivery_count_7d > 0 ? Math.round((i.success_count_7d / i.delivery_count_7d) * 100) : null,
       cell: (i) => {
         const rate =
           i.delivery_count_7d > 0
@@ -1500,7 +1493,7 @@ export default function IntegrationsPage() {
         refreshing={isFetching}
         secondaryActions={[
           { label: t('IntegrationsPage.actions.useTemplate'), icon: Workflow, onClick: () => setShowTemplates(true) },
-          { label: t('IntegrationsPage.actions.export'), icon: Download, onClick: handleExport },
+          { label: t('IntegrationsPage.actions.export'), icon: Download, onClick: handleExport, disabled: integrations.length === 0 },
         ]}
         primaryAction={{
           label: t('IntegrationsPage.actions.addIntegration'),
@@ -1606,6 +1599,7 @@ export default function IntegrationsPage() {
         searchable={false}
         itemName={t('IntegrationsPage.itemNamePlural')}
         getRowId={(i) => i.id}
+        getRowLabel={(i) => i.name}
       />
 
       {/* Bulk actions */}
@@ -1650,6 +1644,7 @@ export default function IntegrationsPage() {
       {/* Delivery history + DLQ modal */}
       <DeliveryHistoryModal
         integrationId={deliveryModal?.integrationId ?? null}
+        enabled={allIntegrations.find((i) => i.id === deliveryModal?.integrationId)?.is_enabled ?? true}
         webhookId={deliveryModal?.webhookId ?? null}
         onClose={() => setDeliveryModal(null)}
       />

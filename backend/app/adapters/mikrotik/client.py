@@ -95,6 +95,18 @@ _READ_POST_PATHS: frozenset[str] = frozenset(
 )
 
 
+#: What RouterOS answers a request in a session it has dropped (400). A command that ran on
+#: after FreeSDN stopped waiting leaves such a session to the next request, whoever makes it:
+#: the sessions are the router's, one for a login, and a new connection does not change that.
+_SESSION_CLOSED = "session closed"
+#: How long a read waits before it asks again after that answer, in seconds.
+_SESSION_CLOSED_WAITS = (0.5, 2.0)
+
+#: The longest a traceroute may take on the router, in seconds. RouterOS runs one without an
+#: end until somebody stops it.
+_TRACEROUTE_SECONDS = 20
+
+
 def _is_adapter_read_only() -> bool:
     """Returns True (default-safe) unless ``ADAPTER_READ_ONLY=false``.
 
@@ -154,6 +166,34 @@ class MikroTikAPIError(AdapterError):
         "no such command prefix" (lab CHR 7.25.2)."""
         detail = str(self.details.get("detail") or "").lower()
         return self.error_code == 400 and detail.startswith("no such command")
+
+    @property
+    def no_such_item(self) -> bool:
+        """RouterOS has nothing with the id the request named: 404, or 400 with "no such
+        item"."""
+        detail = str(self.details.get("detail") or "").strip().lower()
+        return self.error_code == 404 or (
+            self.error_code == 400 and detail.startswith("no such item")
+        )
+
+    @property
+    def refusal_words(self) -> str | None:
+        """Why the router said no, for the page: what it puts in ``detail`` ("failure:
+        already have such address"), or FreeSDN's own sentence for an error that is no HTTP
+        answer. "MikroTikAPIError" told nobody what to correct (E1723). Never an answer
+        without a ``detail``: that one can be a proxy's page."""
+        detail = " ".join(str(self.details.get("detail") or "").split())
+        if self.error_code is None:
+            return str(self)
+        if 400 <= self.error_code < 500 and detail:
+            return f"the router's answer: {detail}"
+        return "the router has nothing with that id" if self.error_code == 404 else None
+
+    @property
+    def session_closed(self) -> bool:
+        """RouterOS dropped the session the request ran in (``_SESSION_CLOSED``)."""
+        detail = str(self.details.get("detail") or "").strip().lower()
+        return self.error_code == 400 and detail == _SESSION_CLOSED
 
 
 class PPPServiceMismatch(AdapterError):
@@ -343,6 +383,19 @@ class MikroTikClient:
             return await count_device_read(send)
         return await count_device_write(send)
 
+    async def _get_again(self, path: str, params: dict | None) -> Any:
+        """A read, asked again when RouterOS answers that the session is closed: that is
+        what a command nobody waited for any more left behind, not an answer to this read,
+        and the page after a slow traceroute could not be read (E1712)."""
+        for wait in _SESSION_CLOSED_WAITS:
+            try:
+                return await self._request("GET", path, params=params)
+            except MikroTikAPIError as exc:
+                if not exc.session_closed:
+                    raise
+            await asyncio.sleep(wait)
+        return await self._request("GET", path, params=params)
+
     async def _request_uncounted(
         self,
         method: str,
@@ -474,9 +527,12 @@ class MikroTikClient:
                 _record_request_metric(method_upper, f"http_{response.status_code}")
                 _record_error(f"http_{response.status_code}")
                 # A write answered with a server error may have been made, and so may
-                # one refused in an answer that says otherwise.
+                # one refused in an answer that says otherwise, and one whose session
+                # RouterOS closed: it ends a command that takes too long that way (E1712).
                 unsettled = is_write and (
-                    response.status_code >= 500 or _refusal_disagrees(response)
+                    response.status_code >= 500
+                    or _refusal_disagrees(response)
+                    or detail.strip().lower() == _SESSION_CLOSED
                 )
                 raise (MikroTikUnsettledWriteError if unsettled else MikroTikAPIError)(
                     msg
@@ -627,7 +683,7 @@ class MikroTikClient:
             ) from exc
 
     async def get(self, path: str, params: dict | None = None) -> Any:
-        return await self._request("GET", path, params=params)
+        return await self._get_again(path, params)
 
     # ───────────────────────────────────────────────────────────────────
     # Write helpers — canonical RouterOS REST pattern
@@ -1656,8 +1712,26 @@ class MikroTikClient:
         return result if isinstance(result, list) else []
 
     async def run_traceroute(self, address: str, *, force: bool = False) -> list[dict[str, Any]]:
-        result = await self.post("/tool/traceroute", {"address": address}, force=force)
-        return result if isinstance(result, list) else []
+        # One round, and an end to it before this client stops waiting (a silent hop takes a
+        # second). Without them RouterOS goes on for ever: every traceroute timed out, and
+        # the request after it found its session closed (E1712).
+        seconds = max(1, min(_TRACEROUTE_SECONDS, int(self.timeout) - 5))
+        result = await self.post(
+            "/tool/traceroute",
+            {"address": address, "count": "1", "duration": f"{seconds}s"},
+            force=force,
+        )
+        if not isinstance(result, list):
+            return []
+        # The router prints its table again every second, each time under the next
+        # ".section": 290 rows for 17 hops (lab CHR 7.25.3). The last one is the result.
+        rows = [row for row in result if isinstance(row, dict)]
+        last = rows[-1].get(".section") if rows else None
+        return [
+            {key: value for key, value in row.items() if key != ".section"}
+            for row in rows
+            if row.get(".section") == last
+        ]
 
     # ═══════════════════════════════════════════════════════════════════════
     # Services (IP → Services)
@@ -2240,8 +2314,9 @@ class MikroTikClient:
 
     async def run_bandwidth_test(self, data: dict[str, Any], *, force: bool = False) -> Any:
         """A router error is raised: before 27.01 it read as a finished test with no
-        results, so the staged change was marked applied."""
-        return await self.post("/tool/bandwidth-test", data, force=force)
+        results, so the staged change was marked applied. RouterOS runs one without a
+        duration for ever, as a traceroute (E1712)."""
+        return await self.post("/tool/bandwidth-test", {"duration": "10s", **data}, force=force)
 
     async def fetch_url(self, data: dict[str, Any], *, force: bool = False) -> Any:
         return await self.post("/tool/fetch", data, force=force)

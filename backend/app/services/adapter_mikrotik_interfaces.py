@@ -247,6 +247,7 @@ class GatewayMikrotikInterfacesService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+    ACTS_ON_TARGET = frozenset({"mikrotik.interfaces.toggle"})
 
     def prepare_staged_change(
         self,

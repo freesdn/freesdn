@@ -355,9 +355,10 @@ async def test_a_site_that_is_busy_costs_only_its_own_vlan(
     assert (issue["vlan_tag"], issue["type"]) == (30, "not_distributed")
 
 
-async def test_an_import_that_failed_can_be_sent_again(
+async def test_an_import_that_stops_half_way_is_on_its_way_and_then_over(
     db_session, boxes, distributed, writable
 ) -> None:
+    """One that made a VLAN is not sent again: that VLAN would be refused (E1543)."""
     w = await _started(db_session, boxes, _Watched(db_session, TWO_VLANS))
     await _send(w, {"roles": w.roles})
     await db_session.commit()
@@ -369,15 +370,10 @@ async def test_an_import_that_failed_can_be_sent_again(
 
     distributed.then = fails
     choice = {"decisions": {"vlan:30": "import", "vlan:31": "import"}}
-    with pytest.raises(RuntimeError, match="unexpected"):
-        await _send(w, choice)
-    await db_session.rollback()  # as the request's session does
-    session = await _stored(db_session, w)
-    assert (session.status, session.current_step) == ("in_progress", 4)
-    assert await _tags(db_session, w) == [30]
-
-    distributed.then = None
     done = await _send(w, choice)
-    assert (done.status, await _tags(db_session, w)) == ("completed", [30, 31])
-    [issue] = done.verification_report["mismatches"]
-    assert (issue["vlan_tag"], issue["type"]) == (30, "already_managed")
+
+    assert distributed.tags == [30]
+    assert (done.status, done.current_step) == ("completed", 6)
+    assert await _tags(db_session, w) == [30]
+    left = [(m["vlan_tag"], m["type"]) for m in done.verification_report["mismatches"]]
+    assert left == [(None, "stopped"), (31, "not_applied")]

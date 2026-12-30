@@ -12,6 +12,7 @@
     },
     "conversation": {
       "untitled": "Nueva conversación",
+      "deleteNamed": "Eliminar {{name}}",
       "empty": "Aún no hay conversaciones",
       "loadError": "No se pudo cargar la conversación",
       "gone": "Esta conversación ya no existe.",
@@ -50,7 +51,7 @@
       "setUpProvider": "Configura uno"
     },
     "deleteDialog": {
-      "title": "¿Eliminar conversación?",
+      "title": "¿Eliminar \"{{name}}\"?",
       "description": "Esto eliminará permanentemente la conversación y todos sus mensajes.",
       "cancel": "Cancelar",
       "confirm": "Eliminar"

@@ -27,6 +27,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
   DialogContent,
@@ -119,7 +120,8 @@ function SecretRevealedDialog({
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-lg">
+      {/* Shown once: a stray click beside the window must not lose it. */}
+      <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle>{t('OAuth2AppsTab.secretDialog.title')}</DialogTitle>
           <DialogDescription>
@@ -137,7 +139,7 @@ function SecretRevealedDialog({
         <div className="space-y-3">
           <div className="space-y-1">
             <Label className="text-xs text-muted-foreground">{t('OAuth2AppsTab.fields.clientId')}</Label>
-            <code className="block text-xs bg-muted rounded px-2 py-1.5 font-mono break-all">
+            <code className="block text-xs bg-muted rounded px-2 py-1.5 font-mono wrap-anywhere">
               {app.client_id}
             </code>
           </div>
@@ -330,7 +332,7 @@ export function OAuth2AppsTab() {
   // Rotating ends the current secret at once, so it asks first (it was one click).
   const [rotatingId, setRotatingId] = useState<string | null>(null);
 
-  const { data: apps = [], isLoading, isError, refetch } = useQuery({
+  const { data: apps = [], isLoading, isError, error: readFailure, refetch } = useQuery({
     queryKey: ['oauth2-apps'],
     queryFn: () => oauth2Api.list().then((r) => r.data),
     retry: false,
@@ -383,8 +385,8 @@ export function OAuth2AppsTab() {
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex items-center justify-between gap-4">
+      <CardHeader className="@container">
+        <div className="flex flex-col items-start justify-between gap-4 @lg:flex-row @lg:items-center">
           <div>
             <CardTitle>{t('OAuth2AppsTab.header.title')}</CardTitle>
             <CardDescription>
@@ -400,7 +402,7 @@ export function OAuth2AppsTab() {
       <CardContent className="space-y-4">
 
       {isError && apps.length > 0 && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('OAuth2AppsTab.errors.loadFailed')}</span>
@@ -409,9 +411,11 @@ export function OAuth2AppsTab() {
       )}
 
       {isLoading ? (
-        <div className="py-8 text-center text-sm text-muted-foreground">{t('OAuth2AppsTab.loading')}</div>
+        <div role="status" aria-label={t('OAuth2AppsTab.loading')} className="space-y-3">
+          {[1, 2, 3].map((i) => <Skeleton key={i} className="h-20 w-full rounded-lg" />)}
+        </div>
       ) : apps.length === 0 && isError ? (
-        <ErrorState onRetry={() => void refetch()} />
+        <ErrorState error={readFailure} message={t('OAuth2AppsTab.errors.loadFailed')} onRetry={() => void refetch()} />
       ) : apps.length === 0 ? (
         <EmptyState
           icon={AppWindow}
@@ -420,10 +424,10 @@ export function OAuth2AppsTab() {
           action={{ label: t('OAuth2AppsTab.actions.registerApp'), onClick: () => setShowRegister(true), icon: Plus }}
         />
       ) : (
-        <div className="space-y-2">
+        <div className="@container space-y-2">
           {apps.map((app) => (
             <div key={app.id} className="rounded-lg border p-4">
-              <div className="flex items-start justify-between gap-4">
+              <div className="flex flex-col items-start justify-between gap-2 @lg:flex-row @lg:gap-4">
                 <div className="flex items-start gap-3 min-w-0">
                   <AppWindow className="h-5 w-5 mt-0.5 text-muted-foreground shrink-0" />
                   <div className="min-w-0">
@@ -441,7 +445,7 @@ export function OAuth2AppsTab() {
                     <div className="mt-2 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                         <span className="text-muted-foreground">{t('OAuth2AppsTab.fields.clientIdLabel')}</span>
-                        <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs min-w-0 break-all">
+                        <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs min-w-0 wrap-anywhere">
                           {app.client_id}
                         </code>
                       </div>
@@ -476,18 +480,19 @@ export function OAuth2AppsTab() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1 shrink-0 self-end @lg:self-auto">
                   <Button
                     variant="ghost"
                     size="sm"
                     className="gap-1.5 text-xs"
                     title={t('OAuth2AppsTab.actions.rotateTitle')}
+                    aria-label={t('OAuth2AppsTab.actions.rotateNamed', { name: app.name })}
                     onClick={() => setRotatingId(app.id)}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     {t('OAuth2AppsTab.actions.rotate')}
                   </Button>
-                  <Button aria-label={t('common:delete')}
+                  <Button aria-label={t('common:deleteNamed', { name: app.name })}
                     variant="ghost"
                     size="sm"
                     className="text-destructive hover:text-destructive hover:bg-destructive/10"

@@ -16,13 +16,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import BaseAdapter
 from app.adapters.registry import adapter_registry
 from app.core.crypto import decrypt_dict
-from app.core.site_access import assert_can_access_site
+from app.core.site_access import assert_can_access_site, reachable_site_ids
 from app.modules.firewall.models import GatewayConnection
 
 if TYPE_CHECKING:
@@ -40,13 +40,15 @@ async def get_gateway(
     """
     Fetch a non-deleted ``GatewayConnection`` by ID, or raise *404*.
 
-    When *organization_id* is supplied the gateway's owning site
-    must belong to that organisation — otherwise a 404 is returned,
-    preventing cross-tenant access.
+    When *organization_id* is supplied the gateway and its site must
+    belong to that organisation, otherwise a 404 is returned,
+    preventing cross-tenant access. A gateway need not have a site: the
+    tools page said "Gateway not found" for one without (E1607).
 
     When *current_user* is supplied the per-user site grant is also
     enforced (no-op for super_admin / org_admin), so a site-limited
-    user cannot reach a gateway in a sibling site of the same org.
+    user cannot reach a gateway in a sibling site of the same org, nor
+    one without a site, as on the gateway pages.
 
     *fresh*: the row as it is now, read again in an action's turn, not as this session
     first loaded it.
@@ -59,7 +61,10 @@ async def get_gateway(
         from app.models.core import Site
 
         org_sites = select(Site.id).where(Site.organization_id == organization_id).scalar_subquery()
-        q = q.where(GatewayConnection.site_id.in_(org_sites))
+        q = q.where(
+            GatewayConnection.org_id == organization_id,
+            or_(GatewayConnection.site_id.is_(None), GatewayConnection.site_id.in_(org_sites)),
+        )
     if fresh:
         q = q.execution_options(populate_existing=True)
     result = await db.execute(q)
@@ -67,6 +72,8 @@ async def get_gateway(
     if gw is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
     if current_user is not None:
+        if gw.site_id is None and reachable_site_ids(current_user) is not None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Gateway not found")
         assert_can_access_site(current_user, gw.site_id, detail="Gateway not found")
     return gw
 
@@ -113,3 +120,18 @@ async def limb_refusal(adapter: Any, name: str, tag: int, *, connected: bool = F
     async with nullcontext() if connected else adapter:
         reason = await adapter.vlan_placement_problem(tag)
     return f"{name} cannot take VLAN {tag}: {reason}" if reason else None
+
+
+async def removal_refusal(
+    adapter: Any, name: str, params: dict[str, Any], *, connected: bool = False
+) -> str | None:
+    """None when the undo of a distribution can delete its VLAN on the gateway ``name``;
+    otherwise why not, in its adapter's words (``vlan_removal_problem``: MikroTik and OpenWrt,
+    where somebody's own DHCP server would go off the air with it). Only the delete itself
+    asked, the undo's last step, after the other gateways had lost the VLAN (review of 12-29).
+    ``params``: the delete's own. ``connected``: the caller has the adapter open."""
+    if not hasattr(adapter, "vlan_removal_problem"):
+        return None
+    async with nullcontext() if connected else adapter:
+        reason = await adapter.vlan_removal_problem(**params)
+    return f"VLAN {params.get('vlan_id')} stays on {name}: {reason}" if reason else None

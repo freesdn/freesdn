@@ -8,6 +8,7 @@
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
     },
     "common": {
+      "actionsFor": "Acciones para {{name}}",
       "on": "Activado",
       "off": "Desactivado",
       "up": "Activo",
@@ -182,8 +183,11 @@
       "error": "Error"
     },
     "distActions": {
+      "stepsOf": "Pasos de {{name}}",
       "retry": "Reintentar",
+      "retryNamed": "Reintentar {{name}}",
       "rollback": "Revertir",
+      "rollbackNamed": "Revertir {{name}}",
       "rollbackTitle": "¿Revertir esta distribución?",
       "rollbackBody": "FreeSDN quita de los dispositivos solo lo que creó esta distribución. Lo que ya existía se queda. La eliminación queda registrada como una entrada nueva en este registro."
     },
@@ -224,7 +228,7 @@
       "notCheckedDhcp": "Servidores DHCP en otras puertas de enlace",
       "severityPlaceholder": "Gravedad",
       "resolutionPlaceholder": "Resolución",
-      "allSeverity": "Toda la gravedad",
+      "allSeverity": "Todas las gravedades",
       "allStatus": "Todos los estados",
       "runDriftCheck": "Ejecutar verificación de desviación",
       "selectSiteHint": "Selecciona un sitio en el filtro del encabezado para ejecutar una verificación de desviación."
@@ -373,10 +377,16 @@
         "warning": "Advertencia",
         "info": "Información"
       },
+      "resourceType": {
+        "vlan": "VLAN",
+        "dhcp_scope": "Ámbito DHCP",
+        "dns_record": "Registro DNS",
+        "dhcp": "DHCP"
+      },
       "driftType": {
         "resource_missing": "Recurso ausente",
         "resource_modified": "Recurso modificado",
-        "resource_added": "Recurso añadido",
+        "resource_added": "Recurso agregado",
         "suppression_violated": "Supresión incumplida",
         "tag_removed": "Etiqueta eliminada"
       },
@@ -540,6 +550,7 @@
       "applying": "Aplicando…",
       "applyVerify": "Aplicar y verificar",
       "scanError": "{{device}} no se leyó por completo",
+      "dhcpNotChecked": "VLAN {{tag}}: no se comprobó el DHCP en {{device}}",
       "doubleDhcp": "La VLAN {{tag}} puede tener dos servidores DHCP",
       "doubleDhcpDetail": "El cerebro sirve DHCP en esta VLAN, y una extremidad también tiene la VLAN: {{device}}. Comprueba que la extremidad no reparta direcciones también.",
       "unknownDevice": "Un dispositivo",
@@ -565,6 +576,9 @@
       "nothingTitle": "No se importó nada",
       "nothingDescription": "No se eligió ninguna VLAN para importar. FreeSDN no creó ninguna VLAN ni envió nada a ningún dispositivo.",
       "nothingWithReasons": "FreeSDN no creó ninguna VLAN ni envió nada a ningún dispositivo. Los motivos están abajo.",
+      "stoppedTitle": "La importación se detuvo a la mitad",
+      "stoppedDescription": "Lo que se importó antes se mantiene:",
+      "stoppedRow": "Importación detenida",
       "brainNotReadBack": "No se pudo volver a leer el cerebro",
       "distributionsRan_many": "Se ejecutaron {{count}} distribuciones."
     },
@@ -628,7 +642,7 @@
   },
   "GatewayDiagnosticsPage": {
     "title": "Diagnóstico de la puerta de enlace",
-    "description": "Telemetría en vivo de una puerta de enlace: prueba de velocidad WAN, estadísticas de sesión y lista de sesiones activas. La prueba de velocidad es una medición, no un cambio de configuración: no se prepara para aplicar.",
+    "description": "Ejecuta la prueba de velocidad WAN de una puerta de enlace y lee su resultado. Es una medición, no un cambio de configuración: no se prepara nada para aplicar.",
     "target": {
       "title": "Destino",
       "description": "El diagnóstico se dirige a una puerta de enlace específica por MAC.",
@@ -646,11 +660,6 @@
         "description": "Indica la MAC de la puerta de enlace que quieres diagnosticar."
       }
     },
-    "tabs": {
-      "speed": "Prueba de velocidad",
-      "stats": "Estadísticas de sesión",
-      "active": "Sesiones activas"
-    },
     "speedTest": {
       "waiting": "Esperando el resultado. Aparecerá aquí en cuanto el controlador lo tenga.",
       "noNew": "No hay un resultado nuevo después de un minuto. Actualiza para volver a mirar.",
@@ -667,22 +676,6 @@
       "download": "Descarga",
       "upload": "Subida",
       "latency": "Latencia"
-    },
-    "sessionStats": {
-      "title": "Estadísticas de sesión",
-      "loadError": "No se pudieron cargar las estadísticas de sesión"
-    },
-    "activeSessions": {
-      "title": "Sesiones activas",
-      "loadError": "No se pudieron cargar las sesiones activas",
-      "empty": "No hay sesiones activas",
-      "columns": {
-        "client": "Cliente",
-        "source": "Origen",
-        "destination": "Destino",
-        "proto": "Protocolo",
-        "bytes": "Bytes"
-      }
     }
   },
   "GatewayFirewallPage": {
@@ -790,7 +783,12 @@
       "name": "Nombre",
       "models": "Modelos",
       "when": "Cuándo",
-      "stableOnly": "Solo estables"
+      "stableOnly": "Solo estables",
+      "recurrence": {
+        "daily": "Cada día",
+        "weekly": "Cada semana",
+        "monthly": "Cada mes"
+      }
     },
     "historyTable": {
       "emptyTitle": "Sin historial de actualizaciones",
@@ -810,7 +808,7 @@
   "GatewayHotspotPage": {
     "header": {
       "title": "Hotspot",
-      "description": "Inspecciona operadores de hotspot, pasarela SMS y políticas de autenticación libre. Todos los cambios quedan en preparación: aplícalos explícitamente desde Cambios pendientes."
+      "description": "Inspecciona operadores de hotspot y políticas de autenticación libre. Todos los cambios quedan en preparación: aplícalos explícitamente desde Cambios pendientes."
     },
     "target": {
       "title": "Destino",
@@ -822,7 +820,6 @@
     },
     "tabs": {
       "operators": "Operadores",
-      "sms": "Pasarela SMS",
       "freeAuth": "Autenticación libre",
       "pending": "Pendientes"
     },
@@ -837,11 +834,6 @@
         "portal": "Portal",
         "notes": "Notas"
       }
-    },
-    "sms": {
-      "title": "Pasarela SMS",
-      "description": "Configuración del proveedor usada por los portales de autenticación por SMS.",
-      "error": "No se pudo cargar la pasarela SMS"
     },
     "freeAuth": {
       "title": "Políticas de autenticación libre",
@@ -863,7 +855,7 @@
   "GatewayInsightsPage": {
     "header": {
       "title": "Información de la puerta de enlace",
-      "description": "Telemetría de solo lectura: principales consumidores, anomalías, sugerencias de IA y topología de malla."
+      "description": "Telemetría de solo lectura: anomalías y topología de malla."
     },
     "target": {
       "title": "Destino",
@@ -876,23 +868,8 @@
       }
     },
     "tabs": {
-      "topTalkers": "Principales consumidores",
       "anomalies": "Anomalías",
-      "aiSuggestions": "Sugerencias de IA",
       "meshTopology": "Topología de malla"
-    },
-    "topTalkers": {
-      "title": "Principales consumidores",
-      "description": "Clientes con mayor volumen en el último día.",
-      "error": "No se pudieron cargar los principales consumidores",
-      "empty": "Sin datos de tráfico",
-      "columns": {
-        "identity": "Identidad",
-        "kind": "Tipo",
-        "rx": "RX",
-        "tx": "TX",
-        "total": "Total"
-      }
     },
     "anomalies": {
       "title": "Anomalías",
@@ -905,12 +882,6 @@
         "type": "Tipo",
         "description": "Descripción"
       }
-    },
-    "aiSuggestions": {
-      "title": "Sugerencias de IA",
-      "description": "Recomendaciones generadas por el controlador.",
-      "error": "No se pudieron cargar las sugerencias de IA",
-      "empty": "Sin sugerencias de IA"
     },
     "meshTopology": {
       "title": "Topología de malla",
@@ -962,7 +933,7 @@
   "GatewayRoutingPage": {
     "header": {
       "title": "Enrutamiento avanzado",
-      "description": "Inspecciona VRRP, rutas estáticas IPv6, BGP, vecinos y la tabla de enrutamiento en vivo. Los cambios quedan preparados."
+      "description": "Inspecciona VRRP, rutas estáticas IPv6 y la tabla de enrutamiento en vivo. Los cambios quedan preparados."
     },
     "target": {
       "title": "Destino",
@@ -974,9 +945,7 @@
     },
     "readTabs": {
       "vrrp": "VRRP",
-      "bgp": "BGP",
-      "bgpNeighbors": "Vecinos BGP",
-      "ipv6Static": "Estático IPv6",
+      "ipv6Static": "Rutas estáticas IPv6",
       "routingTable": "Tabla de enrutamiento"
     },
     "tabs": {
@@ -1015,7 +984,6 @@
       "notifications": "Notificaciones",
       "sslCert": "Certificado SSL",
       "global": "Global",
-      "maintenance": "Mantenimiento",
       "cloudAccess": "Acceso a la nube"
     },
     "tabs": {
@@ -1116,7 +1084,7 @@
     "columns": {
       "feature": "Función",
       "operation": "Operación",
-      "target": "Objetivo",
+      "target": "Destino",
       "created": "Creado",
       "status": "Estado"
     }

@@ -197,6 +197,26 @@ async def test_mapping_change_between_stage_and_apply_blocks_write(port_context)
     c.client_factory.assert_not_awaited()
 
 
+async def test_a_switch_a_zero_touch_rule_keeps_here_is_asked_where_it_is(port_context):
+    """Review of 12-29: such a rule keeps a switch in its FreeSDN site though the controller
+    has it in another one. No sync moves it, and its ports were refused for good."""
+    c = port_context
+    c.device.device_metadata = {"_omada_site_id": "other-site"}
+    await c.db.commit()
+    svc = GatewaySwitchPortsService(c.db)
+    with pytest.raises(HTTPException) as exc:
+        await svc.stage_state(c.device, 1, False, "enabled", c.org.id, c.user.id)
+    assert exc.value.status_code == 409  # no rule: the next sync moves it
+
+    c.device.discovery_data = {"site_assigned": True}
+    await c.db.commit()
+    change = await svc.stage_state(c.device, 1, False, "enabled", c.org.id, c.user.id)
+    assert change.omada_site_id == "other-site"
+    await svc.staging.apply_change(change.id, force=True, applier=svc.build_applier(change))
+    assert c.client.change_switch_port.await_args.args[0] == "other-site"
+    assert change.status == "applied"
+
+
 async def test_serialized_controller_rejection_is_a_failed_change(port_context):
     c = port_context
     c.client.change_switch_port.return_value = {"success": False, "error": "configuration refused"}

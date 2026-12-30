@@ -19,7 +19,7 @@
     "stats": {
       "totalPower": {
         "title": "Total power",
-        "description": "of {{budget}}W ({{percent}}%)",
+        "description": "of {{budget}} W ({{percent}}%)",
         "answered_one": "{{answered}} of {{total}} PoE switch read",
         "answered_other": "{{answered}} of {{total}} PoE switches read"
       },
@@ -106,6 +106,7 @@
         "class": "Class: {{value}}",
         "voltage": "Voltage: {{value}}V"
       },
+      "menuFor": "Actions for {{name}}",
       "menu": {
         "configure": "Configure",
         "powerCycle": "Power cycle",
@@ -116,6 +117,7 @@
     },
     "schedules": {
       "create": "Create schedule",
+      "menuFor": "Actions for {{name}}",
       "menu": {
         "edit": "Edit",
         "delete": "Delete"
@@ -153,7 +155,8 @@
         "title": "Delete PoE schedule \"{{name}}\"?",
         "body": "FreeSDN stops switching these ports on this schedule. Ports the schedule turned off get their power back shortly.",
         "action": "Delete schedule"
-      }
+      },
+      "adminsOnly": "Only administrators of the organization can change schedules: a schedule may name ports of every site."
     },
     "portDialog": {
       "shownOnly": "FreeSDN cannot change this. Set it on the controller.",

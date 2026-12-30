@@ -1999,7 +1999,7 @@ def _alert_times(raw: Any, clock: RecorderClock | None) -> tuple[datetime, datet
         given = given.replace(tzinfo=UTC)
     if raw and clock is not None:
         with contextlib.suppress(OverflowError):
-            return clock.to_real(given), given
+            return clock.real_of_stamp(given), given
     return given, given
 
 

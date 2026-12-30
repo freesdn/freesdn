@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { useRowButtonName } from '../rowButtonName';
 const enc = encodeURIComponent;
 
 type DnsKind = 'static' | 'dynamic';
@@ -112,6 +113,7 @@ export function UniFiDnsTab({
   isActive,
 }: UniFiDnsTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_unifi_dns.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -217,7 +219,7 @@ export function UniFiDnsTab({
           variant="outline"
           size="sm"
           onClick={() => query.refetch()}
-          disabled={query.isFetching}
+          busy={query.isFetching}
         >
           {query.isFetching ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -266,7 +268,7 @@ export function UniFiDnsTab({
               <Label htmlFor="dns-name" className="text-xs">
                 {t('UniFiDnsTab.fields.name')}
               </Label>
-              <Input
+              <Input verbatim
                 id="dns-name"
                 placeholder={t('UniFiDnsTab.fields.namePlaceholder')}
                 value={form.name}
@@ -280,7 +282,7 @@ export function UniFiDnsTab({
               <Label htmlFor="dns-value" className="text-xs">
                 {t('UniFiDnsTab.fields.value')}
               </Label>
-              <Input
+              <Input verbatim
                 id="dns-value"
                 placeholder={t('UniFiDnsTab.fields.valuePlaceholder')}
                 value={form.value}
@@ -332,7 +334,7 @@ export function UniFiDnsTab({
         )}
 
         {query.isError && (
-          <div className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 border border-destructive p-3 text-sm text-destructive">
             {t('UniFiDnsTab.loadError')}{' '}
             {getApiErrorMessage(query.error, t('UniFiDnsTab.unknownError'))}
           </div>
@@ -369,7 +371,7 @@ export function UniFiDnsTab({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button aria-label={t('common:delete')}
+                    <Button {...named(t('common:delete'), label)}
                       size="sm"
                       variant="ghost"
                       onClick={() =>

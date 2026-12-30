@@ -33,6 +33,22 @@ describe('AgentDiscoveriesTab', () => {
     ).toBeInTheDocument();
   });
 
+  it('counts nothing when the hosts could not be read', async () => {
+    (discoveryApi.listDiscoveredHosts as Mock).mockRejectedValue(new Error('boom'));
+    renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
+  });
+
+  it('names a vendor as everywhere else, not by its code', async () => {
+    (discoveryApi.listDiscoveredHosts as Mock).mockResolvedValue({
+      data: [{ id: 'h1', site_id: SITE_ID, organization_id: 'org-1', ip_address: '192.0.2.150', vendor: 'mikrotik', status: 'new', last_seen_at: '2026-12-27T08:00:00Z' }],
+    });
+    renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+    expect(await screen.findByText('MikroTik')).toBeInTheDocument();
+    expect(screen.queryByText('mikrotik')).not.toBeInTheDocument();
+  });
+
   it('renders host rows with status badges', async () => {
     (discoveryApi.listDiscoveredHosts as Mock).mockResolvedValue({
       data: [
@@ -183,6 +199,22 @@ it('counts and adopts only the ticked hosts the filter leaves showing', async ()
   await waitFor(() => expect(queryClient.getQueryState(['devices', { siteId: null }])?.isInvalidated).toBe(true));
 }, 15_000);
 
+it('does not tick a host that is a device already: the server never adopts it in bulk', async () => {
+  const user = userEvent.setup();
+  (discoveryApi.bulkAdoptDevices as Mock).mockClear();
+  (discoveryApi.bulkAdoptDevices as Mock).mockResolvedValue({ data: { total: 2, succeeded: 2, failed: 0, results: [] } });
+  const known = (kind: string) => ({ kind, name: 'Front desk', detail: kind, ref_type: kind, ref_id: 'k-1' });
+  (discoveryApi.listDiscoveredHosts as Mock).mockResolvedValue({
+    data: [undefined, known('device'), known('controller')].map((known_as, n) => ({ id: `h${n}`, site_id: SITE_ID, ip_address: `192.0.2.${n + 10}`, discovered_via: [], is_adopted: false, known_as })),
+  });
+  renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+  await user.click(await screen.findByRole('checkbox', { name: 'Select all adoptable' }));
+  expect(screen.queryByRole('checkbox', { name: /192\.0\.2\.11/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Adopt (2)' }));
+  await waitFor(() => expect(discoveryApi.bulkAdoptDevices).toHaveBeenCalledTimes(1));
+  expect((discoveryApi.bulkAdoptDevices as Mock).mock.calls[0][0].map((d: { ip_address: string }) => d.ip_address)).toEqual(['192.0.2.10', '192.0.2.12']);
+}, 15_000);
+
 it('does not offer adopting to an account that may only scan', async () => {
   const before = useAuthStore.getState().user;
   useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['discovery:run', 'agent:read'] }) });
@@ -194,7 +226,7 @@ it('does not offer adopting to an account that may only scan', async () => {
     expect(await screen.findByText('192.168.1.150')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /192\.168\.1\.150/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Adopt selected' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Deep probe this host' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Deep probe this host: / })).toBeDisabled();
     expect(screen.getByText('Your access lets you see what a scan finds here, but not adopt it.')).toBeInTheDocument();
   } finally {
     act(() => useAuthStore.setState({ user: before }));

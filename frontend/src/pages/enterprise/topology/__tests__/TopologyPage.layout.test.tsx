@@ -143,7 +143,7 @@ describe('topology positions', { timeout: 20_000 }, () => {
     const { user, pick } = await openMap();
     expect(picker()).toHaveTextContent('Auto layout');
     const device = document.querySelector('.react-flow__node') as HTMLElement;
-    fireEvent.keyDown(device, { key: 'Enter' });
+    fireEvent.keyDown(device, { key: ' ' });
     fireEvent.keyDown(device, { key: 'ArrowRight' });
     await waitFor(() => expect(picker()).toHaveTextContent('Custom layout'));
     await refresh(user);
@@ -197,7 +197,7 @@ describe('topology positions', { timeout: 20_000 }, () => {
     expect((await screen.findAllByRole('alert')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/No topology/i)).toBeNull();
     // Once, on the map: the line above the toolbar is for a map that could not be read again.
-    expect(screen.queryByText(/Failed to load topology data/)).toBeNull();
+    expect(screen.queryByText(/Could not refresh/)).toBeNull();
   });
 });
 

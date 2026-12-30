@@ -95,7 +95,9 @@ async def test_the_storage_page_names_the_certificate(monkeypatch: pytest.Monkey
 
 async def _refused_delete(monkeypatch: pytest.MonkeyPatch, fail: Any) -> dict[str, Any]:
     """The reply to an SSID delete whose controller could not be opened."""
-    wifi = SimpleNamespace(controller_id=uuid4(), site_id=uuid4(), wifi_metadata={}, ssid="net")
+    wifi = SimpleNamespace(
+        controller_id=uuid4(), site_id=uuid4(), wifi_metadata={}, ssid="net", external_id="net-1"
+    )
     ctrl = SimpleNamespace(id=wifi.controller_id)
     session = MagicMock()
     session.execute = AsyncMock(

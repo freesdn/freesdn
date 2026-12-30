@@ -14,7 +14,7 @@ const seconds = (minutesAgo: number) => Math.round(Date.now() / 1000 - minutesAg
 const summary = (p: (typeof catalog)[number]) => ({
   plugin_id: p.plugin_id, slug: p.slug, name: p.name, short_description: p.short_description, author_name: p.author_name,
   category: p.category, tags: p.tags, latest_version: p.latest_version, icon_url: null,
-  download_count: 0, rating: 0, rating_count: 0, is_verified: false, is_featured: false, status: 'published',
+  download_count: 0, rating: 0, rating_count: 0, is_verified: false, signed_catalog: true, is_featured: false, status: 'published',
 });
 
 /** The manifest of plugins/new-device-watch in the registry, as the loader keeps it. */

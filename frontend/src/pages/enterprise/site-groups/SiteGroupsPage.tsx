@@ -26,7 +26,7 @@ import {
   Layers,
   Users2,
 } from 'lucide-react';
-import { useMayWrite, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
@@ -82,6 +82,8 @@ export default function SiteGroupsPage() {
   // may change into a group stays possible (SiteGroupSitesDialog).
   const siteLimited = useSiteLimited();
   const mayWriteGroups = mayWrite && !siteLimited;
+  // A device group belongs to one site: the server asks for "write" there.
+  const mayWriteAt = useMayWriteAt();
 
   // Surface backend 4xx through a toast, none of the 6 mutations below
   // had ``onError``, so destructive failures (delete denied, name
@@ -164,7 +166,7 @@ export default function SiteGroupsPage() {
 
   // Schemas / form types for the two dialogs.
   const sgSchema = z.object({
-    name: z.string().min(1, t('SiteGroupsPage.validation.nameRequired')),
+    name: z.string().trim().min(1, t('SiteGroupsPage.validation.nameRequired')),
     description: z.string(),
     parent_id: z.string(),
   });
@@ -172,7 +174,7 @@ export default function SiteGroupsPage() {
 
   const dgSchema = z
     .object({
-      name: z.string().min(1, t('SiteGroupsPage.validation.nameRequired')),
+      name: z.string().trim().min(1, t('SiteGroupsPage.validation.nameRequired')),
       description: z.string(),
       site_id: z.string().min(1, t('SiteGroupsPage.validation.siteRequired')),
       match_rules: z.string(),
@@ -214,6 +216,15 @@ export default function SiteGroupsPage() {
   }
 
   const allSiteGroups = useMemo(() => siteGroups ?? [], [siteGroups]);
+  // The server refuses a parent that is the group itself or sits below it.
+  const isBelow = (group: SiteGroup, top?: string) => {
+    const seen = new Set<string>();
+    for (let g: SiteGroup | undefined = group; g && !seen.has(g.id); g = allSiteGroups.find((x) => x.id === g?.parent_id)) {
+      if (g.id === top) return true;
+      seen.add(g.id);
+    }
+    return false;
+  };
   const allDeviceGroups = useMemo(() => deviceGroups ?? [], [deviceGroups]);
 
   const filteredSG = useMemo(() => allSiteGroups.filter(sg =>
@@ -236,7 +247,9 @@ export default function SiteGroupsPage() {
     },
     { id: 'description', header: t('SiteGroupsPage.columns.description'), accessorKey: 'description', cell: (r) => <span className="text-muted-foreground">{r.description || '-'}</span> },
     {
-      id: 'parent', header: t('SiteGroupsPage.columns.parent'), accessorKey: 'parent_id',
+      id: 'parent', header: t('SiteGroupsPage.columns.parent'),
+      // Sorted by what the column shows, not by the id.
+      accessorFn: (r) => (r.parent_id ? siteGroups?.find((sg) => sg.id === r.parent_id)?.name ?? r.parent_id : ''),
       cell: (r) => {
         if (!r.parent_id) return <span className="text-muted-foreground">{t('SiteGroupsPage.values.root')}</span>;
         const parent = siteGroups?.find(sg => sg.id === r.parent_id);
@@ -288,7 +301,8 @@ export default function SiteGroupsPage() {
     },
     { id: 'description', header: t('SiteGroupsPage.columns.description'), accessorKey: 'description', cell: (r) => <span className="text-muted-foreground">{r.description || '-'}</span> },
     {
-      id: 'site_id', header: t('SiteGroupsPage.columns.site'), accessorKey: 'site_id',
+      id: 'site_id', header: t('SiteGroupsPage.columns.site'),
+      accessorFn: (r) => knownSites.find((s) => s.id === r.site_id)?.name ?? r.site_id,
       cell: (r) => {
         // The site's name when the app knows it; the short id (full id on hover) otherwise.
         const site = knownSites.find((s) => s.id === r.site_id);
@@ -311,12 +325,12 @@ export default function SiteGroupsPage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" disabled={!mayWrite} onClick={() => openEditDG(r)}><Pencil className="h-4 w-4" /></Button>
+          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" disabled={!mayWriteAt('config:write', r.site_id)} onClick={() => openEditDG(r)}><Pencil className="h-4 w-4" /></Button>
           <Button aria-label={t('common:deleteNamed', { name: r.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
-            disabled={!mayWrite}
+            disabled={!mayWriteAt('config:write', r.site_id)}
             onClick={async () => {
               const ok = await confirm({
                 title: t('SiteGroupsPage.confirm.deleteDeviceGroup', { name: r.name }),
@@ -413,6 +427,8 @@ export default function SiteGroupsPage() {
               isLoading={sgLoading}
               selectable={mayWriteGroups}
               onSelectionChange={setSelectedSGs}
+              selectedRows={selectedSGs}
+              getRowLabel={(r) => r.name}
               searchable={false}
               paginated
               getRowId={r => r.id}
@@ -473,6 +489,8 @@ export default function SiteGroupsPage() {
               isLoading={dgLoading}
               selectable={mayWrite}
               onSelectionChange={setSelectedDGs}
+              selectedRows={selectedDGs}
+              getRowLabel={(r) => r.name}
               searchable={false}
               paginated
               getRowId={r => r.id}
@@ -488,6 +506,7 @@ export default function SiteGroupsPage() {
                 label: t('SiteGroupsPage.actions.delete'),
                 icon: Trash2,
                 variant: 'destructive',
+                disabled: selectedDGs.some((dg) => !mayWriteAt('config:write', dg.site_id)),
                 onClick: async () => {
                   const ok = await confirm({
                     title: t('SiteGroupsPage.confirm.bulkDeleteDeviceGroups', { count: selectedDGs.length }),
@@ -587,7 +606,7 @@ export default function SiteGroupsPage() {
                     </FormControl>
                     <SelectContent>
                       <SelectItem value="_none">{t('SiteGroupsPage.fields.parentGroup.none')}</SelectItem>
-                      {allSiteGroups.filter((sg) => sg.id !== editingSG?.id).map((sg) => (
+                      {allSiteGroups.filter((sg) => !isBelow(sg, editingSG?.id)).map((sg) => (
                         <SelectItem key={sg.id} value={sg.id}>{sg.name}</SelectItem>
                       ))}
                     </SelectContent>

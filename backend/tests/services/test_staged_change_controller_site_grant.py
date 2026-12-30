@@ -102,14 +102,17 @@ async def test_the_site_limited_user_sees_the_change_they_staged(db_session, lab
 
     other = _as(lab, "main", "write")
     try:
-        hidden = await AdapterStagingService(db_session).list_pending(
-            organization_id=lab["org"].id, controller_id=lab["ctrl"].id
-        )
+        # As for a gateway that FreeSDN does not have (E1722): an empty list for this one and
+        # a 404 for that one would tell which ids exist.
+        with pytest.raises(HTTPException) as hidden:
+            await AdapterStagingService(db_session).list_pending(
+                organization_id=lab["org"].id, controller_id=lab["ctrl"].id
+            )
         with pytest.raises(HTTPException) as exc:
             await AdapterStagingService(db_session).get(change.id)
     finally:
         current_user_var.reset(other)
-    assert hidden == []
+    assert (hidden.value.status_code, hidden.value.detail) == (404, "controller not found")
     assert exc.value.status_code == 404
 
 

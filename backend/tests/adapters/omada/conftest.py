@@ -160,7 +160,6 @@ def mock_client(
     client.get_gateways = AsyncMock(return_value=[mock_devices[2]])
     client.get_gateway = AsyncMock(return_value=mock_devices[2])
     client.get_wan_config = AsyncMock(return_value={"wanPortSettings": []})
-    client.update_wan_config = AsyncMock(return_value={})
     client.get_dhcp_config = AsyncMock(return_value={})
     client.get_firewall_rules = AsyncMock(return_value=[
         {"id": "fw-1", "name": "Allow LAN", "enabled": True, "action": "accept", "protocol": "all"},

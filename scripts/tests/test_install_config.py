@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -32,11 +33,20 @@ def installation(tmp_path):
     ):
         # Public release normalizes line endings; model that on Windows checkouts.
         (tmp_path / relative).write_text((ROOT / relative).read_text())
+    # The memory of the machine that runs the tests decides nothing.
+    memory = tmp_path / "meminfo"
+    memory.write_text("MemTotal: 32000000 kB\nMemAvailable:   30000000 kB\n")
+    helper = tmp_path / "scripts/install_config.py"
+    asked = 'Path("/proc/meminfo")'
+    assert helper.read_text().count(asked) == 1
+    helper.write_text(helper.read_text().replace(asked, f'Path("{memory}")'))
     binary = tmp_path / "bin"
     binary.mkdir()
     docker = binary / "docker"
     docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\n')
     docker.chmod(0o700)
+    (binary / "sync").write_text("#!/bin/sh\n")
+    (binary / "sync").chmod(0o700)
     return tmp_path
 
 
@@ -117,6 +127,231 @@ def test_new_installation_secrets_are_private_even_with_open_umask(installation,
     if "BACKUP_GPG_RECIPIENT" in template:
         assert env["BACKUP_GPG_RECIPIENT"] == template["BACKUP_GPG_RECIPIENT"]
     assert " build" in (installation / "docker-calls").read_text()
+
+
+@pytest.mark.parametrize(
+    ("said", "built"),
+    [
+        (
+            '{"services": {"worker": {"build": {}, "image": "backend:local"}, "api": {"build": '
+            '{}, "image": "backend:local"}, "own": {"build": {}}, "bought": {"image": "x:1"}}}',
+            " api own",
+        ),
+        ("", ""),
+        ('{"services": []}', ""),
+    ],
+    ids=["one of each image", "an old Compose", "an answer that says nothing"],
+)
+def test_each_image_is_built_once(installation, said, built):
+    """E1613: Compose writes the service's name into the image it builds. Of several services
+    with one image the last one changed it, so a second run with nothing new made all their
+    containers anew. Nothing to read: all are built, as before."""
+    (installation / "said").write_text(said)
+    docker = installation / "bin" / "docker"
+    docker.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\n'
+        f'case "$*" in *"config --format json") cat "{installation}/said";; esac\n'
+    )
+    result = run(installation)
+    assert result.returncode == 0, result.stderr
+    calls = (installation / "docker-calls").read_text().splitlines()
+    [build] = [line for line in calls if " build " in line]
+    assert build.endswith("FREESDN_OS_REFRESH=unversioned" + built)
+
+
+@pytest.mark.parametrize(
+    ("said", "builds"),
+    [
+        (
+            '{"services": {"api": {"build": {}}, "edge": {"build": {}}, "db": {"build": {}}}}',
+            ["api", "db", "edge"],
+        ),
+        ("", ["unversioned"]),
+    ],
+    ids=["one by one", "an old Compose"],
+)
+def test_with_little_memory_one_image_is_built_after_another(installation, said, builds):
+    """E1782: an update on Pro with 8 GB built ten images at once beside the running FreeSDN;
+    Linux ran out of memory and killed processes of it."""
+    (installation / "meminfo").write_text("MemTotal: 8000000 kB\nMemAvailable: 3500000 kB\n")
+    (installation / "said").write_text(said)
+    (installation / "bin" / "docker").write_text(
+        '#!/bin/sh\nprintf "%s limit=%s\\n" "$*" "$COMPOSE_PARALLEL_LIMIT" >> "$DOCKER_CALLS"\n'
+        f'case "$*" in *"config --format json") cat "{installation}/said";; esac\n'
+    )
+    result = run(installation)
+    assert result.returncode == 0, result.stderr
+    assert "3417 MB of memory is free" in result.stdout and "after another" in result.stdout
+    calls = (installation / "docker-calls").read_text().splitlines()
+    calls = [line.split(" limit=") for line in calls if " build " in line]
+    assert [line.split()[-1].split("=")[-1] for line, _ in calls] == builds
+    assert {limit for _, limit in calls} == ({"1"} if not said else {""})
+    assert "GOFLAGS" not in str(calls)
+
+
+def test_after_a_power_cut_in_a_build_nothing_comes_from_the_cache(installation):
+    """E1827: the files of the image that was just built were empty after it, and the next
+    install.sh took them from Docker's cache. The API ended at once, with an empty log."""
+    boot, script = installation / "boot_id", installation / "install.sh"
+    of_linux = "/proc/sys/kernel/random/boot_id"
+    script.write_text(script.read_text().replace(of_linux, str(boot)))
+    docker, note = installation / "bin/docker", installation / ".env.pro.building"
+    works = docker.read_text()
+    breaks = works + 'case "$*" in *" build "*) exit 7;; esac\n'
+
+    def builds():
+        calls = (installation / "docker-calls").read_text().splitlines()
+        (installation / "docker-calls").unlink()
+        return [("--no-cache" in line) for line in calls if " build " in line]
+
+    boot.write_text("first run\n")
+    docker.write_text(breaks)
+    assert run(installation, "--tier", "pro").returncode == 7
+    assert builds() == [False]
+    # Broken off by hand on a machine that stayed on: what Docker kept is whole.
+    assert run(installation, "--tier", "pro").returncode == 7
+    assert builds() == [False]
+    # Restarted since; and a build from the start that breaks off too is not the last one.
+    boot.write_text("second run\n")
+    for _ in range(2):
+        result = run(installation, "--tier", "pro")
+        assert result.returncode == 7 and "built from the start" in result.stdout
+        assert builds() == [True] and note.read_text() == "first run\n"
+    docker.write_text(works)
+    assert run(installation, "--tier", "pro").returncode == 0
+    assert builds() == [True] and not note.exists()
+    assert run(installation, "--tier", "pro").returncode == 0
+    assert builds() == [False] and not note.exists()
+    # Not known to be on the disk: the note stays, for the case that the power goes now.
+    (installation / "bin/sync").write_text("#!/bin/sh\nexit 1\n")
+    assert run(installation, "--tier", "pro").returncode == 0
+    assert builds() == [False] and note.read_text() == "second run\n"
+
+
+def test_with_very_little_memory_go_builds_with_one_compiler(installation):
+    """E1782: beside a running Lite on 4 GB less than 2 GB is free; the backend image took 1.8."""
+    (installation / "meminfo").write_text("MemAvailable: 1800000 kB\n")
+    result = run(installation)
+    assert result.returncode == 0, result.stderr
+    assert "one compiler at a time" in result.stdout
+    assert "--build-arg GOFLAGS=-p=1" in (installation / "docker-calls").read_text()
+    files = [ROOT / "backend/Dockerfile", ROOT / "frontend/Dockerfile"]
+    files += sorted((ROOT / "docker").glob("Dockerfile.*"))
+    building = [
+        (path.name, stage) for path in files
+        for stage in re.split(r"^FROM ", path.read_text(encoding="utf-8"), flags=re.M)
+        if re.search(r"\bgo (build|test) ", stage)
+    ]
+    assert len(building) >= 10
+    for name, stage in building:  # Docker gives the value only to a stage that asks, before its use
+        assert "\nARG GOFLAGS\n" in stage.split("go build ")[0], name
+
+
+def test_a_target_search_that_is_gone_stops_the_installer_before_the_build(installation):
+    """E1782: our Prometheus is built without the searches of clouds; one of them in its file
+    would leave it down after the update."""
+    own = installation / "own.yml"
+    own.write_text(
+        "scrape_configs:\n  - job_name: pods\n    kubernetes_sd_configs: [{role: pod}]\n"
+        "  - job_name: hosts\n    dns_sd_configs: [{names: [a.example]}]\n"
+        "  - {job_name: vms, 'ec2_sd_configs': []}\n  # consul_sd_configs: []\n"
+    )
+    volumes = [
+        {"type": "bind", "source": str(own), "target": "/etc/prometheus/prometheus.yml"},
+        {"type": "volume", "source": "prometheus_data", "target": "/prometheus"},
+    ]
+    build = {"context": "docker", "dockerfile": "Dockerfile.prometheus"}
+    service = {"build": build, "volumes": volumes}
+    (installation / "said").write_text(json.dumps({"services": {"prometheus": service}}))
+    (installation / "bin" / "docker").write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\n'
+        f'case "$*" in *"config --format json") cat "{installation}/said";; esac\n'
+    )
+    result = run(installation)
+    assert result.returncode == 3
+    assert "ec2_sd_configs, kubernetes_sd_configs, which" in result.stderr + result.stdout
+    assert "Nothing was built or restarted" in result.stderr + result.stdout
+    calls = (installation / "docker-calls").read_text()
+    assert " build " not in calls and " up " not in calls
+
+    own.write_text("scrape_configs:\n  - job_name: hosts\n    file_sd_configs: []\n")
+    assert run(installation).returncode == 0
+
+
+def test_which_prometheus_file_is_looked_at(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from install_config import PROMETHEUS_FINDS_BY, removed_target_searches
+    finally:
+        sys.path.pop(0)
+
+    gone = "scrape_configs:\n- azure_sd_configs: []\n"
+    shipped = tmp_path / "docker/prometheus/prometheus.yml"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text(gone)
+    # An old Compose gives no JSON. A tier without Prometheus, or an image of another maker,
+    # does not read the file.
+    assert "azure_sd_configs" in removed_target_searches("", tmp_path)[0]
+    assert removed_target_searches('{"services": {"api": {}}}', tmp_path) == []
+    other = {"services": {"prometheus": {"image": "prom/prometheus"}}}
+    assert removed_target_searches(json.dumps(other), tmp_path) == []
+    # A configuration in another place, by the option of the command; a whole folder.
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine/prom.yml").write_text(gone)
+    service = {
+        "build": {"dockerfile": "/srv/docker/Dockerfile.prometheus"},
+        "command": ["--config.file=/cfg/prom.yml", "--web.enable-lifecycle"],
+        "volumes": [{"type": "volume", "source": "prometheus_data", "target": "/prometheus"}],
+    }
+    config = {"services": {"prometheus": service}}
+    assert removed_target_searches(json.dumps(config), tmp_path) == []
+    for source, target in (("mine/prom.yml", "/cfg/prom.yml"), ("mine", "/cfg")):
+        bind = {"type": "bind", "source": str(tmp_path / source), "target": target}
+        service["volumes"] = [bind]
+        [said] = removed_target_searches(json.dumps(config), tmp_path)
+        assert "prom.yml finds targets with azure_sd_configs" in said
+        assert said.endswith("out of the folder.") is (source == "mine")
+    # A file this user may not read does not end the installer, and is not passed in silence.
+    def refused(self, **_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "is_dir", refused)
+    monkeypatch.setattr(Path, "read_text", refused)
+    assert removed_target_searches("", tmp_path) == []
+    assert "prometheus.yml cannot be read by this user" in capsys.readouterr().err
+    monkeypatch.undo()
+    # The files of the release pass, and the list is the one the image is built with.
+    assert removed_target_searches("", ROOT) == []
+    tags = re.search(r"-tags=(\S+)", (ROOT / "docker/Dockerfile.prometheus").read_text())[1]
+    added = {tag[7:-3] for tag in tags.split(",") if tag.startswith("enable_")}
+    assert "remove_all_sd" in tags and PROMETHEUS_FINDS_BY == {"static", "file", "http"} | added
+
+
+def test_a_build_that_fails_ends_the_installer_at_that_image(installation):
+    (installation / "meminfo").write_text("MemAvailable: 3500000 kB\n")
+    (installation / "bin" / "docker").write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\ncase "$*" in *"config --format json")'
+        ' echo \'{"services": {"api": {"build": {}}, "edge": {"build": {}}}}\';;'
+        ' *" build "*api) exit 17;; esac\n'
+    )
+    result = run(installation)
+    assert result.returncode == 17 and "Images built" not in result.stdout
+    assert " edge" not in (installation / "docker-calls").read_text()
+
+
+def test_what_is_short_for_a_build_is_said():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from install_config import free_memory_mb, room_to_build
+    finally:
+        sys.path.pop(0)
+
+    assert free_memory_mb("MemFree: 1 kB\nMemAvailable:  2048000 kB\n") == 2000
+    assert free_memory_mb("no such line") is None
+    assert room_to_build("pro", None, None) == room_to_build("pro", 10_000, 25) == []
+    [disk] = room_to_build("pro", 20_000, 9)
+    assert disk.startswith("9 GB is free") and "25 GB" in disk
+    assert room_to_build("lite", 20_000, 21) == []
 
 
 def test_build_refreshes_os_packages_once_per_version(installation):
@@ -1441,6 +1676,93 @@ def test_an_upgrade_stops_before_changing_a_file_compose_refuses(installation, l
     assert refused in result.stderr and "not set" in result.stderr
     assert "set it now" not in result.stderr + result.stdout
     assert path.read_bytes() == before
+
+
+def _tree(root, listed_by_git: bool) -> None:
+    """A release unpacked under umask 077, with what an operator keeps beside it."""
+    for name, mode in _TREE.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        path.chmod(mode)
+    for folder in ("backend/app", "backend", "docker/redis", "docker/ssl", "docker"):
+        (root / folder).chmod(0o700)
+    git = root / "bin/git"
+    names = "".join(f"{name}\\0" for name in _TREE if name not in _NOT_IN_THE_RELEASE)
+    git.write_text(f"#!/bin/sh\nprintf '{names}'\n" if listed_by_git else "#!/bin/sh\nexit 128\n")
+    git.chmod(0o700)
+    (root / "scripts/install_config.py").chmod(0o600)
+
+
+_TREE = {
+    "backend/app/url_secrets.py": 0o600,
+    "docker/redis/redis-lite.conf": 0o600,
+    "docker/redis/entrypoint.sh": 0o700,
+    "docker/redis/hardened.conf": 0o640,
+    "docker/ssl/privkey.pem": 0o600,
+    "docker/ssl/.gitkeep": 0o600,
+    "observability/prometheus/alerts.yml": 0o600,
+    "backend/.env": 0o600,
+    "backend/signing.key": 0o600,
+}
+_NOT_IN_THE_RELEASE = ("docker/ssl/privkey.pem", "backend/.env", "backend/signing.key")
+
+
+def _modes(root) -> dict[str, int]:
+    return {name: stat.S_IMODE((root / name).stat().st_mode) for name in _TREE}
+
+
+@pytest.mark.parametrize("listed_by_git", [True, False])
+def test_the_containers_can_read_a_release_unpacked_under_a_strict_umask(
+    installation, listed_by_git
+):
+    """E1756: on a new machine Valkey could not open its settings, stopped again and again,
+    and the installer said only that the stack did not start. Keys stay private."""
+    _tree(installation, listed_by_git)
+
+    first = run(installation)
+
+    assert first.returncode == 0, first.stderr
+    assert "can read them now" in first.stdout
+    assert _modes(installation) == {
+        **_TREE,
+        "backend/app/url_secrets.py": 0o644,
+        "docker/redis/redis-lite.conf": 0o644,
+        "docker/redis/entrypoint.sh": 0o755,
+        "docker/redis/hardened.conf": 0o644,
+        # Prometheus runs as "nobody" and stops when it cannot read its alert rules.
+        "observability/prometheus/alerts.yml": 0o644,
+    }
+    folders = {
+        name: stat.S_IMODE((installation / name).stat().st_mode)
+        for name in ("backend", "backend/app", "docker", "docker/redis", "docker/ssl")
+    }
+    assert folders.pop("docker/ssl") == 0o700 and set(folders.values()) == {0o755}
+    assert stat.S_IMODE((installation / ".env.lite").stat().st_mode) == 0o600
+    # Before the images are built: they copy the files with these rights.
+    source = (installation / "install.sh").read_text()
+    assert source.index("--open-release-files") < source.index(" build --pull")
+
+    second = run(installation)
+    assert second.returncode == 0, second.stderr
+    assert "can read them now" not in second.stdout
+
+
+def test_a_private_file_beside_a_release_of_an_ordinary_umask_stays_private(installation):
+    """A downloaded archive has no list of its files. Everything in its folders that is not
+    named like a key was opened, at every run: also what the operator had closed there."""
+    _tree(installation, listed_by_git=False)
+    (installation / "scripts/install_config.py").chmod(0o644)
+    private = installation / "docker/rclone.conf"
+    private.write_text("pass = x")
+    private.chmod(0o600)
+
+    result = run(installation)
+
+    assert result.returncode == 0, result.stderr
+    assert "can read them now" not in result.stdout
+    assert stat.S_IMODE(private.stat().st_mode) == 0o600
+    assert _modes(installation) == _TREE
 
 
 def test_an_upgrade_that_has_the_run_pool_gains_the_result_pool(installation):

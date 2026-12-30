@@ -26,7 +26,8 @@
       "restoreNow": "Restaurar ahora",
       "selectItem": "Seleccionar {{name}}",
       "menuFor": "Acciones para {{name}}",
-      "forgetRecord": "Olvidar registro"
+      "forgetRecord": "Olvidar registro",
+      "rowAction": "{{action}}: {{name}}"
     },
     "common": {
       "encrypted": "Cifrada"
@@ -153,6 +154,7 @@
       "fullBackupHelp": "Incluye las credenciales y los hashes de contraseñas capturados, sellados con tu frase de contraseña. La recuperación de MFA/SSO y de toda la seguridad de las cuentas aún no está validada; para la recuperación ante desastres usa una copia verificada de la base de datos y del servidor.",
       "fullBackupWarnLabel": "Este archivo contiene credenciales confidenciales.",
       "fullBackupWarnText": "Protege por separado el archivo .fsdnvault y su frase de contraseña. Las instantáneas de configuración (.fsdn) también contienen información confidencial de inventario y de cuentas: revísalas y protégelas antes de compartirlas.",
+      "fullBackupNotHeld": "Una copia completa no lo contiene todo: después de restaurar hay que volver a configurar las reglas de alerta, los destinos de notificación, los roles personalizados, las claves de API, los webhooks y los complementos.",
       "passphraseLabel": "Frase de contraseña de la copia",
       "passphrasePlaceholder": "Al menos 12 caracteres; la necesitarás para restaurar"
     },
@@ -828,7 +830,7 @@
       "versions": "Versiones",
       "none": "Aún no hay versiones.",
       "noChanges": "Sin diferencias.",
-      "summary": "{{added}} añadidas, {{removed}} eliminadas",
+      "summary": "Líneas agregadas: {{added}}, eliminadas: {{removed}}",
       "truncated": "(recortado)"
     },
     "permission": {

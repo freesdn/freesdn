@@ -14,7 +14,6 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, cast
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -23,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import CurrentUser, require_roles
 from app.core.dependencies import ROLE_HIERARCHY, is_unscoped_superuser
+from app.core.kept_secrets import same_address
 from app.core.organization_access import WRONG_LOGIN
 from app.core.url_secrets import reply_text
 from app.core.user_lifecycle import lock_user_lifecycle
@@ -387,41 +387,6 @@ _SECRET_ADDRESSES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _address_key(value: Any) -> str:
-    """An address as compared for a move: the scheme and host without case, the rest
-    as written. The whole URL was lowercased, so an issuer under ``/Realm`` took a
-    discovery URL under ``/realm``, which can be another resource, as its own (12-18
-    review, Medium). A host's trailing dot is kept: with a DNS search suffix,
-    ``directory`` and ``directory.`` can be two directories (Medium)."""
-    text = str(value if value is not None else "").strip().rstrip("/")
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError:
-        return text
-    if not parts.scheme or not parts.netloc:
-        # A bare directory host (``dir.example.test:389``, which sign-in gives its
-        # scheme): its case is not the address (12-18 recheck, Low).
-        return text if "/" in text else text.lower()
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    login = parts.netloc.rpartition("@")[0]
-    where = f"{login}@{host}" if login else host
-    if port is not None:
-        where = f"{where}:{port}"
-    # Only a slash that ends the whole address is let go (above): one before a query
-    # is the path's own (/discovery/?tenant=A is not /discovery?tenant=A; 12-18 recheck).
-    rest = parts.path
-    rest += f"?{parts.query}" if parts.query else ""
-    rest += f"#{parts.fragment}" if parts.fragment else ""
-    return f"{parts.scheme.lower()}://{where}{rest}"
-
-
-def _same_address(new: Any, old: Any) -> bool:
-    return _address_key(new) == _address_key(old)
-
-
 def _stored_address(existing: Any, field: str) -> list[Any]:
     """What a provider's ``field`` names now: the stored value and, for a discovery URL
     left empty, the one its issuer implies (the one sign-in and the test use). Sending
@@ -447,7 +412,7 @@ def _hold_secrets_to_their_address(existing: Any, body: SSOProviderUpdate) -> No
             field
             for field in addresses
             if field in sent
-            and not any(_same_address(sent[field], old) for old in _stored_address(existing, field))
+            and not any(same_address(sent[field], old) for old in _stored_address(existing, field))
         ]
         if moved and getattr(existing, secret, None) and not sent.get(secret):
             raise HTTPException(
@@ -779,15 +744,15 @@ async def ldap_authenticate(
     summary="List SSO providers",
 )
 async def list_providers(
-    protocol: str | None = Query(None),
+    # An unknown one is refused by its type: it was an error 500 (E1687).
+    protocol: SSOProtocol | None = Query(None),
     db: AsyncSession = Depends(get_session),
     current_user: User = Depends(require_roles([UserRole.SUPER_ADMIN, UserRole.ORG_ADMIN])),
 ) -> list[SSOProviderResponse]:
     """List all SSO providers (admin only)."""
     org_id = _org_id(current_user)
     svc = SSOService(db)
-    proto = SSOProtocol(protocol) if protocol else None
-    providers = await svc.list_providers(organization_id=org_id, protocol=proto)
+    providers = await svc.list_providers(organization_id=org_id, protocol=protocol)
     return [SSOProviderResponse.model_validate(p) for p in providers]
 
 

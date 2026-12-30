@@ -493,7 +493,7 @@ class PluginAIBridge:
                     name=name,
                     description=newest.description,
                     parameters=newest.parameters,
-                    handler=self._dispatcher(name),
+                    handler=self._dispatcher(name, newest.permission),
                     permission=newest.permission,
                 )
             )
@@ -505,7 +505,7 @@ class PluginAIBridge:
         if not names:
             self._plugin_tools.pop(plugin_id, None)
 
-    def _dispatcher(self, name: str) -> Callable[..., Any]:
+    def _dispatcher(self, name: str, asked: str | None) -> Callable[..., Any]:
         owned = self._owned
 
         async def dispatch(**kwargs: Any) -> dict[str, Any]:
@@ -519,6 +519,11 @@ class PluginAIBridge:
                     "error": f"Plugin tool {name} is not running for your organization",
                     "retryable": False,
                 }
+            # The chat asked for ``asked``, the newest registration's: the one that runs here
+            # may need another, and its handler goes with the caller's own login (E1564).
+            needed = registration.value.permission
+            if needed != asked and (caller is None or not caller.has_permission(needed)):
+                return {"error": f"Permission denied: requires {needed}"}
             result: dict[str, Any] = await registration.value.handler(**kwargs)
             return result
 

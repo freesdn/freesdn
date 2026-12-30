@@ -481,7 +481,7 @@ export default function FabricPage() {
                 disabled: !mayAuthorHere || toggleMut.isPending,
               },
             ].map(({ label, icon: Icon, onClick, disabled }) => (
-              <Button key={label} variant="ghost" size="icon" title={label} aria-label={label} onClick={onClick} disabled={disabled}>
+              <Button key={label} variant="ghost" size="icon" title={label} aria-label={t('FabricPage.actions.named', { action: label, name: c.name })} onClick={onClick} disabled={disabled}>
                 <Icon className="h-4 w-4" />
               </Button>
             ))}
@@ -1060,7 +1060,7 @@ function TestDialog({ connection, event, operations, pending, onRun, onClose }: 
           <div className="min-w-0 space-y-4">
             {live.length > 0 && (
               <p className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
-                {t('FabricPage.testDialog.live')} <code className="break-all text-xs">{[...new Set(live)].join(', ')}</code>
+                {t('FabricPage.testDialog.live')} <code className="wrap-anywhere text-xs">{[...new Set(live)].join(', ')}</code>
               </p>
             )}
             <div className="grid gap-2">

@@ -86,7 +86,7 @@ export default function VPNDashboardWidget() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {t('VPNDashboardWidget.error.failedToLoad')}
             {`: ${getApiErrorMessage(error)}`}
           </p>

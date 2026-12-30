@@ -51,7 +51,7 @@ import {
 import { Bell, AlertTriangle } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { StatsGrid } from '@/components/ui/stats-grid';
-import { ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { vendorLabel } from '@/components/ui/type-badge';
@@ -231,17 +231,18 @@ export function AgentDetailPage() {
   // Any other failure (network, 500, 403) is a load error → ErrorState + retry; one failed refresh of an agent that
   // is already on screen keeps it there.
   const agentGone = agentError && (agentErrorObj as any)?.response?.status === 404;
+  const back = { label: t('AgentDetailPage.backToAgents'), to: '/agents' };
   if (agentError && !agentGone && !agent) {
     return (
       <div className="p-6">
-        <ErrorState error={agentErrorObj} onRetry={() => refetchAgent()} />
+        <ErrorState error={agentErrorObj} onRetry={() => refetchAgent()} back={back} />
       </div>
     );
   }
   if (!agent || agentGone) {
     return (
-      <div className="p-6 text-sm text-destructive">
-        {t('AgentDetailPage.errors.notFound')}
+      <div className="p-6">
+        <EmptyState icon={Server} title={t('AgentDetailPage.errors.notFound')} headingLevel={1} back={back} />
       </div>
     );
   }
@@ -262,7 +263,7 @@ export function AgentDetailPage() {
     <div className="space-y-6">
       <Link
         to="/agents"
-        className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground min-h-6"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         {t('AgentDetailPage.backToAgents')}
@@ -629,7 +630,7 @@ export function AgentDetailPage() {
                         <TableCell className="text-xs tabular-nums">
                           {r.device_count}
                         </TableCell>
-                        <TableCell title={r.error_message || undefined} className="text-xs text-destructive max-w-[200px] truncate">
+                        <TableCell title={r.error_message || undefined} className="min-w-40 max-w-72 text-xs text-destructive whitespace-normal [overflow-wrap:anywhere]">
                           {r.error_message || ''}
                         </TableCell>
                       </TableRow>

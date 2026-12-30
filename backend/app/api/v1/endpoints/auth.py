@@ -2102,7 +2102,8 @@ async def list_sessions(
     from app.models import UserSession
 
     now = datetime.now(UTC)
-    # Same bound the reaper uses; REMEMBER_ME is the longer of the two windows.
+    # REMEMBER_ME is the longer of the two windows. The reaper keeps a revoked row without an
+    # end far longer, for a token made under a longer window (E1569); that is not listed.
     legacy_floor = now - timedelta(
         days=max(
             settings.REFRESH_TOKEN_EXPIRE_DAYS,
@@ -2782,6 +2783,12 @@ async def mfa_disable(
             detail="Incorrect password",
         ),
     )
+    # Said to have worked, and signed the account out everywhere for nothing (E1687).
+    if not current_user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="MFA is not on for this account.",
+        )
 
     current_user.mfa_enabled = False
     current_user.mfa_secret = None
@@ -3028,7 +3035,10 @@ async def update_profile(
 ) -> Any:
     """Update the current user's profile fields."""
     _ALLOWED_PROFILE_FIELDS = {"full_name", "username", "language", "timezone", "avatar_url"}
+    from app.api.v1.endpoints.users import check_what_is_typed
+
     update_data = data.model_dump(exclude_unset=True)
+    check_what_is_typed(current_user, update_data)
     # As when an administrator changes it: a sign-in takes an email or a username in one
     # field, so nobody may name themselves after somebody else's email (E959). The unique
     # index knows usernames only.

@@ -20,7 +20,6 @@ import FirmwarePage from '../firmware/FirmwarePage';
 import HypervisorPage from '../hypervisor/HypervisorPage';
 import VlansPage from '../network/VlansPage';
 import SwitchesPage from '../switches/SwitchesPage';
-import VoicemailPage from '../voip/VoicemailPage';
 import { everyPhoneTemplate, pbxListQuery } from '../voip/voipQueries';
 import VPNPage from '../vpn/VPNPage';
 
@@ -119,13 +118,6 @@ it('reads every PBX and every phone template', async () => {
   expect((await pbxListQuery(null).queryFn()).data.total).toBe(130);
   expect((await everyPhoneTemplate()).data.items).toHaveLength(620);
 });
-
-it('says that older voicemail is left out', async () => {
-  const one = (await voipApi.getVoicemails()).data.items[0];
-  vi.spyOn(voipApi, 'getVoicemails').mockImplementation(byOffset(many(620, (n) => ({ ...one, id: `m-${n}` })), 500) as never);
-  renderWithProviders(<VoicemailPage />, { initialPath: '/voip/voicemail', routePath: '/voip/voicemail' });
-  expect(await screen.findByText(/Showing 500 of 620/, undefined, { timeout: 10_000 })).toBeInTheDocument();
-}, 30_000);
 
 it('says that older alerts are left out, and counts them on the tab', async () => {
   const user = userEvent.setup();

@@ -111,7 +111,7 @@
     },
     "errors": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos.",
-      "nothingAllowed": "Hay un receptor activado, pero aún no se permite ningún origen, así que se rechaza cada paquete. Añade tus dispositivos en Configurar, Orígenes permitidos.",
+      "nothingAllowed": "Hay un receptor activado, pero aún no se permite ningún origen, así que se rechaza cada paquete. Agrega tus dispositivos en Configurar, Orígenes permitidos.",
       "noPermission": "Necesitas permiso para administrar el recolector para ver sus receptores y su configuración."
     },
     "services": {
@@ -136,12 +136,14 @@
       "communityHelp": "La comunidad guardada no se muestra. Déjala en blanco para conservarla.",
       "portHelp": "Un puerto cambiado aquí también debe publicarse en el despliegue: pon el mismo número en COLLECTOR_SNMP_PORT, COLLECTOR_SYSLOG_PORT o COLLECTOR_NETFLOW_PORT.",
       "allowedSources": "Orígenes permitidos",
-      "allowedSourcesHelp": "Una dirección o un rango (CIDR) por línea. Solo se aceptan estas direcciones. Vacío: no se acepta nada."
+      "allowedSourcesHelp": "Una dirección o un rango (CIDR) por línea. Solo se aceptan estas direcciones. Vacío: no se acepta nada.",
+      "portOf": "Puerto: {{name}}"
     },
     "stats": {
       "events24h": "Eventos (24 h)",
       "bySeverity24h": "Por gravedad (24 h)",
-      "topSources24h": "Fuentes principales (24 h)"
+      "topSources24h": "Fuentes principales (24 h)",
+      "none": "Sin eventos"
     },
     "stream": {
       "title": "Flujo de eventos en vivo",
@@ -156,7 +158,7 @@
     },
     "empty": {
       "title": "Sin eventos en la última hora",
-      "description": "Si no llega nada: activa un receptor arriba, añade el dispositivo a los orígenes permitidos y configura el dispositivo para que envíe a FreeSDN."
+      "description": "Si no llega nada: activa un receptor arriba, agrega el dispositivo a los orígenes permitidos y configura el dispositivo para que envíe a FreeSDN."
     },
     "sourceTypes": {
       "syslog": "Syslog",

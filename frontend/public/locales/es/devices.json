@@ -96,7 +96,9 @@
       "actionsFor": "Acciones para {{name}}",
       "viewDetails": "Ver detalles",
       "reboot": "Reiniciar",
-      "restartNeedsAdmin": "Hace falta un administrador"
+      "restartNeedsAdmin": "Hace falta un administrador",
+      "restartNeedsController": "Aquí solo se puede reiniciar un dispositivo de un controlador",
+      "restartNeedsAnswer": "Solo se puede reiniciar un dispositivo en línea o degradado"
     },
     "badges": {
       "unmanaged": "No gestionado"
@@ -171,7 +173,7 @@
       "allTypes": "Todos los tipos",
       "allStatuses": "Todos los estados",
       "allVendors": "Todos los fabricantes",
-      "all": "Todos",
+      "all": "Gestionados y no gestionados",
       "managed": "Gestionado",
       "unmanaged": "No gestionado",
       "clear": "Limpiar",
@@ -182,7 +184,7 @@
     "toasts": {
       "noRebootEligible": {
         "title": "No hay dispositivos aptos para reiniciar",
-        "description": "El reinicio solo se aplica a dispositivos en línea o degradados."
+        "description": "El reinicio solo se aplica a dispositivos de un controlador que estén en línea o degradados."
       },
       "rebootInitiated": {
         "title": "Reinicio iniciado",
@@ -202,11 +204,14 @@
     "bulkActions": {
       "reboot": "Reiniciar",
       "export": "Exportar",
-      "delete": "Eliminar"
+      "delete": "Eliminar",
+      "notAll": "Tu acceso no incluye todos los dispositivos seleccionados."
     },
     "bulkReboot": {
       "confirm": "¿Reiniciar {{n}} dispositivos? Cada uno desconecta sus clientes y enlaces hasta que vuelva a estar activo.",
-      "confirm_one": "¿Reiniciar {{n}} dispositivo? Desconecta sus clientes y enlaces hasta que vuelva a estar activo."
+      "confirm_one": "¿Reiniciar {{n}} dispositivo? Desconecta sus clientes y enlaces hasta que vuelva a estar activo.",
+      "leftOut": "Se omiten {{count}} dispositivos seleccionados: solo se pueden reiniciar dispositivos de un controlador que estén en línea o degradados.",
+      "leftOut_one": "Se omite {{count}} dispositivo seleccionado: solo se pueden reiniciar dispositivos de un controlador que estén en línea o degradados."
     },
     "bulkDelete": {
       "confirmTitle": "¿Quitar {{n}} dispositivos?",
@@ -328,7 +333,7 @@
       },
       "agentDiscovery": {
         "title": "Rastreado mediante descubrimiento por agente",
-        "description": "Ningún controlador gestiona este dispositivo: su estado en línea depende de que el agente del sitio lo vuelva a observar en la red. Se mostrará desconectado si el agente deja de verlo durante 30 minutos. Asigna una credencial para habilitar la gestión a nivel de adaptador (copia de configuración, reinicio, etc.)."
+        "description": "Ningún controlador gestiona este dispositivo, así que los escaneos del agente del sitio deciden su estado. Pasa a Sin conexión cuando dos escaneos programados seguidos no lo encuentran, y a Desconocido cuando nada lo ha visto durante 24 horas, o durante dos turnos de un escaneo que se ejecuta con menos frecuencia. Asigna una credencial para que FreeSDN pueda gestionar el dispositivo (copia de configuración, reinicio y más)."
       }
     },
     "stats": {
@@ -385,8 +390,8 @@
     },
     "portManagement": {
       "title": "Gestión de puertos",
-      "description": "{{active}} de {{total}} puertos activos ({{pct}} % de uso)",
-      "description_one": "{{active}} de {{total}} puerto activo ({{pct}} % de uso)",
+      "description": "{{active}} de {{total}} puertos activos ({{pct}}% de uso)",
+      "description_one": "{{active}} de {{total}} puerto activo ({{pct}}% de uso)",
       "portTooltip": "Puerto {{n}} · {{state}}",
       "active": "Activo",
       "inactive": "Inactivo",

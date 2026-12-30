@@ -11,6 +11,9 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
+import en from '../../../../public/locales/en/drivers.json';
+import es from '../../../../public/locales/es/drivers.json';
+import zh from '../../../../public/locales/zh/drivers.json';
 import DriversPage from '../DriversPage';
 
 const oldAdapter = api.defaults.adapter;
@@ -68,4 +71,40 @@ it('finds a driver by the device type it shows', async () => {
   await user.type(screen.getByRole('textbox'), 'voip phone ');
   await waitFor(() => expect(screen.queryByText('FreePBX / Asterisk')).toBeNull());
   expect(screen.getAllByText('VoIP phone').length).toBeGreaterThan(0);
+});
+
+it('says that a filter hides the drivers, not that there are none', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<DriversPage />);
+  await screen.findByText('FreePBX / Asterisk');
+  await user.click(screen.getByRole('combobox', { name: /vendor/i }));
+  await user.click(await screen.findByRole('option', { name: 'MikroTik' }));
+  await user.click(screen.getByRole('combobox', { name: /device type/i }));
+  await user.click(await screen.findByRole('option', { name: 'PBX' }));
+  await waitFor(() => expect(screen.queryByText('MikroTik RouterOS')).toBeNull());
+  expect(screen.queryByText(/No drivers available/)).toBeNull();
+  // It exports the rows of the list: without one it did nothing at all.
+  expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+  await user.click(screen.getAllByRole('button', { name: 'Clear filters' }).slice(-1)[0]);
+  expect(await screen.findByText('FreePBX / Asterisk')).toBeInTheDocument();
+}, 15_000);
+
+it('"Clear selection" takes the ticks, and each tick names its driver', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<DriversPage />);
+  await user.click(await screen.findByRole('checkbox', { name: 'Select Proxmox VE' }));
+  expect(screen.getByText('1 selected')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select Proxmox VE' })).not.toBeChecked());
+}, 15_000);
+
+it('describes every driver in the language of the page', async () => {
+  // The server has these sentences in English only (DRIVER_REGISTRY).
+  const drivers = (await api.get('/discovery/drivers')).data as { id: string; description: string }[];
+  expect(drivers.length).toBeGreaterThan(10);
+  for (const lang of [en, es, zh]) {
+    const words = lang.DriversPage.descriptions as Record<string, string>;
+    for (const d of drivers) expect(words[d.id], d.id).toBeTruthy();
+  }
+  for (const d of drivers) expect((en.DriversPage.descriptions as Record<string, string>)[d.id]).toBe(d.description);
 });

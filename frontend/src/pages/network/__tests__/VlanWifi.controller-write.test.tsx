@@ -88,10 +88,10 @@ describe('VLAN gateway that is not an address', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Edit VLAN' });
     const gateway = within(dialog).getByLabelText('Gateway');
     await user.type(gateway, '192.168.1');
-    expect(within(dialog).getByText('Not a valid IP address or network.')).toBeInTheDocument();
+    expect(within(dialog).getByText('Use one IP address, without a prefix such as /24.')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeDisabled();
     await user.type(gateway, '.1');
-    expect(within(dialog).queryByText('Not a valid IP address or network.')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Use one IP address, without a prefix such as /24.')).not.toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeEnabled();
   });
 });

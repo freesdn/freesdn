@@ -265,7 +265,8 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
   };
 
   return (
-    <Card>
+    // Every provider has the same fields and buttons: the group says whose they are.
+    <Card role="group" aria-label={meta.label}>
       <CardHeader>
         <div className="flex items-start justify-between">
           <div>
@@ -357,7 +358,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
               size="sm"
               className="h-6 px-2 text-xs text-muted-foreground"
               onClick={() => modelsQuery.refetch()}
-              disabled={modelsQuery.isFetching || !(config.provider === 'ollama' || config.api_key_set)}
+              disabled={!(config.provider === 'ollama' || config.api_key_set)} busy={modelsQuery.isFetching}
               title={t('AISettingsPage.models.refresh')}
             >
               <RefreshCw
@@ -656,7 +657,7 @@ function GovernancePanel() {
                 <tbody>
                   {logsData.logs.map((log) => (
                     <tr key={log.id} className="border-b last:border-0">
-                      <td className="py-1.5 pr-3 text-xs text-muted-foreground">
+                      <td className="whitespace-nowrap py-1.5 pr-3 text-xs text-muted-foreground">
                         {formatDateTime(new Date(log.created_at))}
                       </td>
                       <td className="py-1.5 pr-3">

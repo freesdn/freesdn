@@ -73,6 +73,7 @@ from app.adapters.exceptions import (
     AdapterError,
     AdapterOutcomeUnknownError,
     AdapterReadOnlyError,
+    AdapterRefusedError,
     AdapterTimeoutError,
     CapabilityNotSupportedError,
 )
@@ -347,6 +348,30 @@ def _envelope_disagrees(answer: dict[str, Any], http_status: int) -> bool:
     return present and code != http_status
 
 
+class PfSenseRefusedError(PfSenseAPIError, AdapterRefusedError):
+    """pfSense refused a write and said why ("An alias with this name already exists"), or
+    FreeSDN refused it from what pfSense listed (nothing there by that name, two that are
+    the same). Nothing was changed. The text is for the person who asked: a staged change
+    that failed keeps it as its reason, where it said only ``PfSenseAPIError`` (E1601)."""
+
+
+def _error_type(code: int | None, response_id: Any, *, is_write: bool) -> type[PfSenseAPIError]:
+    """What a 4xx answer to a request is. pfREST gives each of its own refusals a
+    ``response_id``; a proxy's page or a bare text has none. Too slow (408) or too many
+    requests (429) says nothing about the change."""
+    refused = is_write and isinstance(response_id, str) and response_id
+    if refused and code is not None and 400 <= code < 500 and code not in (408, 429):
+        return PfSenseRefusedError
+    return PfSenseAPIError
+
+
+class PfSenseReferenceError(AdapterError):
+    """The caller named an object in a way that can name none (a VLAN tag of 5000): refused
+    before any request, so it is their input and not a fault of the firewall (E1711)."""
+
+    status_code = 422
+
+
 class PfSenseOtherObjectError(PfSenseAPIError):
     """pfSense says that a write changed another object than the one it was meant for: the
     list moved between the lookup and the write (``_confirm_identity``)."""
@@ -420,7 +445,7 @@ def _tracker_ref(value: Any) -> int:
     """A firewall rule reference: its ``tracker``, never its list position."""
     ref = _int_or_none(value)
     if ref is None or ref < 0:
-        raise AdapterError(
+        raise PfSenseReferenceError(
             "a pfSense firewall rule is addressed by its tracker (a non-negative "
             "integer); REST API v2 ids are list positions that shift",
             adapter_id="pfsense",
@@ -464,13 +489,13 @@ _SHARED_TRACKER = (
 def _mapping_ref(ref: Any, what: str, example: str) -> dict[str, Any]:
     """A field-match reference for objects that have no stable scalar key."""
     if not isinstance(ref, Mapping) or not ref:
-        raise AdapterError(
+        raise PfSenseReferenceError(
             f"a pfSense {what} has no stable numeric id in REST API v2 (ids are "
             f"list positions that shift); address it by its fields, e.g. {example}",
             adapter_id="pfsense",
         )
     if "id" in ref:
-        raise AdapterError(
+        raise PfSenseReferenceError(
             f"a pfSense {what} reference must not carry 'id': REST API v2 ids are "
             "list positions, not identities",
             adapter_id="pfsense",
@@ -490,7 +515,7 @@ def _vlan_ref(ref: Any) -> tuple[str | None, int]:
         parent, tag = m.group(1), m.group(2)
     tag_int = _int_or_none(tag)
     if tag_int is None or not 1 <= tag_int <= 4094:
-        raise AdapterError(
+        raise PfSenseReferenceError(
             "a pfSense VLAN is addressed by its tag (1-4094), optionally with its "
             "parent interface; REST API v2 ids are list positions that shift",
             adapter_id="pfsense",
@@ -509,7 +534,7 @@ def _static_mapping_ref(ref: Any, interface: str | None) -> tuple[str, str | Non
         mac = ref.get("mac")
         parent = parent or ref.get("parent_id") or ref.get("interface")
     if isinstance(mac, bool) or not isinstance(mac, str) or not _MAC_RE.match(mac.strip()):
-        raise AdapterError(
+        raise PfSenseReferenceError(
             "a pfSense DHCP static mapping is addressed by its MAC address (and "
             "optionally its interface); REST API v2 ids are list positions that shift",
             adapter_id="pfsense",
@@ -553,7 +578,7 @@ def _host_override_ref(ref: Any) -> tuple[str, str]:
     elif isinstance(ref, (tuple, list)) and len(ref) == 2:
         host, domain = ref
     if not isinstance(host, str) or not isinstance(domain, str) or not domain.strip():
-        raise AdapterError(
+        raise PfSenseReferenceError(
             "a pfSense DNS host override is addressed by host and domain, e.g. "
             "{'host': 'www', 'domain': 'example.com'}; REST API v2 ids are list "
             "positions that shift",
@@ -576,6 +601,39 @@ def _fields_match(row: Mapping[str, Any], key: Mapping[str, Any]) -> bool:
 def _after(key: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
     """The identifying fields an object will have once ``payload`` is written."""
     return {k: payload.get(k, v) for k, v in key.items()}
+
+
+def _told_alike(a: Mapping[str, Any], b: Mapping[str, Any], keys: tuple[str, ...]) -> bool:
+    """Whether two rows have the same in each of ``keys`` (unset and empty are one)."""
+    return all((_norm(_one(a.get(k))) or None) == (_norm(_one(b.get(k))) or None) for k in keys)
+
+
+def _the_object(row: Mapping[str, Any]) -> dict[str, Any]:
+    """``row`` without what is not the object's own (``refs.NOT_THE_OBJECT``)."""
+    return {k: v for k, v in row.items() if k not in refs.NOT_THE_OBJECT}
+
+
+def _differing(rows: list[dict[str, Any]]) -> list[str]:
+    """The fields in which ``rows`` of one table differ, beside their place in the list and
+    when they were saved. A port forward's own firewall rule goes along with it, so its id
+    may differ; one that has no such rule, or shares it, is not the same as one that has."""
+    fields = {key for row in rows for key in row} - refs.NOT_THE_OBJECT - {"associated_rule_id"}
+    differ = {key for key in fields if any(row.get(key) != rows[0].get(key) for row in rows)}
+    rules = [row.get("associated_rule_id") or "" for row in rows]
+    own = len(set(rules)) == len(rules) and not {"", "pass"} & set(rules)
+    if not own and set(rules) not in ({""}, {"pass"}):
+        differ.add("associated_rule_id")
+    return sorted(differ)
+
+
+def _several_alike(rows: list[dict[str, Any]]) -> str:
+    """What to do about several rows that answer to one address."""
+    if differ := _differing(rows):
+        return (
+            f"They differ in {', '.join(differ)}: change or delete one of them on pfSense "
+            "itself, then reload"
+        )
+    return "They are the same in every field: delete one of them first, no matter which"
 
 
 def _descriptions_kept(rows: list[dict[str, Any]], held: Any) -> list[dict[str, Any]]:
@@ -912,7 +970,8 @@ class PfSenseClient:
                 # A write answered with a server error may have been made, and so
                 # may one whose envelope says other than its HTTP status.
                 unsettled = is_write and (response.status_code >= 500 or disagrees)
-                raise (PfSenseUnreadableWriteError if unsettled else PfSenseAPIError)(
+                error = _error_type(response.status_code, response_id, is_write=is_write)
+                raise (PfSenseUnreadableWriteError if unsettled else error)(
                     msg
                     + ("; the change may have been made, check the device" if unsettled else ""),
                     status_code=response.status_code,
@@ -1037,7 +1096,8 @@ class PfSenseClient:
                     # An envelope reporting a server error to a write may follow a
                     # change that was made, as an HTTP 5xx may.
                     unsettled = body_code is not None and body_code >= 500 and is_write
-                    raise (PfSenseUnreadableWriteError if unsettled else PfSenseAPIError)(
+                    error = _error_type(body_code, response_id, is_write=is_write)
+                    raise (PfSenseUnreadableWriteError if unsettled else error)(
                         err_msg
                         + (
                             "; the change may have been made, check the device" if unsettled else ""
@@ -1160,11 +1220,19 @@ class PfSenseClient:
         one made from those objects) is added to that refusal.
         """
         hits = [item for item in await self._list(list_path) if matches(item)]
+        return self._the_one(hits, what, several)
+
+    @staticmethod
+    def _the_one(
+        hits: list[dict[str, Any]],
+        what: str,
+        several: str | Callable[[list[dict[str, Any]]], str] = "",
+    ) -> dict[str, Any]:
         if not hits:
-            raise PfSenseAPIError(f"{what} not found on the pfSense box", status_code=404)
+            raise PfSenseRefusedError(f"{what} not found on the pfSense box", status_code=404)
         if len(hits) > 1:
             several = several if isinstance(several, str) else several(hits)
-            raise PfSenseAPIError(
+            raise PfSenseRefusedError(
                 f"{what} matches {len(hits)} objects on the pfSense box; refusing to "
                 "guess which one to change" + (f". {several}" if several else ""),
                 status_code=409,
@@ -1174,6 +1242,68 @@ class PfSenseClient:
         if oid is None or isinstance(oid, bool) or oid == "":
             raise PfSenseAPIError(f"{what}: pfSense listed it without an object id")
         return target
+
+    async def _one_to_delete(
+        self, path: str, key: Mapping[str, Any], what: str
+    ) -> tuple[dict[str, Any], int]:
+        """The row of ``{path}s`` that a delete by ``key`` takes. Of several that are the same
+        in every field it is the last one: it does not matter which, none of the others
+        moves, and refusing left them there for good (E1600). With it, how many stay.
+        Several that differ are refused, as :meth:`_resolve` does."""
+        hits = [row for row in await self._list(f"{path}s") if _fields_match(row, key)]
+        left = len(hits) - 1 if len(hits) > 1 and not _differing(hits) else 0
+        return self._the_one(hits[-1:] if left else hits, what, _several_alike), left
+
+    async def _delete_one(
+        self, path: str, key: Mapping[str, Any], what: str, *, force: bool
+    ) -> Any:
+        """Delete that row. ``identical_left`` in the answer: how many of the same stay."""
+        target, left = await self._one_to_delete(path, key, what)
+        result = await self.delete(path, params={"id": target["id"]}, force=force)
+        self._confirm_identity(result, key, what)
+        return {**result, "identical_left": left} if left and isinstance(result, dict) else result
+
+    async def _delete_this(
+        self, path: str, row: Mapping[str, Any], what: str, *, force: bool
+    ) -> Any:
+        """Delete the row of ``{path}s`` that holds what ``row`` held when it was read,
+        wherever it stands by now: an id is a place in the list, and each row behind one that
+        somebody else removes moves up."""
+        held = _the_object(row)
+        try:
+            rows = await self._list(f"{path}s", strict=True)
+        except AdapterError as exc:
+            raise PfSenseRefusedError(f"{what} was not deleted: {exc}") from exc
+        same = [r for r in rows if _the_object(r) == held]
+        if not same:
+            raise PfSenseRefusedError(
+                f"{what} was changed or deleted on pfSense in the meantime: reload, then try again",
+                status_code=409,
+            )
+        gone = await self.delete(path, params={"id": same[-1]["id"]}, force=force)
+        self._confirm_identity(gone, held, what)
+        return gone
+
+    async def _refuse_a_twin(
+        self, table: str, path: str, row: Mapping[str, Any], *, was: Mapping[str, Any] | None = None
+    ) -> None:
+        """Refuse to write a row that pfSense already has: the same in every field by which
+        FreeSDN tells the rows of ``table`` apart. pfSense takes it, and then nothing could
+        change either of the two (E1600). ``was``: the row an edit changes, as it is."""
+        keys = refs.ROW_KEYS[table]
+        if was is not None and _told_alike(was, row, keys):
+            return
+        for there in await self._list(f"{path}s"):
+            if _told_alike(there, row, keys):
+                name = there.get("descr")
+                says = ", ".join(f"{k} {there[k]}" for k in keys if there.get(k) not in (None, ""))
+                raise PfSenseRefusedError(
+                    f"pfSense already has this {table[:-1].replace('_', ' ')}"
+                    + (f', "{name}"' if name else "")
+                    + (", switched off" if there.get("disabled") is True else "")
+                    + f" ({says}). Nothing was written: change that one, or delete it first",
+                    status_code=409,
+                )
 
     @staticmethod
     def _confirm_identity(result: Any, expected: Mapping[str, Any], what: str) -> None:
@@ -1258,15 +1388,19 @@ class PfSenseClient:
         the apply sees the change live.
         """
         result = await self.post("/interface/apply", force=force)
+        await self._wait_until_applied("interface")
+        return result
+
+    async def _wait_until_applied(self, kind: str) -> None:
         deadline = time.monotonic() + INTERFACE_APPLY_WAIT_SECONDS
         while True:
-            state = await self.get("/interface/apply")
+            state = await self.get(f"/{kind}/apply")
             if not isinstance(state, dict) or state.get("applied") is not False:
-                return result
+                return
             if time.monotonic() >= deadline:
                 raise PfSenseAPIError(
-                    "pfSense is still applying interface changes; check them on the "
-                    "device before the next interface change"
+                    f"pfSense is still applying {kind} changes; check them on the "
+                    f"device before the next {kind} change"
                 )
             await asyncio.sleep(INTERFACE_APPLY_POLL_SECONDS)
 
@@ -1456,6 +1590,20 @@ class PfSenseClient:
     async def get_port_forwards(self) -> Any:
         return await self._list("/firewall/nat/port_forwards")
 
+    @staticmethod
+    def _port_forward_key(ref: Any) -> tuple[dict[str, Any], str]:
+        key = _mapping_ref(
+            ref,
+            "port forward",
+            "{'interface': 'wan', 'protocol': 'tcp', 'destination_port': '443'}",
+        )
+        return key, "port forward matching " + ", ".join(f"{k}={v!r}" for k, v in key.items())
+
+    async def get_port_forward(self, ref: Any) -> dict[str, Any]:
+        """The port forward :meth:`delete_port_forward` takes for ``ref``."""
+        key, what = self._port_forward_key(ref)
+        return (await self._one_to_delete("/firewall/nat/port_forward", key, what))[0]
+
     async def add_port_forward(
         self, rule: dict[str, Any], *, force: bool = False, apply: bool = True
     ) -> Any:
@@ -1469,6 +1617,9 @@ class PfSenseClient:
         self._gate_write("POST", "/firewall/nat/port_forward", force=force)
         payload = _renamed(rule, _V1_PORT_FORWARD_KEYS)
         payload.pop("id", None)
+        await self._refuse_a_twin(
+            "port_forwards", "/firewall/nat/port_forward", {"ipprotocol": "inet", **payload}
+        )
         result = await self.post("/firewall/nat/port_forward", data=payload, force=force)
         if apply:
             await self.apply_firewall_changes(force=force)
@@ -1487,22 +1638,9 @@ class PfSenseClient:
         """
         if rule_id is None:
             raise AdapterError("delete_port_forward requires rule_id", adapter_id="pfsense")
-        key = _mapping_ref(
-            rule_id,
-            "port forward",
-            "{'interface': 'wan', 'protocol': 'tcp', 'destination_port': '443'}",
-        )
+        key, what = self._port_forward_key(rule_id)
         self._gate_write("DELETE", "/firewall/nat/port_forward", force=force)
-        what = "port forward matching " + ", ".join(f"{k}={v!r}" for k, v in key.items())
-        target = await self._resolve(
-            "/firewall/nat/port_forwards",
-            lambda r: _fields_match(r, key),
-            what,
-        )
-        result = await self.delete(
-            "/firewall/nat/port_forward", params={"id": target["id"]}, force=force
-        )
-        self._confirm_identity(result, key, what)
+        result = await self._delete_one("/firewall/nat/port_forward", key, what, force=force)
         if apply:
             await self.apply_firewall_changes(force=force)
         return result
@@ -1514,11 +1652,7 @@ class PfSenseClient:
         :meth:`delete_port_forward`), then apply the filter."""
         if rule is None:
             raise AdapterError("update_port_forward requires rule payload", adapter_id="pfsense")
-        key = _mapping_ref(
-            rule_id,
-            "port forward",
-            "{'interface': 'wan', 'protocol': 'tcp', 'destination_port': '443'}",
-        )
+        key, what = self._port_forward_key(rule_id)
         payload = _renamed(rule, _V1_PORT_FORWARD_KEYS)
         payload.pop("id", None)
         # "new" asks pfSense to add a linked rule on create. On a PATCH the REST
@@ -1528,9 +1662,14 @@ class PfSenseClient:
         if payload.get("associated_rule_id") == "new":
             del payload["associated_rule_id"]
         self._gate_write("PATCH", "/firewall/nat/port_forward", force=force)
-        what = "port forward matching " + ", ".join(f"{k}={v!r}" for k, v in key.items())
         target = await self._resolve(
-            "/firewall/nat/port_forwards", lambda r: _fields_match(r, key), what
+            "/firewall/nat/port_forwards",
+            lambda r: _fields_match(r, key),
+            what,
+            several=_several_alike,
+        )
+        await self._refuse_a_twin(
+            "port_forwards", "/firewall/nat/port_forward", {**target, **payload}, was=target
         )
         result = await self.patch(
             "/firewall/nat/port_forward", data={**payload, "id": target["id"]}, force=force
@@ -1550,6 +1689,15 @@ class PfSenseClient:
     async def get_dhcp_servers(self) -> Any:
         return await self._list("/services/dhcp_servers")
 
+    async def get_dhcp_server(self, interface: str) -> dict[str, Any]:
+        """The DHCP server of ``interface`` (its id: ``lan``, ``opt1``)."""
+        validate_id(interface, label="interface")
+        return await self._resolve(
+            "/services/dhcp_servers",
+            lambda s: str(s.get("id", "")).lower() == interface.lower(),
+            f"DHCP server of {interface}",
+        )
+
     async def get_dhcp_leases(self) -> Any:
         return await self._list("/status/dhcp_server/leases")
 
@@ -1564,6 +1712,20 @@ class PfSenseClient:
         validate_id(interface, label="interface")
         wanted = interface.lower()
         return [m for m in mappings if str(m.get("parent_id", "")).lower() == wanted]
+
+    async def get_dhcp_static_mapping(
+        self, mapping_id: Any, *, interface: str | None = None
+    ) -> dict[str, Any]:
+        """The static mapping for a MAC (see :meth:`delete_dhcp_static_mapping`)."""
+        mac, parent = _static_mapping_ref(mapping_id, interface)
+        return await self._resolve(
+            "/services/dhcp_server/static_mappings",
+            lambda m: (
+                _norm_mac(m.get("mac")) == mac
+                and (parent is None or str(m.get("parent_id", "")).lower() == parent.lower())
+            ),
+            f"DHCP static mapping for {mac}" + (f" on {parent}" if parent else ""),
+        )
 
     async def apply_dhcp_changes(self, *, force: bool = False) -> Any:
         return await self.post("/services/dhcp_server/apply", force=force)
@@ -1639,14 +1801,7 @@ class PfSenseClient:
         mac, parent = _static_mapping_ref(mapping_id, interface)
         self._gate_write("DELETE", "/services/dhcp_server/static_mapping", force=force)
         what = f"DHCP static mapping for {mac}" + (f" on {parent}" if parent else "")
-        target = await self._resolve(
-            "/services/dhcp_server/static_mappings",
-            lambda m: (
-                _norm_mac(m.get("mac")) == mac
-                and (parent is None or str(m.get("parent_id", "")).lower() == parent.lower())
-            ),
-            what,
-        )
+        target = await self.get_dhcp_static_mapping(mapping_id, interface=interface)
         parent_id = target.get("parent_id") or parent
         if not parent_id:
             raise PfSenseAPIError(f"{what}: pfSense listed it without its parent DHCP server")
@@ -1683,14 +1838,7 @@ class PfSenseClient:
         moved = payload.pop("parent_id", None)
         self._gate_write("PATCH", "/services/dhcp_server/static_mapping", force=force)
         what = f"DHCP static mapping for {mac}" + (f" on {parent}" if parent else "")
-        target = await self._resolve(
-            "/services/dhcp_server/static_mappings",
-            lambda m: (
-                _norm_mac(m.get("mac")) == mac
-                and (parent is None or str(m.get("parent_id", "")).lower() == parent.lower())
-            ),
-            what,
-        )
+        target = await self.get_dhcp_static_mapping(mapping_id, interface=interface)
         parent_id = target.get("parent_id") or parent
         if not parent_id:
             raise PfSenseAPIError(f"{what}: pfSense listed it without its parent DHCP server")
@@ -1780,6 +1928,18 @@ class PfSenseClient:
     async def get_dns_host_overrides(self) -> Any:
         return await self._list("/services/dns_resolver/host_overrides")
 
+    async def get_dns_host_override(self, host_id: Any) -> dict[str, Any]:
+        """The override for ``{"host": ..., "domain": ...}``."""
+        host, domain = _host_override_ref(host_id)
+        return await self._resolve(
+            "/services/dns_resolver/host_overrides",
+            lambda o: (
+                str(o.get("host") or "").strip().lower() == host
+                and str(o.get("domain") or "").strip().lower() == domain
+            ),
+            f"DNS host override {host + '.' if host else ''}{domain}",
+        )
+
     async def add_dns_host_override(
         self, override: dict[str, Any], *, force: bool = False, apply: bool = False
     ) -> Any:
@@ -1819,14 +1979,7 @@ class PfSenseClient:
         host, domain = _host_override_ref(host_id)
         self._gate_write("DELETE", "/services/dns_resolver/host_override", force=force)
         what = f"DNS host override {host + '.' if host else ''}{domain}"
-        target = await self._resolve(
-            "/services/dns_resolver/host_overrides",
-            lambda o: (
-                str(o.get("host") or "").strip().lower() == host
-                and str(o.get("domain") or "").strip().lower() == domain
-            ),
-            what,
-        )
+        target = await self.get_dns_host_override(host_id)
         result = await self.delete(
             "/services/dns_resolver/host_override",
             params={"id": target["id"]},
@@ -1854,14 +2007,7 @@ class PfSenseClient:
         payload = {k: v for k, v in override.items() if k != "id"}
         self._gate_write("PATCH", "/services/dns_resolver/host_override", force=force)
         what = f"DNS host override {host + '.' if host else ''}{domain}"
-        target = await self._resolve(
-            "/services/dns_resolver/host_overrides",
-            lambda o: (
-                str(o.get("host") or "").strip().lower() == host
-                and str(o.get("domain") or "").strip().lower() == domain
-            ),
-            what,
-        )
+        target = await self.get_dns_host_override(host_id)
         if isinstance(payload.get("ip"), str):
             first = payload.pop("ip")
             held = target.get("ip") or []
@@ -1891,6 +2037,9 @@ class PfSenseClient:
             )
         payload = {k: v for k, v in override.items() if k != "id"}
         self._gate_write("POST", "/services/dns_resolver/domain_override", force=force)
+        await self._refuse_a_twin(
+            "domain_overrides", "/services/dns_resolver/domain_override", payload
+        )
         result = await self.post(
             "/services/dns_resolver/domain_override", data=payload, force=force
         )
@@ -1898,7 +2047,8 @@ class PfSenseClient:
             await self.apply_dns_changes(force=force)
         return result
 
-    async def _resolve_domain_override(self, ref: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    @staticmethod
+    def _domain_override_key(ref: Any) -> dict[str, Any]:
         key = _mapping_ref(
             ref, "DNS domain override", "{'domain': 'corp.example', 'ip': '192.0.2.53'}"
         )
@@ -1906,11 +2056,7 @@ class PfSenseClient:
             raise AdapterError(
                 "a pfSense DNS domain override is addressed by its domain", adapter_id="pfsense"
             )
-        what = "DNS domain override " + ", ".join(f"{k}={v!r}" for k, v in key.items())
-        target = await self._resolve(
-            "/services/dns_resolver/domain_overrides", lambda o: _fields_match(o, key), what
-        )
-        return key, target
+        return key
 
     async def update_dns_domain_override(
         self, ref: Any, override: dict[str, Any], *, force: bool = False, apply: bool = False
@@ -1922,7 +2068,19 @@ class PfSenseClient:
             )
         payload = {k: v for k, v in override.items() if k != "id"}
         self._gate_write("PATCH", "/services/dns_resolver/domain_override", force=force)
-        key, target = await self._resolve_domain_override(ref)
+        key = self._domain_override_key(ref)
+        target = await self._resolve(
+            "/services/dns_resolver/domain_overrides",
+            lambda o: _fields_match(o, key),
+            "DNS domain override " + ", ".join(f"{k}={v!r}" for k, v in key.items()),
+            several=_several_alike,
+        )
+        await self._refuse_a_twin(
+            "domain_overrides",
+            "/services/dns_resolver/domain_override",
+            {**target, **payload},
+            was=target,
+        )
         result = await self.patch(
             "/services/dns_resolver/domain_override",
             data={**payload, "id": target["id"]},
@@ -1937,11 +2095,11 @@ class PfSenseClient:
         self, ref: Any, *, force: bool = False, apply: bool = False
     ) -> Any:
         self._gate_write("DELETE", "/services/dns_resolver/domain_override", force=force)
-        key, target = await self._resolve_domain_override(ref)
-        result = await self.delete(
-            "/services/dns_resolver/domain_override", params={"id": target["id"]}, force=force
+        key = self._domain_override_key(ref)
+        what = "DNS domain override " + ", ".join(f"{k}={v!r}" for k, v in key.items())
+        result = await self._delete_one(
+            "/services/dns_resolver/domain_override", key, what, force=force
         )
-        self._confirm_identity(result, key, f"DNS domain override {key}")
         if apply:
             await self.apply_dns_changes(force=force)
         return result
@@ -2238,7 +2396,7 @@ class PfSenseClient:
                     if (name := str(state.get("name"))) in moving:
                         gateways[name] = state.get("monitorip")
         if (named := named_by_address(address, gateways)) is None:
-            raise PfSenseAPIError(why_not_named(address, gateways), status_code=409)
+            raise PfSenseRefusedError(why_not_named(address, gateways), status_code=409)
         return {**route, "gateway": named}
 
     async def add_static_route(
@@ -2250,12 +2408,14 @@ class PfSenseClient:
         payload = {k: v for k, v in route.items() if k != "id"}
         self._gate_write("POST", "/routing/static_route", force=force)
         payload = await self._by_gateway_name(payload)
+        await self._refuse_a_twin("routes", "/routing/static_route", payload)
         result = await self.post("/routing/static_route", data=payload, force=force)
         if apply:
             await self.apply_routing_changes(force=force)
         return result
 
-    async def _resolve_static_route(self, ref: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    @staticmethod
+    def _static_route_key(ref: Any) -> dict[str, Any]:
         key = _mapping_ref(
             ref, "static route", "{'network': '198.51.100.0/24', 'gateway': 'LAN_GW'}"
         )
@@ -2263,38 +2423,79 @@ class PfSenseClient:
             raise AdapterError(
                 "a pfSense static route is addressed by its network", adapter_id="pfsense"
             )
-        what = "static route " + ", ".join(f"{k}={v!r}" for k, v in key.items())
-        target = await self._resolve(
-            "/routing/static_routes", lambda r: _fields_match(r, key), what
-        )
-        return key, target
+        return key
 
     async def update_static_route(
         self, ref: Any, route: dict[str, Any], *, force: bool = False, apply: bool = True
     ) -> Any:
+        """PATCH the one route whose fields match ``ref``, then apply. One that is off after
+        the edit is made anew instead (:meth:`_off_route`)."""
         if route is None:
             raise AdapterError("update_static_route requires route payload", adapter_id="pfsense")
         payload = {k: v for k, v in route.items() if k != "id"}
         self._gate_write("PATCH", "/routing/static_route", force=force)
-        key, target = await self._resolve_static_route(ref)
+        key = self._static_route_key(ref)
+        what = "static route " + ", ".join(f"{k}={v!r}" for k, v in key.items())
+        target = await self._resolve(
+            "/routing/static_routes",
+            lambda r: _fields_match(r, key),
+            what,
+            several=_several_alike,
+        )
         payload = await self._by_gateway_name(payload)
+        after = {**target, **payload}
+        await self._refuse_a_twin("routes", "/routing/static_route", after, was=target)
+        if after.get("disabled") is True:
+            return await self._off_route(target, after, what, force=force, apply=apply)
         result = await self.patch(
             "/routing/static_route", data={**payload, "id": target["id"]}, force=force
         )
-        self._confirm_identity(result, _after(key, payload), f"static route {key}")
+        self._confirm_identity(result, _after(key, payload), what)
         if apply:
             await self.apply_routing_changes(force=force)
+        return result
+
+    async def _off_route(
+        self,
+        target: dict[str, Any],
+        after: dict[str, Any],
+        what: str,
+        *,
+        force: bool,
+        apply: bool,
+    ) -> Any:
+        """``target`` made anew as ``after``, a route that is off. pfSense takes a route out
+        of its routing table only when it is deleted or gets another network: one switched
+        off by a PATCH read "off" and went on carrying traffic (lab pfSense CE 2.8.1, pfREST
+        2.11.1; E1597). The copy comes first: were it refused, the route is still there. Which
+        of the two goes is told by all they hold: their network and gateway are the same."""
+        path = "/routing/static_route"
+        result = await self.post(path, data=_the_object(after), force=force)
+        try:
+            await self._delete_this(path, target, what, force=force)
+        except PfSenseRefusedError as exc:
+            # The route is there as it was, or as somebody else left it: its copy goes again.
+            try:
+                await self._delete_this(path, {**after, **result}, what, force=force)
+            except (PfSenseRefusedError, TypeError):
+                raise PfSenseAPIError(
+                    f"{what}: pfSense made a copy of it that is off, but the route itself was "
+                    f"not deleted ({exc}). Delete one of the two on pfSense"
+                ) from exc
+            raise
+        if apply:
+            await self.apply_routing_changes(force=force)
+            # "Off" is said once pfSense has done it.
+            await self._wait_until_applied("routing")
         return result
 
     async def delete_static_route(
         self, ref: Any, *, force: bool = False, apply: bool = True
     ) -> Any:
         self._gate_write("DELETE", "/routing/static_route", force=force)
-        key, target = await self._resolve_static_route(ref)
-        result = await self.delete(
-            "/routing/static_route", params={"id": target["id"]}, force=force
-        )
-        self._confirm_identity(result, key, f"static route {key}")
+        key = self._static_route_key(ref)
+        what = "static route " + ", ".join(f"{k}={v!r}" for k, v in key.items())
+        result = await self._delete_one("/routing/static_route", key, what, force=force)
         if apply:
             await self.apply_routing_changes(force=force)
         return result
@@ -2369,6 +2570,10 @@ class PfSenseClient:
 
     async def get_vlans(self) -> Any:
         return await self._list("/interface/vlans")
+
+    async def get_vlan(self, vlan_id: Any) -> dict[str, Any]:
+        """The VLAN with tag ``vlan_id`` (same forms as :meth:`update_vlan`)."""
+        return (await self._resolve_vlan(vlan_id))[0]
 
     async def _resolve_vlan(self, vlan_id: Any) -> tuple[dict[str, Any], str | None, int, str]:
         parent, tag = _vlan_ref(vlan_id)

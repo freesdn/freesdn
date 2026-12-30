@@ -83,6 +83,12 @@ def sealed_columns() -> Iterator[tuple[str, str, tuple[str, ...]]]:
     yield "app.models.alert_rules", "AlertRule", ("notification_channels",)
 
 
+#: What these hold is sealed with the field key and marked so. A channel of an alert rule
+#: holds text besides, and text that only looks like a sealed value is none: three such rules
+#: kept a server without other credentials from starting (E1550).
+_MARKED = frozenset({"AlertRule", "SSOProvider", "User", "Webhook"})
+
+
 async def _sealed_values(
     session: AsyncSession, rows: int | None
 ) -> list[tuple[tuple[Any, ...], str]]:
@@ -93,6 +99,7 @@ async def _sealed_values(
     """
     values: list[tuple[tuple[Any, ...], str]] = []
     for module, name, columns in sealed_columns():
+        begins = f"{_FIELD_KEY}gAAAAA" if name in _MARKED else "gAAAAA"
         try:
             # A module may be missing, and a table not migrated yet: the others still count.
             model = getattr(import_module(module), name)
@@ -103,12 +110,16 @@ async def _sealed_values(
                         continue
                     text = cast(getattr(model, column), Text)
                     key = inspect(model).primary_key
-                    found = select(text, *key).where(text.contains("gAAAAA")).limit(rows)
+                    found = select(text, *key).where(text.contains(begins)).limit(rows)
                     if hasattr(model, "deleted_at"):
                         found = found.where(model.deleted_at.is_(None))
                     for stored, *identity in await session.execute(found):
                         row = (name, *identity)
-                        values += [(row, value) for value in _SEALED.findall(stored)]
+                        values += [
+                            (row, value)
+                            for value in _SEALED.findall(stored)
+                            if value.startswith(begins)
+                        ]
         except Exception as exc:
             logger.warning("Credential key check could not read %s (%s)", name, type(exc).__name__)
     return values

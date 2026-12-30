@@ -116,9 +116,9 @@ export function QuickActions({
           >
             <action.icon className="h-4 w-4 shrink-0" />
             <div className="flex-1 text-left min-w-0">
-              <p title={action.label} className="text-sm font-medium leading-tight truncate">{action.label}</p>
+              <p className="whitespace-normal break-words text-sm font-medium leading-tight">{action.label}</p>
               {action.description && (
-                <p className={cn('text-[11px] leading-tight truncate', action.variant !== 'default' && 'opacity-70')}>
+                <p className={cn('whitespace-normal text-[11px] leading-tight', action.variant !== 'default' && 'opacity-70')}>
                   {action.description}
                 </p>
               )}

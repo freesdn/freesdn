@@ -34,10 +34,12 @@ if TYPE_CHECKING:
 
     from app.models.import_export import ExportJob, ImportJob
 
+from app.core.controller_diagnostics import NOTHING_CONTACTED
 from app.core.private_files import read_private, write_private
 from app.core.redaction import redact_secrets
 from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES, validate_target_host
 from app.core.url_secrets import exception_text, reply_text
+from app.models.core import ControllerType
 from app.models.devices import device_mac, normalize_device_type
 
 logger = logging.getLogger(__name__)
@@ -1181,6 +1183,8 @@ class DataImportExportService:
                     controller_id_map[str(ctrl_data["id"])] = existing_ctrl
                     skipped += 1
                     continue
+                if ctrl_data.get("controller_type") == ControllerType.GRANDSTREAM:
+                    raise ValueError(NOTHING_CONTACTED)
                 # One box, one spelling of its address (G10-19); a refusal is this
                 # row's error.
                 from app.services.public_host import look_up

@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
@@ -23,6 +24,7 @@ type CallbackStatus = 'processing' | 'success' | 'error';
 export default function SSOCallbackPage() {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
+  const redirect = useTimeoutSlot();
   const [searchParams] = useSearchParams();
   const [status, setStatus] = useState<CallbackStatus>('processing');
   const [errorMsg, setErrorMsg] = useState('');
@@ -136,7 +138,7 @@ export default function SSOCallbackPage() {
 
       setStatus('success');
       // Redirect to dashboard after brief success flash
-      setTimeout(() => {
+      redirect.schedule(() => {
         navigate(next ?? '/dashboard', { replace: true });
       }, 500);
     } catch (e: unknown) {
@@ -146,7 +148,7 @@ export default function SSOCallbackPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+    <main className="flex min-h-screen items-center justify-center bg-background p-4">
       <Card className="w-full max-w-sm">
         <CardContent noOffset className="p-8 text-center">
         {status === 'processing' && (
@@ -168,7 +170,7 @@ export default function SSOCallbackPage() {
         )}
 
         {status === 'error' && (
-          <>
+          <div role="alert">
             <AlertCircle className="mx-auto h-10 w-10 text-destructive" />
             <h1 className="mt-3 font-medium text-destructive">
               {t('SSOCallbackPage.failedHeading')}
@@ -182,10 +184,10 @@ export default function SSOCallbackPage() {
             ><Link to="/login" replace>
               {t('SSOCallbackPage.backToLogin')}
             </Link></Button>
-          </>
+          </div>
         )}
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

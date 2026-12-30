@@ -39,6 +39,12 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
   const [code, setCode] = useState(() => getSetupCode());
   const codeEntered = code.trim().length > 0;
   const { t } = useTranslation('setup');
+  // The one requirement the server words ("Disk space", "212.4 GB free"); the others are product names and versions.
+  const requirementText = (text: string) => {
+    if (text === 'Disk space') return t('WelcomeStep.requirements.diskSpace');
+    const size = /^([\d.]+) GB free$/.exec(text)?.[1];
+    return size ? t('WelcomeStep.requirements.gbFree', { size }) : text;
+  };
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<WelcomeResponse | null>(null);
@@ -121,10 +127,10 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
     return (
       <Card>
         <CardHeader>
-          <CardTitle className="text-destructive">{t('WelcomeStep.errors.title')}</CardTitle>
+          <h1 className="text-lg font-semibold leading-tight tracking-tight text-destructive">{t('WelcomeStep.errors.title')}</h1>
         </CardHeader>
         <CardContent>
-          <p>{error || t('WelcomeStep.errors.unknown')}</p>
+          <p role="alert">{error || t('WelcomeStep.errors.unknown')}</p>
           <Button className="mt-4" onClick={() => window.location.reload()}>
             {t('WelcomeStep.actions.retry')}
           </Button>
@@ -137,10 +143,10 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
     return (
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+          <h1 className="flex items-center gap-2 text-lg font-semibold leading-tight tracking-tight">
             <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
             {t('WelcomeStep.restore.doneTitle')}
-          </CardTitle>
+          </h1>
           <CardDescription>{t('WelcomeStep.restore.doneNotes')}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -197,15 +203,15 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
                     <XCircle className="h-5 w-5 shrink-0 text-destructive" />
                   )}
                   <div>
-                    <p className="font-medium">{req.name}</p>
+                    <p className="font-medium">{requirementText(req.name)}</p>
                     <p className="text-sm text-muted-foreground">
-                      {t('WelcomeStep.requirements.required', { value: req.required })}
+                      {t('WelcomeStep.requirements.required', { value: requirementText(req.required) })}
                     </p>
                   </div>
                 </div>
                 <div className="text-right">
                   <p className={req.passed ? 'text-success' : 'text-destructive'}>
-                    {req.actual}
+                    {requirementText(req.actual)}
                   </p>
                   {req.message && (
                     <p className="text-xs text-muted-foreground">{req.message}</p>
@@ -301,9 +307,10 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
                 </div>
               </CardHeader>
               <CardContent className="px-4 pb-3 pt-0">
-                <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-sm">
+                {/* One column on a phone: an address like postgres:5432 ran into the next name. */}
+                <div className="grid grid-cols-1 gap-x-8 gap-y-1 text-sm sm:grid-cols-2">
                   {data.docker_services.map((svc, i) => (
-                    <div key={i} className="flex justify-between py-0.5">
+                    <div key={i} className="flex justify-between gap-3 py-0.5">
                       <span className="text-muted-foreground">{svc.name}</span>
                       <span className="flex items-center gap-1.5">
                         {svc.reachable ? (
@@ -350,7 +357,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
             type="button"
             onClick={() => setRestoreOpen((o) => !o)}
             disabled={restoring}
-            className="flex items-center gap-2 text-sm font-medium w-full text-left"
+            className="flex min-h-6 items-center gap-2 text-sm font-medium w-full text-left"
           >
             <Upload className="h-4 w-4 text-muted-foreground" />
             {t('WelcomeStep.restore.toggle')}

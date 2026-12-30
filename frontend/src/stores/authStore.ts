@@ -232,7 +232,8 @@ export const useAuthStore = create<AuthState>()(
               // replays).
               console.error('Login error:', axiosErr.response?.status);
             }
-            const message = getApiErrorMessage(error, 'Login failed');
+            // No text of our own: a proxy that cannot reach the server says nothing about the login, and the shared texts are translated.
+            const message = getApiErrorMessage(error);
             set((state) => {
               state.isLoading = false;
               state.error = message;
@@ -274,7 +275,7 @@ export const useAuthStore = create<AuthState>()(
 
             return true;
           } catch (error: unknown) {
-            const message = getApiErrorMessage(error, 'MFA verification failed');
+            const message = getApiErrorMessage(error);
             set((state) => {
               state.isLoading = false;
               state.error = message;
@@ -299,7 +300,7 @@ export const useAuthStore = create<AuthState>()(
 
             return true;
           } catch (error: unknown) {
-            const message = getApiErrorMessage(error, 'Registration failed');
+            const message = getApiErrorMessage(error);
             set((state) => {
               state.isLoading = false;
               state.error = message;

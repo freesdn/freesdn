@@ -96,6 +96,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useToast } from '@/hooks/use-toast';
+import { useBulkRun } from '@/hooks/useBulkRun';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { downloadCsv, escapeCell } from '@/lib/csv';
@@ -362,6 +363,7 @@ export default function RolesPage() {
   const mayDelete = isOrgAdmin || holdsDelete;
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const bulkRun = useBulkRun();
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useRememberedState<TypeFilter>('typeFilter', 'all');
@@ -405,11 +407,11 @@ export default function RolesPage() {
 
   // Delete mutation
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => rolesApi.delete(id),
-    onSuccess: () => {
+    mutationFn: (role: Role) => rolesApi.delete(role.id),
+    onSuccess: (_answer, role) => {
       queryClient.invalidateQueries({ queryKey: ['roles'] });
       setDeleteTarget(null);
-      toast({ title: t('common:success') });
+      toast({ title: t('common:nameDeleted', { name: role.name }) });
     },
     onError: (err: unknown) => {
       toast({
@@ -488,18 +490,13 @@ export default function RolesPage() {
       destructive: true,
     });
     if (!ok) return;
-    const results = await Promise.allSettled(
-      deletable.map((r) => rolesApi.delete(r.id)),
-    );
-    const deleted = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - deleted;
-    queryClient.invalidateQueries({ queryKey: ['roles'] });
-    toast({
+    await bulkRun(deletable, (r) => r.name, (r) => rolesApi.delete(r.id), () => {
+      queryClient.invalidateQueries({ queryKey: ['roles'] });
+      setSelectedRoles([]);
+    }, {
       title: t('RolesPage.toasts.bulkDelete.title'),
-      description: t('RolesPage.toasts.bulkDelete.summary', { ok: deleted, failed, skipped }),
-      variant: failed ? 'destructive' : 'default',
+      description: t('RolesPage.toasts.bulkDelete.summary', { ok: deletable.length, failed: 0, skipped }),
     });
-    setSelectedRoles([]);
   };
 
   // Columns
@@ -658,7 +655,7 @@ export default function RolesPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('RolesPage.actions.export'), icon: Download, onClick: () => exportRoles(filteredRoles) },
+          { label: t('RolesPage.actions.export'), icon: Download, onClick: () => exportRoles(filteredRoles), disabled: filteredRoles.length === 0 },
         ]}
         primaryAction={{
           label: t('RolesPage.actions.createRole'),
@@ -722,6 +719,7 @@ export default function RolesPage() {
             <SearchBar
               value={search}
               resultCount={filteredRoles.length}
+              resultsPending={isLoading}
               onChange={setSearch}
               placeholder={t('RolesPage.toolbar.searchPlaceholder')}
               className="w-full sm:w-auto"
@@ -754,6 +752,7 @@ export default function RolesPage() {
             searchable={false}
             itemName={t('RolesPage.itemNamePlural')}
             getRowId={(r) => r.id}
+            getRowLabel={(r) => r.name}
           />
 
           {/* Bulk actions */}
@@ -842,7 +841,7 @@ export default function RolesPage() {
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               disabled={deleteMutation.isPending || deleteTarget?.is_system}
-              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget)}
             >
               {deleteMutation.isPending ? t('RolesPage.actions.deleting') : t('RolesPage.actions.delete')}
             </AlertDialogAction>
@@ -899,12 +898,13 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
   }, [open, role]);
 
   const mutation = useMutation({
-    mutationFn: (data: Record<string, unknown>) =>
-      role ? rolesApi.update(role.id, data) : rolesApi.create(data),
-    onSuccess: () => {
+    mutationFn: ({ id, data }: { id?: string; data: Partial<typeof formData> & { name: string } }) =>
+      id ? rolesApi.update(id, data) : rolesApi.create(data),
+    // The window may be closed by now, and `role` with it.
+    onSuccess: (_answer, { id, data }) => {
       onSuccess();
       onOpenChange(false);
-      toast({ title: t('common:success') });
+      toast({ title: id ? t('common:changesSaved') : t('common:nameCreated', { name: data.name }) });
     },
     onError: (err: unknown) => {
       toast({
@@ -929,7 +929,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
     if (role && role.permissions.length === formData.permissions.length && role.permissions.every((p) => formData.permissions.includes(p))) {
       delete data.permissions;
     }
-    mutation.mutate(data);
+    mutation.mutate({ id: role?.id, data });
   };
 
   const togglePermission = (permission: string) => {
@@ -1124,7 +1124,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                               </div>
                               <div className="flex-1 min-w-0">
                                 <p className="text-sm">{t(`RolesPage.${perm.labelKey}`)}</p>
-                                <p className="text-[10px] text-muted-foreground truncate">{t(`RolesPage.${perm.descriptionKey}`)}</p>
+                                <p title={t(`RolesPage.${perm.descriptionKey}`)} className="text-[10px] text-muted-foreground truncate">{t(`RolesPage.${perm.descriptionKey}`)}</p>
                               </div>
                             </div>
                           ))}
@@ -1175,11 +1175,11 @@ function ViewRoleDialog({ open, onOpenChange, role, onEdit, mayEdit }: ViewRoleD
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
         <DialogHeader>
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-lg flex items-center justify-center bg-muted">
+            <div className="h-10 w-10 shrink-0 rounded-lg flex items-center justify-center bg-muted">
               <LevelIcon className={cn('h-5 w-5', lvl.tone)} />
             </div>
-            <div>
-              <DialogTitle className="flex items-center gap-2">
+            <div className="min-w-0 pr-6">
+              <DialogTitle className="flex flex-wrap items-center gap-2 max-sm:justify-center">
                 {role.name}
                 {role.is_system && <Badge variant="outline" className="text-[10px]">{t('RolesPage.type.system')}</Badge>}
                 {role.is_default && <StatusBadge variant="info" hideIcon size="sm">{t('RolesPage.type.default')}</StatusBadge>}
@@ -1250,11 +1250,13 @@ function ViewRoleDialog({ open, onOpenChange, role, onEdit, mayEdit }: ViewRoleD
                           <div key={perm.value} className="flex items-center gap-2 px-2 py-1.5 rounded">
                             {has ? (
                               <div className="h-4 w-4 rounded-full bg-success/10 flex items-center justify-center shrink-0">
-                                <Check className="h-3 w-3 text-success" />
+                                <Check className="h-3 w-3 text-success" aria-hidden="true" />
+                                <span className="sr-only">{t('RolesPage.matrix.granted')}</span>
                               </div>
                             ) : (
                               <div className="h-4 w-4 rounded-full bg-muted flex items-center justify-center shrink-0">
-                                <X className="h-3 w-3 text-muted-foreground/40" />
+                                <X className="h-3 w-3 text-muted-foreground/40" aria-hidden="true" />
+                                <span className="sr-only">{t('RolesPage.matrix.notGranted')}</span>
                               </div>
                             )}
                             <span className={cn('text-sm', has ? 'text-foreground' : 'text-muted-foreground')}>

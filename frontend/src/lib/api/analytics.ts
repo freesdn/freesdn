@@ -26,7 +26,8 @@ export const analyticsApi = {
         site_id: string;
         name: string;
         slug: string;
-        devices: { total: number; online: number; online_pct: number | null;
+        /** `unknown`: neither online nor offline, and not in the share; absent on an older server. */
+        devices: { total: number; online: number; unknown?: number; online_pct: number | null;
           switches: number; access_points: number; cameras: number;
           firewalls: number; phones: number; };
         phones: { total: number; sip_registered: number; managed: number };

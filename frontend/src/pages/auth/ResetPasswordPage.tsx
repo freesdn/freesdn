@@ -59,6 +59,7 @@ export default function ResetPasswordPage() {
     passwordErrors.push(t('ResetPasswordPage.passwordRules.number'));
   if (password.length > 0 && !PASSWORD_SPECIAL.test(password))
     passwordErrors.push(t('ResetPasswordPage.passwordRules.special'));
+  const mismatch = confirmPassword !== '' && password !== confirmPassword;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,7 +91,7 @@ export default function ResetPasswordPage() {
 
   if (success) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+      <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
         <div className="w-full max-w-md space-y-8">
           <div className="flex flex-col items-center gap-2">
             <div className="flex items-center gap-2">
@@ -113,12 +114,12 @@ export default function ResetPasswordPage() {
             </CardContent>
           </Card>
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
+    <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
       <div className="w-full max-w-md space-y-8">
         <div className="flex flex-col items-center gap-2">
           <div className="flex items-center gap-2">
@@ -158,6 +159,7 @@ export default function ResetPasswordPage() {
                   <div className="relative">
                     <Input className="pr-10"
                       id="password"
+                      aria-describedby={passwordErrors.length > 0 ? 'passwordRules' : undefined}
                       type={showPassword ? 'text' : 'password'}
                       placeholder="••••••••"
                       value={password}
@@ -177,7 +179,7 @@ export default function ResetPasswordPage() {
                     </button>
                   </div>
                   {passwordErrors.length > 0 && (
-                    <ul className="text-xs text-muted-foreground list-disc pl-4">
+                    <ul id="passwordRules" className="text-xs text-muted-foreground list-disc pl-4">
                       {passwordErrors.map((err) => (
                         <li key={err} className="text-destructive">{err}</li>
                       ))}
@@ -189,6 +191,8 @@ export default function ResetPasswordPage() {
                   <Label htmlFor="confirmPassword">{t('ResetPasswordPage.fields.confirmPassword')}</Label>
                   <Input
                     id="confirmPassword"
+                    aria-invalid={mismatch || undefined}
+                    aria-describedby={mismatch ? 'passwordMismatch' : undefined}
                     type={showPassword ? 'text' : 'password'}
                     placeholder="••••••••"
                     value={confirmPassword}
@@ -197,8 +201,8 @@ export default function ResetPasswordPage() {
                     required
                     minLength={12}
                   />
-                  {confirmPassword && password !== confirmPassword && (
-                    <p className="text-xs text-destructive">{t('ResetPasswordPage.errors.passwordsMismatch')}</p>
+                  {mismatch && (
+                    <p id="passwordMismatch" className="text-xs text-destructive">{t('ResetPasswordPage.errors.passwordsMismatch')}</p>
                   )}
                 </div>
               </div>
@@ -219,7 +223,7 @@ export default function ResetPasswordPage() {
               </Button>
 
               <div className="text-center">
-                <Link to="/login" className="text-sm text-muted-foreground hover:text-primary">
+                <Link to="/login" className="inline-block py-1 text-sm text-muted-foreground hover:text-primary">
                   <ArrowLeft className="inline h-3 w-3 mr-1" />
                   {t('ResetPasswordPage.actions.backToLogin')}
                 </Link>
@@ -228,6 +232,6 @@ export default function ResetPasswordPage() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </main>
   );
 }

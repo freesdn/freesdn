@@ -105,6 +105,7 @@ async def test_push_vlan_synced_on_nonthrowing_success(monkeypatch):
     )
     ctrl = SimpleNamespace(id=netobj.controller_id, controller_type="unifi")
     session = MagicMock()
+    session.refresh = AsyncMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
     )

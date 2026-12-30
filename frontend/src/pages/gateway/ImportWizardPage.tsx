@@ -591,6 +591,9 @@ function ImportWizard({ sessionId }: { sessionId?: string }) {
           t('ImportWizardPage.reconcile.doubleDhcpDetail', { device: deviceName(c.limb) }),
         ];
       }
+      if (c.type === 'dhcp_not_checked') {
+        return [t('ImportWizardPage.reconcile.dhcpNotChecked', { tag: c.vlan_tag, device: deviceName(c.limb) }), c.message ?? ''];
+      }
       if (c.type === 'duplicate_tag') {
         // The server's sentence starts with this heading, then names the one it takes and the one it leaves.
         return [
@@ -774,6 +777,8 @@ function ImportWizard({ sessionId }: { sessionId?: string }) {
       mismatches?: Array<{ vlan_tag: number | null; type?: string; issue: string }>;
     };
     const mismatches = report?.mismatches ?? [];
+    // An error ended the import after some of its VLANs: that is no finished import with differences.
+    const stopped = mismatches.some((m) => m.type === 'stopped');
     // A session that imported nothing says `nothing_to_verify` since E447, and "verified" on an older server: there was
     // nothing to find missing. A report from before the `imported` list says so by its distributions.
     const imported = Array.isArray(report?.imported) ? report.imported : null;
@@ -822,9 +827,13 @@ function ImportWizard({ sessionId }: { sessionId?: string }) {
             ) : (
               <>
                 <AlertTriangle className="h-14 w-14 mx-auto text-warning mb-4" />
-                <p className="text-xl font-bold text-warning">{t('ImportWizardPage.complete.mismatchTitle')}</p>
+                <p className="text-xl font-bold text-warning">
+                  {stopped ? t('ImportWizardPage.complete.stoppedTitle') : t('ImportWizardPage.complete.mismatchTitle')}
+                </p>
                 <p className="text-sm text-muted-foreground mt-1">
-                  {t('ImportWizardPage.complete.mismatchDescription')}
+                  {stopped
+                    ? `${t('ImportWizardPage.complete.stoppedDescription')} ${t('ImportWizardPage.reconcile.vlanLabel', { tag: (imported ?? []).join(', ') })}`
+                    : t('ImportWizardPage.complete.mismatchDescription')}
                 </p>
               </>
             )}
@@ -845,8 +854,10 @@ function ImportWizard({ sessionId }: { sessionId?: string }) {
                   <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
                   <div>
                     <p className="text-sm font-medium">
-                      {/* The read-back of the whole brain failed: that row is about no single VLAN. */}
-                      {m.vlan_tag == null ? t('ImportWizardPage.complete.brainNotReadBack') : t('ImportWizardPage.reconcile.vlanLabel', { tag: m.vlan_tag })}
+                      {/* The read-back of the whole brain failed, or the import stopped: those rows are about no single VLAN. */}
+                      {m.type === 'stopped'
+                        ? t('ImportWizardPage.complete.stoppedRow')
+                        : m.vlan_tag == null ? t('ImportWizardPage.complete.brainNotReadBack') : t('ImportWizardPage.reconcile.vlanLabel', { tag: m.vlan_tag })}
                     </p>
                     <p className="text-xs text-muted-foreground">{m.issue}</p>
                   </div>

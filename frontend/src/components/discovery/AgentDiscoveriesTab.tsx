@@ -16,8 +16,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Search, Microscope } from 'lucide-react';
 import { ReadProblem } from '@/components/ui/empty-state';
+import { vendorLabel } from '@/components/ui/type-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { DisabledReason } from '@/components/ui/disabled-reason';
 import { useMayWrite } from '@/components/auth/writeAccess';
 import { useSameDevice } from './useSameDevice';
 import { ProbeResult, type Probe } from './ProbeResult';
@@ -40,6 +42,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { readAllPages } from '@/lib/api/readAllPages';
 import { textMatches } from '@/lib/search';
 import { adoptFailures } from './adoptFailures';
+import { adoptHosts } from './adoptHosts';
 
 interface Props {
   siteId?: string;
@@ -109,8 +112,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
         device_type: h.device_type || 'other',
         ...(h.mac_address ? { mac_address: h.mac_address } : {}),
       }));
-      const resp = await discoveryApi.bulkAdoptDevices(devices);
-      return resp.data;
+      return adoptHosts(devices);
     },
     onSuccess: (data) => {
       toast({
@@ -120,7 +122,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
           total: data.total,
           failed: data.failed,
         }), adoptFailures(data.results)].filter(Boolean).join('\n'),
-        ...(data.failed > 0 && { variant: 'destructive', duration: 10_000 }),
+        // Stays as long as the reasons take to read.
+        variant: data.failed > 0 ? 'destructive' : undefined,
       });
       setSelected(new Set());
       queryClient.invalidateQueries({ queryKey: ['discovered-hosts'] });
@@ -142,11 +145,13 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
       h.ip_address.toLowerCase().includes(q) ||
       textMatches(h.mac_address, q) ||
       (h.hostname || '').toLowerCase().includes(q) ||
-      (h.vendor || '').toLowerCase().includes(q)
+      (vendorLabel(h.vendor) || '').toLowerCase().includes(q)
     );
   });
 
-  const adoptable = filtered.filter((h) => !h.is_adopted);
+  // The server never adopts a host in bulk that is a device already ("This host is X…" on its row settles it).
+  const isAdoptable = (h: AgentDiscoveredHost) => !h.is_adopted && h.known_as?.kind !== 'device';
+  const adoptable = filtered.filter(isAdoptable);
   const allSelected =
     adoptable.length > 0 && adoptable.every((h) => selected.has(h.id));
 
@@ -187,7 +192,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle className="flex items-center gap-2">
             {t('AgentDiscoveriesTab.title')}
-            <Badge variant="secondary">{hosts.length}</Badge>
+            {read.data && <Badge variant="secondary">{hosts.length}</Badge>}
           </CardTitle>
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -206,8 +211,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
       <CardContent className="space-y-4">
         {/* Who may not scan either reads it at the top of the page. */}
         {mayScan && !mayAdopt && <p className="text-sm text-muted-foreground">{t('discovery:DiscoveryPage.results.adoptNeeds')}</p>}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 max-w-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-48 flex-1 sm:max-w-sm">
             <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input aria-label={t('AgentDiscoveriesTab.filterPlaceholder')}
               placeholder={t('AgentDiscoveriesTab.filterPlaceholder')}
@@ -262,7 +267,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
               {filtered.map((h) => (
                 <TableRow key={h.id} className={h.is_adopted ? 'text-muted-foreground' : ''}>
                   <TableCell>
-                    {h.is_adopted ? null : (
+                    {isAdoptable(h) && (
                       <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: h.hostname || h.ip_address })}
                         checked={selected.has(h.id)}
                         disabled={!mayAdopt}
@@ -274,7 +279,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                   <TableCell className="font-mono text-xs">
                     {h.mac_address || '-'}
                   </TableCell>
-                  <TableCell>{h.vendor || '-'}</TableCell>
+                  <TableCell>{vendorLabel(h.vendor) || '-'}</TableCell>
                   <TableCell className="text-xs">{h.hostname || '-'}</TableCell>
                   <TableCell>
                     <div className="flex gap-1 flex-wrap">
@@ -353,18 +358,21 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                   </TableCell>
                   <TableCell className="text-right">
                     {h.discovered_by_agent_id ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={t('AgentDiscoveriesTab.probeTooltip')} title={t('AgentDiscoveriesTab.probeTooltip')}
-                        onClick={() => fingerprintMutation.mutate(h)}
-                        disabled={
-                          !mayProbe || (fingerprintMutation.isPending
-                          && fingerprintMutation.variables?.id === h.id)
-                        }
-                      >
-                        <Microscope className="h-4 w-4" />
-                      </Button>
+                      <DisabledReason reason={mayProbe ? undefined : t('discovery:DiscoveryPage.results.probeNeeds')}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t('discovery:DiscoveryPage.actionOn', { action: t('AgentDiscoveriesTab.probeTooltip'), name: h.hostname || h.ip_address })}
+                          title={t('AgentDiscoveriesTab.probeTooltip')}
+                          onClick={() => fingerprintMutation.mutate(h)}
+                          disabled={
+                            !mayProbe || (fingerprintMutation.isPending
+                            && fingerprintMutation.variables?.id === h.id)
+                          }
+                        >
+                          <Microscope className="h-4 w-4" />
+                        </Button>
+                      </DisabledReason>
                     ) : null}
                   </TableCell>
                 </TableRow>

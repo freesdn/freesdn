@@ -137,6 +137,7 @@ it('adopts only the ticked devices the search leaves showing', async () => {
     ? { scan_id: 's9', status: 'completed', total_discovered: 2, devices: [found('192.0.2.10'), found('198.51.100.20')] }
     : undefined);
   const bulk = vi.spyOn(discoveryApi, 'bulkAdoptDevices').mockResolvedValue({ data: { succeeded: 1, failed: 0, results: [] } } as never);
+  useSiteStore.setState({ selectedSiteId: demoIds.hq });
   const user = userEvent.setup();
   const { queryClient } = render();
   const before = [['devices', { siteId: null }], ['discovered-hosts', 'site-1', false]];
@@ -155,6 +156,7 @@ it('adopts only the ticked devices the search leaves showing', async () => {
   expect(bulk.mock.calls[0][0].map((d) => d.ip_address)).toEqual(['198.51.100.20']);
   await waitFor(() => expect(before.map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true]));
   bulk.mockRestore();
+  useSiteStore.setState({ selectedSiteId: null });
 }, 40_000);
 
 it('offers no device that FreeSDN has already', async () => {
@@ -214,7 +216,7 @@ it('asks the agent for the full scan, by the name the agent knows', async () => 
   await user.click((await screen.findAllByRole('option'))[0]);
   const target = screen.getByPlaceholderText('e.g. 192.168.1.0/24');
   await user.type(target, '192.0.2.0/24');
-  await user.click(screen.getByRole('button', { name: 'Dispatch agent scan' }));
+  await user.click(screen.getByRole('button', { name: 'Start agent scan' }));
   await waitFor(() => expect(sent).toMatchObject({ scan_type: 'full', targets: ['192.0.2.0/24'] }));
 }, 15_000);
 
@@ -232,7 +234,7 @@ it('says that an older agent did a quick scan instead', async () => {
   await user.click(await screen.findByRole('combobox', { name: 'Agent' }));
   await user.click((await screen.findAllByRole('option'))[0]);
   await user.type(screen.getByPlaceholderText('e.g. 192.168.1.0/24'), '192.0.2.0/24');
-  await user.click(screen.getByRole('button', { name: 'Dispatch agent scan' }));
+  await user.click(screen.getByRole('button', { name: 'Start agent scan' }));
   expect(await screen.findByText(/Discovered tab.*this is a quick scan/, undefined, { timeout: 8000 })).toBeInTheDocument();
 }, 20_000);
 
@@ -347,4 +349,75 @@ it('asks for every site, not the first page of them, and scans only for sites th
       useSiteStore.setState({ selectedSiteId: null });
     });
   }
+}, 15_000);
+
+const scanTo = (results: () => unknown, status = 'completed') => (path: string, method: string) => {
+  if (method === 'post' && path.endsWith('/discovery/scan')) return { scan_id: 's9', status: 'running', total_targets: 254, message: 'Scan started for 254 targets' };
+  if (path.endsWith('/s9/progress')) return { scan_id: 's9', status, progress_pct: 100, total_hosts: 254, scanned_hosts: 254, discovered_hosts: 1 };
+  if (path.endsWith('/s9/results')) return results();
+  return undefined;
+};
+const oneHost = { ip_address: '192.0.2.10', hostname: 'lobby-tv', vendor: null, open_ports: [], adopted: false, is_manageable: false };
+async function quickScan(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByPlaceholderText(/^e\.g\. 192/), '192.0.2.0/24');
+  await user.click(screen.getByRole('button', { name: 'Scan' }));
+}
+
+it('asks for the site before it offers to adopt what a scan of no site found', async () => {
+  // The server takes no device without its site.
+  answer = scanTo(() => ({ scan_id: 's9', status: 'completed', total_discovered: 1, devices: [oneHost] }));
+  const user = userEvent.setup();
+  render();
+  await quickScan(user);
+  expect(await screen.findByText('Scan started for 254 addresses', undefined, { timeout: 8000 })).toBeInTheDocument();
+  await screen.findByText('Discovered devices (1)', undefined, { timeout: 8000 });
+  expect(screen.getByText('Choose a site at the top of the page: an adopted device is added to it.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Adopt device' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Select' })).toBeDisabled();
+  try {
+    act(() => useSiteStore.setState({ selectedSiteId: demoIds.hq }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Adopt device' })).toBeEnabled());
+    expect(screen.getByText('Adopted devices are added to HQ Campus')).toBeInTheDocument();
+  } finally {
+    act(() => useSiteStore.setState({ selectedSiteId: null }));
+  }
+}, 30_000);
+
+it('says that a scan failed, and why', async () => {
+  answer = scanTo(() => ({ scan_id: 's9', status: 'failed', total_discovered: 0, devices: [], errors: ['no route to host'] }), 'failed');
+  const user = userEvent.setup();
+  render();
+  await quickScan(user);
+  expect(await screen.findByText('Scan failed', undefined, { timeout: 8000 })).toBeInTheDocument();
+  expect(screen.getAllByText('no route to host').length).toBeGreaterThan(1);
+}, 20_000);
+
+it('asks again for the hosts of a finished scan when their read failed', async () => {
+  let reads = 0;
+  answer = scanTo(() => {
+    reads += 1;
+    return reads === 1 ? Promise.reject(new Error('boom')) : { scan_id: 's9', status: 'completed', total_discovered: 1, devices: [oneHost] };
+  });
+  const user = userEvent.setup();
+  render();
+  await quickScan(user);
+  expect(await screen.findByText('Discovered devices (1)', undefined, { timeout: 12_000 })).toBeInTheDocument();
+}, 20_000);
+
+it('says that a site has no subnets to fill in', async () => {
+  const spy = vi.spyOn(sitesApi, 'getAll').mockResolvedValue({ data: { items: [{ id: demoIds.hq, name: 'HQ Campus', subnets: [] }], total: 1 } } as never);
+  const user = userEvent.setup();
+  try {
+    render();
+    await user.click(await screen.findByRole('combobox', { name: 'Fill from site…' }));
+    await user.click(await screen.findByRole('option', { name: 'HQ Campus' }));
+    expect(await screen.findByText('HQ Campus has no subnets. Add them on the page of the site, or enter the addresses here.')).toBeInTheDocument();
+  } finally {
+    spy.mockRestore();
+  }
+}, 15_000);
+
+it('names the controller whose discovery a button starts', async () => {
+  render('/discovery/controllers');
+  expect((await screen.findAllByRole('button', { name: /^Start discovery: .+/ })).length).toBeGreaterThan(1);
 }, 15_000);

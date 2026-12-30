@@ -8,6 +8,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogHeader,
+  DialogFooter,
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
@@ -144,7 +145,7 @@ export function BatchProgressDialog({
           </ScrollArea>
 
           {/* Action buttons */}
-          <div className="flex justify-end gap-2 pt-2">
+          <DialogFooter className="pt-2">
             {!isDone && onCancel && (
               <Button variant="destructive" size="sm" onClick={onCancel}>
                 {t('BatchProgressDialog.actions.cancel')}
@@ -160,7 +161,7 @@ export function BatchProgressDialog({
                 {failed > 0 ? t('BatchProgressDialog.actions.close') : t('BatchProgressDialog.actions.done')}
               </Button>
             )}
-          </div>
+          </DialogFooter>
         </div>
       </DialogContent>
     </Dialog>

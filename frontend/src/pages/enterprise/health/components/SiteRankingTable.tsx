@@ -125,7 +125,7 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
                     )}
                   >
                     <td className="py-2 pr-3 text-muted-foreground font-medium">{idx + 1}</td>
-                    <td className="py-2 pr-3 font-medium">{site.site_name}</td>
+                    <td className="py-2 pr-3 font-medium">{site.site_id ? site.site_name : t('HealthDashboardPage.noSite')}</td>
                     <td className="py-2 pr-3">
                       <span className={cn('font-semibold tabular-nums', scoreColor(site.avg_health_score))}>
                         {site.avg_health_score == null ? t('common:Value.notAvailable') : Math.round(site.avg_health_score)}

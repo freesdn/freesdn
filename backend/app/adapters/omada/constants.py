@@ -302,7 +302,7 @@ PATH_PORT_PROFILES: Final[str] = "/sites/{site_id}/setting/lan/profiles"
 PATH_PORT_PROFILE: Final[str] = "/sites/{site_id}/setting/lan/profiles/{profile_id}"
 
 # Gateway config endpoints
-PATH_WAN_CONFIG: Final[str] = "/sites/{site_id}/setting/wan"
+PATH_WAN_CONFIG: Final[str] = "/sites/{site_id}/setting/wan/networks"
 PATH_FIREWALL_RULES: Final[str] = "/sites/{site_id}/setting/firewall/rules"
 PATH_VPN_CONFIG: Final[str] = "/sites/{site_id}/setting/vpn"
 
@@ -373,11 +373,7 @@ PATH_STATIC_ROUTE: Final[str] = "/sites/{site_id}/setting/routing/static/{route_
 PATH_IP_MAC_BINDINGS: Final[str] = "/sites/{site_id}/setting/lan/ipMacBinding"
 
 # DDNS
-PATH_DDNS_CONFIG: Final[str] = "/sites/{site_id}/setting/wan/ddns"
-
-# Gateway advanced endpoints
-PATH_GATEWAY_WAN_FAILOVER: Final[str] = "/sites/{site_id}/setting/wan/failover"
-PATH_GATEWAY_LOAD_BALANCE: Final[str] = "/sites/{site_id}/setting/wan/loadBalance"
+PATH_DDNS_CONFIG: Final[str] = "/sites/{site_id}/setting/service/ddns"
 
 # Controller maintenance
 PATH_CONTROLLER_BACKUP: Final[str] = "/maintenance/backup"

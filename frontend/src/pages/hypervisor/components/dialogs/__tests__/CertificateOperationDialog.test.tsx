@@ -50,6 +50,15 @@ describe('certificate operation review', () => {
     expect(hypervisorApi.uploadCustomCertificate).toHaveBeenCalledWith('controller', 'pve1', expect.objectContaining({ key: 'private-key-fixture', certificates: 'public-certificate', expected_digest: 'a'.repeat(64), force: true, confirmed: true, request_id: expect.any(String) }));
     expect(button).toBeDisabled();
   });
+  it('says the review failed on an answer that holds no review, instead of taking the page down', async () => {
+    // The public demo answers every write, the review among them, with its own "changes are disabled" receipt.
+    const notAReview = { success: true, demo: true } as unknown as ReturnType<typeof review>;
+    vi.mocked(hypervisorApi.reviewCertificate).mockResolvedValue(ok(notAReview));
+    const { user } = setup('renew');
+    await user.click(screen.getByRole('button', { name: 'Validate and review' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/review/i);
+    expect(screen.getByRole('button', { name: 'Submit reviewed certificate change' })).toBeDisabled();
+  });
   it('does not automatically retry a write and preserves frozen parameters on manual retry', async () => {
     vi.mocked(hypervisorApi.uploadCustomCertificate).mockRejectedValue(new Error('response lost'));
     const { user } = setup();

@@ -24,6 +24,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.required_fields import FilledText
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Shared
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -109,7 +111,11 @@ class SiteRoleMapUpdate(BaseModel):
     """Update role assignments for a site."""
 
     assignments: list[RoleAssignmentData]
-    authority_map: dict[str, str] | None = None
+    authority_map: dict[str, str] | None = Field(
+        default=None,
+        description="Who owns each kind of resource: brain, limb, freesdn or external. The "
+        "kinds are those of a site's stored map; any other is refused.",
+    )
 
     @field_validator("assignments")
     @classmethod
@@ -164,7 +170,7 @@ class ValidationResult(BaseModel):
 class CanonicalVLANCreate(BaseModel):
     site_id: UUID
     vlan_id: int = Field(..., ge=1, le=4094)
-    name: str = Field(..., min_length=1, max_length=64)
+    name: FilledText = Field(..., min_length=1, max_length=64)
     description: str | None = None
     subnet: str = Field(..., min_length=7, max_length=18)
     gateway_ip: str = Field(..., min_length=7, max_length=45)
@@ -218,7 +224,16 @@ class CanonicalVLANUpdate(BaseModel):
     dhcp_lease_time: int | None = Field(default=None, ge=60, le=604800)
     dhcp_dns_servers: list[str] | None = None
     dhcp_domain: str | None = None
-    purpose: str | None = None
+    purpose: str | None = Field(
+        default=None,
+        description="One of general, management, guest, iot, voip, cameras, servers, dmz.",
+    )
+    vlan_id: int | None = Field(
+        default=None, description="Cannot be changed: refused unless it is the VLAN's own."
+    )
+    site_id: UUID | None = Field(
+        default=None, description="Cannot be changed: refused unless it is the VLAN's own."
+    )
 
     @field_validator("subnet")
     @classmethod
@@ -357,9 +372,13 @@ class DHCPScopeListResponse(PaginatedResponse):
 class DHCPReservationCreate(BaseModel):
     vlan_id: UUID
     mac_address: str = Field(..., pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
-    ip_address: str
-    hostname: str | None = None
-    description: str | None = None
+    ip_address: str = Field(..., description="An address in the VLAN's subnet.")
+    hostname: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=255)
+
+
+#: What "managed" means for a record that only FreeSDN keeps (E1720).
+_NOT_SENT = "Kept in FreeSDN only: no {} is sent to a gateway, whatever this says."
 
 
 class DHCPReservationResponse(BaseModel):
@@ -370,7 +389,7 @@ class DHCPReservationResponse(BaseModel):
     ip_address: str
     hostname: str | None
     description: str | None
-    management_state: str
+    management_state: str = Field(description=_NOT_SENT.format("reservation"))
     external_id: str | None
     created_at: datetime
     updated_at: datetime
@@ -403,18 +422,23 @@ class DHCPLeaseListResponse(PaginatedResponse):
 class DNSRecordCreate(BaseModel):
     site_id: UUID
     record_type: str = Field(..., pattern=r"^(A|AAAA|CNAME|PTR|MX|TXT|SRV)$")
-    hostname: str = Field(..., min_length=1, max_length=255)
-    value: str = Field(..., min_length=1, max_length=255)
+    hostname: FilledText = Field(..., min_length=1, max_length=255)
+    value: str = Field(
+        ...,
+        min_length=1,
+        max_length=255,
+        description="A: an IPv4 address; AAAA: an IPv6 address; CNAME, PTR and MX: a host name.",
+    )
     ttl: int = Field(default=3600, ge=60, le=86400)
     priority: int | None = None
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=255)
 
 
 class DNSRecordUpdate(BaseModel):
-    value: str | None = None
+    value: str | None = Field(default=None, max_length=255)
     ttl: int | None = Field(default=None, ge=60, le=86400)
     priority: int | None = None
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=255)
 
 
 class DNSRecordResponse(BaseModel):
@@ -427,7 +451,7 @@ class DNSRecordResponse(BaseModel):
     ttl: int
     priority: int | None
     description: str | None
-    management_state: str
+    management_state: str = Field(description=_NOT_SENT.format("record"))
     external_id: str | None
     created_at: datetime
     updated_at: datetime
@@ -490,6 +514,8 @@ class DistributionResponse(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     error_message: str | None
+    # A rollback has run. ``status`` alone does not say so where it left something in place.
+    rollback_executed: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -499,7 +525,6 @@ class DistributionDetailResponse(DistributionResponse):
     plan: dict[str, Any]
     step_results: list[DistributionStepResult]
     rollback_plan: dict[str, Any] | None
-    rollback_executed: bool
     error_device_id: UUID | None
     error_tier: int | None
 
@@ -622,9 +647,20 @@ class SuppressionRuleCreate(BaseModel):
 
     site_id: UUID
     device_id: UUID
-    resource_type: str = Field(..., pattern=r"^(dhcp|dns)$")
-    scope: str = Field(..., min_length=1, max_length=255)
-    reason: str = Field(..., min_length=1, max_length=500)
+    resource_type: str = Field(
+        ...,
+        pattern=r"^(dhcp|dns)$",
+        description="dhcp: the drift check looks whether the gateway still answers there. dns: "
+        "kept in FreeSDN only, nothing checks it.",
+    )
+    scope: FilledText = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        description="The gateway's interface that must not answer DHCP, by the name it has "
+        "there or as vlan<tag>; * for every one.",
+    )
+    reason: FilledText = Field(..., min_length=1, max_length=255)
     suppression_action: str = Field(
         default="suppress",
         pattern=r"^(suppress|warn|log)$",
@@ -961,12 +997,15 @@ def template_dhcp_options(value: dict[str, Any]) -> dict[str, Any]:
 
 
 class VLANTemplateCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=64)
+    name: FilledText = Field(..., min_length=1, max_length=64)
     description: str | None = None
     vlan_id: int = Field(..., ge=1, le=4094)
     subnet_template: str
     gateway_ip_template: str = ""
-    purpose: str = "general"
+    purpose: str = Field(
+        default="general",
+        pattern=r"^(general|management|guest|iot|voip|cameras|servers|dmz)$",
+    )
     dhcp_enabled: bool = True
     dhcp_options: dict[str, Any] = Field(default_factory=dict)
     settings: dict[str, Any] = Field(default_factory=dict)

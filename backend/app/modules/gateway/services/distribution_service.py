@@ -18,13 +18,13 @@ import ipaddress
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import cast, delete, null, or_, select, update
+from sqlalchemy import cast, delete, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import MADE_KINDS, AdapterResult, already_existed, made_kind
@@ -32,7 +32,7 @@ from app.core.events import Event, EventCategory, get_event_bus
 from app.core.task_time_limit import time_limit_in
 from app.core.tls_errors import failure_name
 from app.modules.firewall.models import GatewayConnection
-from app.modules.gateway.adapter_helpers import build_adapter, limb_refusal
+from app.modules.gateway.adapter_helpers import build_adapter, limb_refusal, removal_refusal
 from app.modules.gateway.managed_marker import managed_marker
 from app.modules.gateway.models import (
     CanonicalDHCPScope,
@@ -85,6 +85,8 @@ _ALLOWED_ACTIONS: frozenset[str] = frozenset(
 _DHCP_STEPS = frozenset({"create_dhcp_scope", "delete_dhcp_scope", "suppress_dhcp"})
 #: ... and those that load them themselves.
 _ALIAS_STEPS = frozenset({"create_alias", "delete_alias"})
+#: The undo's steps that take a VLAN off a gateway.
+_VLAN_REMOVALS = frozenset({"delete_vlan", "delete_vlan_interface"})
 
 
 #: A create a distribution runs, and the delete that undoes it with the one parameter
@@ -261,6 +263,13 @@ def _left_in_place(result: Any) -> str | None:
     return note if isinstance(note, str) and note.strip() else None
 
 
+def _left_is_not_its_own(result: Any) -> bool:
+    """Whether what a removal left was made by another run, or by somebody, and nothing of
+    the removal's own run is there (the adapter's ``not_its_own``)."""
+    data = getattr(result, "data", None)
+    return isinstance(data, dict) and data.get("not_its_own") is True
+
+
 #: A note a retry carries from the run it retries: that run saved
 #: the change and the gateway did not load it; the retry found it there and did not load it
 #: either (a create that meets it answers ``already_existed``, a removal skips a delete that
@@ -316,7 +325,10 @@ def _carried_left(run: DistributionRecord) -> list[dict[str, Any]]:
     out += [
         {"device_id": r.get("device_id"), "action": r.get("action"), "reason": r["reason"]}
         for r in run.step_results or []
-        if isinstance(r, dict) and r.get("status") == "success" and r.get("reason")
+        if isinstance(r, dict)
+        and r.get("status") == "success"
+        and r.get("reason")
+        and not r.get("not_its_own")
     ]
     return out
 
@@ -426,6 +438,27 @@ _DAY = 86400
 _SCOPE_CLEARS: dict[str, Any] = {"dns_servers": [], "domain_name": "", "lease_time": _DAY}
 
 
+def _scope_written(steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a VLAN's distributions wrote in its DHCP scope (``_scope_steps``), each value as
+    the newest one to send it did (empty: cleared); {} when no record tells."""
+    written: dict[str, Any] = {}
+    for step in steps:
+        for name in _SCOPE_CLEARS:
+            value = (step.get("params") or {}).get(name)
+            if value is not None:
+                written.setdefault(name, value)
+    return written
+
+
+def _own_range(steps: list[dict[str, Any]]) -> str | None:
+    """The range ("first-last") a DHCP scope that FreeSDN made had after the newest of the
+    ``steps`` (``_scope_steps``): each that ran left it with the one it asked for. Nothing on
+    either side of the dash: the gateway's usual one. None: FreeSDN made no scope there."""
+    if not any(step.get("created") is True for step in steps):
+        return None
+    return _range_text(steps[0].get("params") or {})
+
+
 def _sendable(check: Callable[[Any], Any], value: Any) -> bool:
     """Whether a value stored for a DHCP scope passes the ``check`` a new one has to."""
     try:
@@ -462,13 +495,107 @@ _KEPT_ALREADY_THERE = "it was there before this distribution"
 _KEPT_DHCP_AS_IS = (
     "DHCP stays as it is there: FreeSDN does not know whether it served this VLAN before"
 )
-_KEPT_ON_PURPOSE = frozenset({_KEPT_ALREADY_THERE, _KEPT_DHCP_AS_IS})
+#: What a run made was gone when a later one made the same thing again (``_as_left``):
+#: nothing of the run's is left there.
+_KEPT_MADE_AGAIN = (
+    "what this distribution made was gone already, and a later distribution made it again: "
+    "it was left. Roll that one back to remove it"
+)
+_KEPT_ON_PURPOSE = frozenset({_KEPT_ALREADY_THERE, _KEPT_DHCP_AS_IS, _KEPT_MADE_AGAIN})
 #: A create whose outcome was left unknown: it may have made the thing.
 _KEPT_UNKNOWN = (
     "its outcome was left unknown, so it may be there: check the gateway and remove it there"
 )
 #: How a step result whose outcome was left unknown begins its error.
 _UNKNOWN_OUTCOME = "outcome unknown: "
+
+
+#: The creates of a distribution and their deletes, by the parameter that names the thing.
+_MAKES = {make: key for make, (_take, key) in _UNDO.items()}
+_TAKES = dict(_UNDO.values())
+
+
+def _range_text(params: dict[str, Any]) -> str:
+    """The range of a DHCP step ("first-last"); "-" for the gateway's usual one."""
+    return f"{params.get('range_start') or ''}-{params.get('range_end') or ''}"
+
+
+def _told_apart_by(step: dict[str, Any]) -> str | None:
+    """What tells the thing a create made from another of its name on the same device: the
+    id or parent its answer gave. None: its name is all there is."""
+    item, entry, scope = (step.get(k) or {} for k in ("item", "entry", "scope"))
+    made = item.get("uuid") or item.get("parent") or entry.get("id") or scope.get("server")
+    return f"{step.get('made')}:{made}" if made else None
+
+
+def _as_left(
+    result: dict[str, Any],
+    run_id: UUID,
+    runs: Sequence[tuple[UUID, list[dict[str, Any]]]],
+    own: Collection[UUID],
+) -> dict[str, Any]:
+    """The ``result`` of a step of run ``run_id`` as the later ones of the VLAN's ``runs``
+    (newest first) left what it made, for its undo.
+
+    An undo finds a DHCP scope or an alias by its name. One that a later run made was not
+    there at that time (removed or switched off by hand), so it is that run's: unless that
+    is one of the ``own`` runs, which are undone together, it is marked ``made_again`` and
+    left. The undo of the first run switched off the DHCP server of a later distribution.
+    A scope that is the run's has the range the newest run gave it: its undo takes it only
+    while it hands out the range FreeSDN set last (E1603). A run after that one whose step
+    failed may have set its own before it did: ``or_ranges``, each in its own subnet
+    (``or_subnets``; review of 12-29)."""
+    key = _MAKES.get(str(result.get("action")))
+    if key is None or result.get("created") is not True:
+        return result
+    name = (result.get("params") or {}).get(key)
+    here = {k: result.get(k) for k in ("status", "device_id", "device_identity")}
+    found: dict[str, Any] | None = None
+    maybe: list[tuple[str, str]] = []
+    for later_id, steps in runs:
+        if later_id == run_id:
+            break
+        for step in steps:
+            action = str(step.get("action"))
+            params = step.get("params") or {}
+            if key not in (_MAKES.get(action), _TAKES.get(action)) or params.get(key) != name:
+                continue
+            if (
+                found is None
+                and action == result["action"] == "create_dhcp_scope"
+                and step.get("status") == "failed"
+                and step.get("device_id") == here["device_id"]
+            ):
+                maybe.append((_range_text(params), str(params.get("subnet") or "")))
+            if not here.items() <= step.items():
+                continue
+            if action in _TAKES:
+                return result  # taken away since, and no run made it again
+            if step.get("created") is not True:
+                found = found or step
+                continue
+            one, other = _told_apart_by(result), _told_apart_by(step)
+            if one and other and one != other:
+                found = None  # another VLAN or server of that name, and what is said of it
+                continue
+            return result if later_id in own else {**result, "made_again": True}
+    if result.get("action") != "create_dhcp_scope":
+        return result
+    if maybe:
+        ranges, nets = ([pair[i] for pair in maybe] for i in (0, 1))
+        result = {**result, "or_ranges": ranges, "or_subnets": nets}
+    if found is None:
+        return result
+    set_last = found.get("params") or {}
+    params = {k: set_last.get(k) or None for k in ("range_start", "range_end")}
+    if set_last.get("subnet"):
+        params["subnet"] = set_last["subnet"]  # OpenWrt keeps a range as an offset in it
+    scope = result.get("scope")
+    return {
+        **result,
+        "params": {**(result.get("params") or {}), **params},
+        **({"scope": {**scope, "range": _range_text(params)}} if isinstance(scope, dict) else {}),
+    }
 
 
 def _made_entry(result: Any) -> dict[str, str] | None:
@@ -742,7 +869,15 @@ class DistributionService:
             note = "; ".join(filter(None, (note, unsent)))
         servers = [s for s in servers if s not in bad_servers and s not in v6]
         lease = lease or _DAY
-        written = await self._scope_written(vlan, gateway)
+        steps = await self._scope_steps(vlan.site_id, vlan.id, gateway)
+        written = _scope_written(steps)
+        # These two do not mark a scope as FreeSDN's, so one that is there with another
+        # range was refused, and a range edited here never got to it (E1603). The others
+        # know their own and change it.
+        vendor = str(getattr(gateway.vendor, "value", gateway.vendor)) if gateway else ""
+        own = _own_range(steps) if vendor in ("pfsense", "openwrt") else None
+        # OpenWrt keeps a range as an offset in its subnet, which may have been edited too.
+        net = (steps[0].get("params") or {}).get("subnet") if own and vendor == "openwrt" else None
         return {
             "range_start": start,
             "range_end": end,
@@ -753,21 +888,23 @@ class DistributionService:
             "lease_time": lease
             if lease != _DAY or written.get("lease_time", lease) != lease
             else None,
+            **({"own_range": own} if own is not None else {}),
+            **({"own_subnet": net} if net else {}),
             "note": note,
         }
 
-    async def _scope_written(
-        self, vlan: CanonicalVLAN, gateway: GatewayConnection | None
-    ) -> dict[str, Any]:
-        """What this VLAN's distributions wrote in the DHCP scope ``gateway`` has for it now,
-        each value as the newest one to send it did (empty: cleared); {} when no record
-        tells, or when the gateway points at another box now.
+    async def _scope_steps(
+        self, site_id: UUID | None, vlan_id: UUID | None, gateway: GatewayConnection | None
+    ) -> list[dict[str, Any]]:
+        """The steps of a VLAN's distributions that made, changed or found the DHCP scope
+        ``gateway`` has for it now, newest first; none when no record tells, or when the
+        gateway points at another box now.
 
         Read back to the removal that took the scope away. That a run was rolled back does
         not say it is gone: ``rollback_executed`` is set when the removal failed too, and a
         rollback leaves a scope an earlier run had made, with what this one wrote in it."""
         if gateway is None:
-            return {}
+            return []
         here = {
             "status": "success",
             "device_id": str(gateway.id),
@@ -778,9 +915,9 @@ class DistributionService:
         runs = await self.db.scalars(
             select(DistributionRecord.step_results)
             .where(
-                DistributionRecord.site_id == vlan.site_id,
+                DistributionRecord.site_id == site_id,
                 DistributionRecord.resource_type == "vlan",
-                DistributionRecord.resource_id == vlan.id,
+                DistributionRecord.resource_id == vlan_id,
                 or_(
                     DistributionRecord.step_results.contains([made]),
                     DistributionRecord.step_results.contains([gone]),
@@ -788,19 +925,50 @@ class DistributionService:
             )
             .order_by(DistributionRecord.started_at.desc().nulls_last())
         )
-        written: dict[str, Any] = {}
+        found: list[dict[str, Any]] = []
         for steps in runs:
             for step in steps:
                 if made.items() <= step.items():
-                    for name in _SCOPE_CLEARS:
-                        value = (step.get("params") or {}).get(name)
-                        if value is not None:
-                            written.setdefault(name, value)
+                    found.append(step)
                 elif gone.items() <= step.items() and not step.get("reason"):
                     # With a ``reason`` it left part of the scope there (RouterOS's network
                     # row, which holds these values).
-                    return written
-        return written
+                    return found
+        return found
+
+    async def _results_to_undo(self, chain: list[DistributionRecord]) -> list[dict[str, Any]]:
+        """The step results of a retry ``chain`` for its undo, each as the VLAN's later runs
+        left what it made (``_as_left``). Refused while one of those has not recorded what it
+        made: it may be what the undo would remove."""
+        results = [
+            (run.id, r) for run in chain for r in (run.step_results or []) if isinstance(r, dict)
+        ]
+        if not any(result.get("created") is True for _, result in results):
+            return [result for _, result in results]
+        begun = func.coalesce(DistributionRecord.started_at, DistributionRecord.created_at)
+        rows = await self.db.execute(
+            select(
+                DistributionRecord.id, DistributionRecord.status, DistributionRecord.step_results
+            )
+            .where(
+                DistributionRecord.site_id == chain[0].site_id,
+                DistributionRecord.resource_type == "vlan",
+                DistributionRecord.resource_id == chain[0].resource_id,
+                DistributionRecord.created_at >= chain[-1].created_at,
+            )
+            .order_by(begun.desc())
+        )
+        own = {run.id for run in chain}
+        runs = rows.tuples().all()
+        if waiting := [str(i) for i, status, _ in runs if status in _UNFINISHED and i not in own]:
+            raise DistributionError(
+                f"A later run for this VLAN ({', '.join(waiting)}) has not recorded yet what it "
+                "made, and this rollback could remove that. If it is running, wait for it; if it "
+                "stopped, FreeSDN rebuilds its results within about half an hour. Try again "
+                "then. Nothing was removed"
+            )
+        since = [(run_id, steps or []) for run_id, _, steps in runs]
+        return [_as_left(result, run_id, since, own) for run_id, result in results]
 
     @staticmethod
     def _reject_unsupported_limbs(limbs: list[SiteRoleAssignment]) -> None:
@@ -1414,6 +1582,7 @@ class DistributionService:
                             if left
                             else {}
                         ),
+                        **({"not_its_own": True} if _left_is_not_its_own(member.result) else {}),
                         "device_identity": (
                             identities.get(key)
                             if identities is not None
@@ -1599,6 +1768,8 @@ class DistributionService:
                     return f"Adapter missing method: {action}"
                 if action == "create_vlan":
                     return await limb_refusal(build_adapter(gw), gw.name, params["vlan_id"])
+                if action in _VLAN_REMOVALS:
+                    return await removal_refusal(build_adapter(gw), gw.name, params)
                 if action in _DHCP_STEPS | _ALIAS_STEPS:
                     return await self._rules_wait(gw, action, params, alias_steps)
                 return None
@@ -1664,6 +1835,10 @@ class DistributionService:
                             cut = await self._cut_off_now(adapter._api, gw, action, params)
                             if cut:
                                 return AdapterResult.fail(cut)
+                        if action in _VLAN_REMOVALS:
+                            stays = await removal_refusal(adapter, gw.name, params, connected=True)
+                            if stays:
+                                return AdapterResult.fail(stays, error_code="CONFLICT")
                         if action == "create_vlan_interface":
                             return await adapter.create_vlan_interface(**params)
                         if action == "create_dhcp_scope":
@@ -1977,7 +2152,8 @@ class DistributionService:
         the same gateway, and only while that gateway is still the device the create
         ran on. Everything else is listed under ``kept``, with why: a create the device
         already had, a DHCP suppression (FreeSDN does not know whether DHCP served the
-        VLAN before), a gateway removed or pointed at other hardware since. ``removed``
+        VLAN before), a thing a later distribution made again (``_as_left``), a gateway
+        removed or pointed at other hardware since. ``removed``
         holds the undo keys an earlier, failed undo already removed. A record from
         before 27.01 does not say what each create made, so nothing is undone from it.
         """
@@ -2112,6 +2288,29 @@ class DistributionService:
                     "real_if": str(scope["real_if"]),
                     "vlan_descr": str(scope["vlan_descr"]),
                 }
+            # A scope is undone while it still hands out the range its create set: one
+            # changed by hand on the gateway was removed and nothing said (E1608). The usual
+            # range, which a VLAN without one gets on OpenWrt, is named too ("-"). A record
+            # without a range names none elsewhere: only what has FreeSDN's name or mark goes.
+            asked = result.get("params") or {}
+            serves = (
+                str(getattr(gw.vendor, "value", gw.vendor))
+                if action == "create_dhcp_scope" and gw is not None
+                else ""
+            )
+            if serves == "openwrt":
+                extra = {"range": _range_text(asked), "subnet": str(asked.get("subnet") or "")}
+            elif serves in ("mikrotik", "opnsense") and _RANGE.fullmatch(_range_text(asked)):
+                extra = {"range": _range_text(asked)}
+            if extra.get("range") and (more := result.get("or_ranges")):
+                net = extra.get("subnet", "")
+                nets = [net, *(result.get("or_subnets") or [net] * len(more))]
+                if serves != "openwrt":  # the others keep the addresses, not an offset
+                    nets = [""] * len(nets)
+                sets = list(dict.fromkeys(zip([extra["range"], *more], nets, strict=True)))
+                extra["range"] = " or ".join(one for one, _ in sets)
+                if len({of for _, of in sets}) > 1:
+                    extra["subnet"] = " or ".join(of for _, of in sets)
             # What is removed: a bridge entry and an L3 interface with the same tag are
             # two things (two runs of a retry chain may have made one each), and so are
             # two bridge entries or two interfaces.
@@ -2136,6 +2335,8 @@ class DistributionService:
                 "device_identity"
             ):
                 reason = "the gateway now points at other hardware"
+            elif result.get("made_again"):
+                reason = _KEPT_MADE_AGAIN
             elif routeros and result.get("made") not in MADE_KINDS:
                 reason = (
                     "it ran before FreeSDN recorded which VLAN interface it made on this "
@@ -2413,7 +2614,7 @@ class DistributionService:
         confirmed: bool = False,
     ) -> DistributionRecord:
         chain = await self._whole_retry_chain(original)
-        results = [r for run in chain for r in (run.step_results or []) if isinstance(r, dict)]
+        results = await self._results_to_undo(chain)
         gw_cache = await self._preload_gateways(results, org_id=original.organization_id)
         plan = self._build_undo_plan(results, gw_cache, removed)
         if retries is not None:
@@ -2436,6 +2637,12 @@ class DistributionService:
         await self._refuse_cutting_off(plan["steps"], original.organization_id, confirmed=confirmed)
         undo_id = uuid4()
         async with self._site_lock(original.site_id, undo_id):
+            # A run that ended between the reading above and the lock can have made it again.
+            if await self._results_to_undo(chain) != results:
+                raise DistributionError(
+                    "Another distribution of this VLAN ended in the meantime. Nothing was "
+                    "removed: try again"
+                )
             undo = await self._committed_record(
                 undo_id,
                 organization_id=original.organization_id,
@@ -2481,11 +2688,15 @@ class DistributionService:
         # same tag, keeps networks it cannot tell from another segment's, the run's own
         # among them. The run read rolled back with its network still there.
         # A retry counts what the removals it retries left too: it skips their deletes
-        # .
+        # What another run made in the meantime is not left of this one: it read
+        # as distributed for good, and the VLAN could not be deleted (review of 12-29).
         left_by_steps = [
             r
             for r in undo.step_results or []
-            if isinstance(r, dict) and r.get("status") == "success" and r.get("reason")
+            if isinstance(r, dict)
+            and r.get("status") == "success"
+            and r.get("reason")
+            and not r.get("not_its_own")
         ] + [
             k
             for k in plan.get("carried_left_in_place") or []

@@ -1516,12 +1516,19 @@ async def reboot_device(
     device_id: UUID,
     db: DBSession,
     current_user: DeviceAdminUser,
+    confirm: bool = False,
 ) -> dict[str, Any]:
     """
     Reboot a network device.
 
     Requires admin permissions. The reboot is executed asynchronously.
     """
+    # As ``POST /devices/{id}/reboot``, which asked while this one just rebooted (E1710).
+    if not confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Rebooting disrupts the device; pass confirm=true to proceed.",
+        )
     service = NetworkDeviceService(db)
 
     try:
@@ -1761,6 +1768,8 @@ async def sync_all_devices(
     # site-limited operator may only sync their granted sites — an unscoped
     # run would push sync against sibling sites they were never granted.
     site_id = _scope_job_site_id(current_user, site_id)
+    # A site that is not there has nothing to sync, and "started" said otherwise (E1708).
+    await _assert_site_in_org(db, site_id, current_user)
     logger.info(
         f"Full sync requested by {current_user.user.email} "
         f"for org {current_user.organization_id}, site {site_id}"

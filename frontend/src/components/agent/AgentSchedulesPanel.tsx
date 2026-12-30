@@ -185,7 +185,7 @@ function HistoryDialog({
                         : '-'}
                     </TableCell>
                     <TableCell className="text-xs">{r.device_count}</TableCell>
-                    <TableCell className="text-xs text-destructive max-w-[200px] truncate">
+                    <TableCell title={r.error_message || undefined} className="min-w-40 max-w-72 text-xs text-destructive whitespace-normal [overflow-wrap:anywhere]">
                       {r.error_message || ''}
                     </TableCell>
                   </TableRow>
@@ -330,10 +330,10 @@ export function AgentSchedulesPanel({ siteId }: Props) {
           <CardTitle className="flex items-center gap-2">
             <Clock className="h-5 w-5 text-primary" />
             {t('AgentSchedulesPanel.title')}
-            <Badge variant="secondary">{schedules.length}</Badge>
+            <Badge variant="secondary">{read.data ? schedules.length : '-'}</Badge>
           </CardTitle>
           <div className="flex items-center gap-2">
-            <Button aria-label={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
+            <Button aria-label={t('agents:rowAction', { action: t('common:refresh'), name: t('AgentSchedulesPanel.title') })} title={t('common:refresh')} variant="outline" size="sm" onClick={() => refetch()}>
               <RefreshCw className="h-4 w-4" />
             </Button>
             <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -531,7 +531,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       variant="ghost"
                       size="icon"
                       onClick={() => setHistoryFor(s)}
-                      aria-label={t('AgentSchedulesPanel.actions.viewHistory')} title={t('AgentSchedulesPanel.actions.viewHistory')}
+                      aria-label={t('agents:rowAction', { action: t('AgentSchedulesPanel.actions.viewHistory'), name: s.name })} title={t('AgentSchedulesPanel.actions.viewHistory')}
                     >
                       <History className="h-4 w-4" />
                     </Button>
@@ -539,7 +539,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       variant="ghost"
                       size="icon"
                       onClick={() => toggleMutation.mutate(s)}
-                      aria-label={s.enabled ? t('AgentSchedulesPanel.actions.disable') : t('AgentSchedulesPanel.actions.enable')}
+                      aria-label={t('agents:rowAction', { action: s.enabled ? t('AgentSchedulesPanel.actions.disable') : t('AgentSchedulesPanel.actions.enable'), name: s.name })}
                       title={s.enabled ? t('AgentSchedulesPanel.actions.disable') : t('AgentSchedulesPanel.actions.enable')}
                     >
                       {s.enabled ? (
@@ -553,7 +553,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       size="icon"
                       disabled={!mayWrite}
                       title={t('AgentSchedulesPanel.actions.delete')}
-                      aria-label={t('AgentSchedulesPanel.actions.delete')}
+                      aria-label={t('deleteNamed', { name: s.name })}
                       onClick={async () => {
                         const ok = await confirm({
                           title: t('AgentSchedulesPanel.confirmDelete', { name: s.name }),

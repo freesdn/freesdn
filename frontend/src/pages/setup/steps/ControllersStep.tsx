@@ -4,13 +4,15 @@
  * FreeSDN - Setup Wizard: Controllers Step
  * Includes site-binding step for mapping Omada sites to FreeSdn sites.
  */
+import { useControllerLogin } from '@/hooks/useControllerLogin';
 import { distinctLabel } from '@/lib/distinctLabel';
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type ControllerType, type ControllerAddRequest, type ControllerTestResult } from '@/lib/setup-api';
 import { sitesApi, getApiErrorMessage } from '@/lib/api';
 import { useLoginToHost } from '@/hooks/useLoginToHost';
-import { controllerAddress } from '../controllerAddress';
+import { connectionReason } from '@/lib/connectionReason';
+import { controllerAddress, exampleAddress } from '../controllerAddress';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -53,6 +55,12 @@ interface RemoteSite {
 
 type FormStep = 'connection' | 'site-binding';
 
+/**
+ * Cameras, phones and phone systems are not controllers: the Cameras and VoIP pages read their own records, so one
+ * added here showed up on neither, and the test of a phone passed without a word to the phone.
+ */
+const OWN_PAGE = new Set(['hikvision', 'onvif', 'freepbx', 'grandstream']);
+
 export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
   const { t } = useTranslation('setup');
   const { siteId, addController, controllersAdded, setAvailableControllerTypes, availableControllerTypes } = useSetupStore();
@@ -90,26 +98,33 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
   const login = useLoginToHost();
   const sendLogin = <T,>(send: (confirmed: boolean) => Promise<T>) => login.send(formData.host, send);
 
+  const loadTypes = useCallback(async () => {
+    setError(null);
+    try {
+      const data = await setupApi.getControllerTypes();
+      setControllerTypes(data);
+      setAvailableControllerTypes(data);
+    } catch (err) {
+      setError(getApiErrorMessage(err, t('ControllersStep.errors.loadTypes')));
+    } finally {
+      setLoading(false);
+    }
+  }, [setAvailableControllerTypes, t]);
+
   useEffect(() => {
-    const loadTypes = async () => {
-      try {
-        const data = await setupApi.getControllerTypes();
-        setControllerTypes(data);
-        setAvailableControllerTypes(data);
-      } catch (_err) {
-        setError(t('ControllersStep.errors.loadTypes'));
-      } finally {
-        setLoading(false);
-      }
-    };
-    
     if (availableControllerTypes.length > 0) {
       setControllerTypes(availableControllerTypes);
       setLoading(false);
     } else {
-      loadTypes();
+      void loadTypes();
     }
-  }, [availableControllerTypes, setAvailableControllerTypes, t]);
+  }, [availableControllerTypes, loadTypes]);
+
+  const openForm = () => {
+    setShowForm(true);
+    // The first read failed: the form had an empty list of types and no way to ask again.
+    if (controllerTypes.length === 0) void loadTypes();
+  };
 
   // Load FreeSdn sites for the binding step
   useEffect(() => {
@@ -159,6 +174,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     formChanges.current += 1;
   };
 
+  const vendorLogin = useControllerLogin(formData.adapter_id);
   const isCloudMode = formData.connection_mode === 'cloud';
   const showCloudToggle = formData.adapter_id === 'omada';
   const supportsMultiSite = formData.adapter_id === 'omada';
@@ -191,7 +207,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
       setTestResult(result);
 
       if (!result.success) {
-        setError(result.error || t('ControllersStep.errors.connectionTestFailed'));
+        setError(connectionReason(t, result.error || t('ControllersStep.errors.connectionTestFailed'), formData.adapter_id));
       }
     } catch (err: unknown) {
       if (tested !== formChanges.current) return;
@@ -418,7 +434,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
-                        {(controllerTypes ?? []).map((type) => (
+                        {(controllerTypes ?? []).filter((type) => !OWN_PAGE.has(type.adapter_id)).map((type) => (
                           <SelectItem key={type.adapter_id} value={type.adapter_id}>
                             <div className="flex flex-col">
                               <span>{type.name}</span>
@@ -428,9 +444,9 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         ))}
                       </SelectContent>
                     </Select>
-                    {selectedType && (
-                      <p className="text-xs text-muted-foreground">{selectedType.description}</p>
-                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {selectedType ? selectedType.description : t('ControllersStep.fields.controllerTypeHint')}
+                    </p>
                   </div>
 
                   {/* Connection Mode Toggle (Omada cloud support) */}
@@ -492,25 +508,28 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         <Input inputMode="url" verbatim
                           aria-required="true"
                           id="host"
-                          placeholder="https://192.168.1.1:8043"
+                          aria-describedby={vendorLogin.port ? 'controller-port-hint' : undefined}
+                          placeholder={exampleAddress(formData.adapter_id)}
                           value={formData.host}
                           onChange={(e) => handleChange('host', e.target.value)}
                         />
+                        {vendorLogin.port && <p id="controller-port-hint" className="text-xs text-muted-foreground">{vendorLogin.port}</p>}
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div className="space-y-2">
-                          <Label htmlFor="username">{t('ControllersStep.fields.username')}</Label>
+                          <Label htmlFor="username">{vendorLogin.user ?? t('ControllersStep.fields.username')}</Label>
                           <Input
                             aria-required="true"
                             id="username"
-                            placeholder={t('ControllersStep.fields.usernamePlaceholder')}
+                            aria-describedby={vendorLogin.hint ? 'controller-login-hint' : undefined}
+                            placeholder={vendorLogin.user ? undefined : t('ControllersStep.fields.usernamePlaceholder')}
                             value={formData.username}
                             onChange={(e) => handleChange('username', e.target.value)}
                           />
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="password">{t('ControllersStep.fields.password')}</Label>
+                          <Label htmlFor="password">{vendorLogin.secret ?? t('ControllersStep.fields.password')}</Label>
                           <Input
                             aria-required="true"
                             id="password"
@@ -522,6 +541,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                           />
                         </div>
                       </div>
+                      {vendorLogin.hint && <p id="controller-login-hint" className="text-xs text-muted-foreground">{vendorLogin.hint}</p>}
                     </>
                   )}
 
@@ -598,7 +618,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
 
                   {/* Test Result */}
                   {testResult && (
-                    <div className={`p-3 rounded-lg ${
+                    <div role={testResult.success ? 'status' : 'alert'} className={`p-3 rounded-lg ${
                       testResult.success 
                         ? 'bg-success/10 border border-success/20' 
                         : 'bg-destructive/10 border border-destructive/20'
@@ -612,7 +632,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                         <span className={testResult.success ? 'text-success' : 'text-destructive'}>
                           {testResult.success
                             ? t('ControllersStep.testSuccess', { count: testResult.devices_found })
-                            : testResult.error}
+                            : connectionReason(t, testResult.error || t('ControllersStep.errors.connectionTestFailed'), formData.adapter_id)}
                         </span>
                       </div>
                     </div>
@@ -620,7 +640,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
 
                   {/* A failed test shows its own message above. */}
                   {error && (!testResult || testResult.success) && (
-                    <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
+                    <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
                       <p className="text-destructive text-sm whitespace-pre-line">{error}</p>
                     </div>
                   )}
@@ -714,7 +734,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                   )}
 
                   {error && (
-                    <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
+                    <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
                       <p className="text-destructive text-sm whitespace-pre-line">{error}</p>
                     </div>
                   )}
@@ -751,7 +771,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                 ? t('ControllersStep.empty.addAnother')
                 : t('ControllersStep.empty.none')}
             </p>
-            <Button onClick={() => setShowForm(true)}>
+            <Button onClick={openForm}>
               <Plus className="mr-2 h-4 w-4" />
               {t('ControllersStep.actions.addController')}
             </Button>

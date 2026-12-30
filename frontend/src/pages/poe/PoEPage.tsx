@@ -25,7 +25,7 @@ import {
   Info,
 } from 'lucide-react';
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
-import { ViewOnlyNote } from '@/components/auth/writeAccess';
+import { ViewOnlyNote, useMayWrite } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
@@ -157,15 +157,17 @@ const getModeLabel = (t: TFunc, mode: string | null) => {
 };
 
 /** Watts, or "-" when the switch did not report them: "0.0W" would be a reading. */
-const watts = (value: number | null | undefined) => (value == null ? '-' : `${formatDecimal(value, 1)}W`);
+const watts = (value: number | null | undefined) => (value == null ? '-' : `${formatDecimal(value, 1)} W`);
 
 /** The browser's IANA time zone. */
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 export default function PoEPage() {
   const { t } = useTranslation('poe');
-  // The server's own rule for every change here (poe.py, _require_admin): a role, not a permission.
-  const mayWrite = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
+  // The server's rules (poe.py): a port takes network:write at its site, as on the switch page; a schedule may name
+  // ports of every site and stays with the organization's administrators.
+  const mayWrite = useMayWrite('network:write');
+  const maySchedule = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
   const toast = useToastHelpers();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -186,6 +188,7 @@ export default function PoEPage() {
     data: switches,
     isLoading: switchesLoading,
     isError: isErrorSwitches,
+    error: switchesError,
     refetch: refetchSwitches
   } = useQuery({
     queryKey: ['poe-switches', { siteId: selectedSiteId }],
@@ -201,6 +204,7 @@ export default function PoEPage() {
     data: ports,
     isLoading: portsLoading,
     isError: isErrorPorts,
+    error: portsError,
     refetch: refetchPorts
   } = useQuery({
     queryKey: ['poe-ports', selectedDevice, { siteId: selectedSiteId }],
@@ -219,6 +223,7 @@ export default function PoEPage() {
     data: schedules,
     isLoading: schedulesLoading,
     isError: isErrorSchedules,
+    error: schedulesError,
     refetch: refetchSchedules
   } = useQuery({
     queryKey: ['poe-schedules', { siteId: selectedSiteId }],
@@ -522,7 +527,7 @@ export default function PoEPage() {
         <ViewOnlyNote show={!mayWrite} />
 
         {hasQueryError && (
-          <Card className="border-destructive">
+          <Card role="alert" className="border-destructive">
             <CardContent noOffset className="p-4 flex items-center gap-3">
               <AlertTriangle className="h-5 w-5 text-destructive" />
               <span className="text-sm">{t('PoEPage.errors.partialLoad')}</span>
@@ -611,7 +616,7 @@ export default function PoEPage() {
               <RefreshCw className="h-8 w-8 animate-spin text-muted-foreground" />
             </div>
           ) : devices.length === 0 && isErrorSwitches ? (
-            <ErrorState onRetry={() => void refetchSwitches()} variant="card" />
+            <ErrorState error={switchesError} onRetry={() => void refetchSwitches()} variant="card" />
           ) : devices.length === 0 ? (
             <EmptyState
               icon={Power}
@@ -637,9 +642,9 @@ export default function PoEPage() {
                 })}
               >
                 <CardHeader className="pb-2">
-                  <div className="flex items-center justify-between">
-                    <CardTitle className="text-lg">{device.device_name}</CardTitle>
-                    {device.model && <Badge variant="outline">{device.model}</Badge>}
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="min-w-0 break-words text-lg">{device.device_name}</CardTitle>
+                    {device.model && <Badge variant="outline" className="shrink-0">{device.model}</Badge>}
                   </div>
                   <CardDescription>
                     {t('PoEPage.devices.card.portsSummary', {
@@ -655,7 +660,7 @@ export default function PoEPage() {
                       <div className="flex items-center justify-between text-sm mb-1">
                         <span>{t('PoEPage.devices.card.powerUsage')}</span>
                         <span className="font-medium">
-                          {watts(device.power_used)} / {device.power_budget == null ? '-' : `${device.power_budget}W`}
+                          {watts(device.power_used)} / {device.power_budget == null ? '-' : `${device.power_budget} W`}
                         </span>
                       </div>
                       {device.power_percentage != null && (
@@ -670,8 +675,8 @@ export default function PoEPage() {
                       )}
                     </div>
 
-                    {/* Port Stats */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-center">
+                    {/* Port Stats: a long label ("Deshabilitados") takes the room it needs */}
+                    <div className="grid grid-cols-2 md:flex md:flex-wrap md:[&>*]:flex-1 gap-2 text-center">
                       <div className="bg-muted rounded-md p-2">
                         <div className="text-lg font-bold text-success">{device.active_poe_ports}</div>
                         <div className="text-xs text-muted-foreground">{t('PoEPage.devices.card.active')}</div>
@@ -730,7 +735,7 @@ export default function PoEPage() {
                 value={selectedDevice || 'all'}
                 onValueChange={(v) => setSelectedDevice(v === 'all' ? null : v)}
               >
-                <SelectTrigger aria-label={t('common:filterLabels.device')} className="w-auto min-w-[192px] max-w-[280px]">
+                <SelectTrigger aria-label={t('common:filterLabels.device')} className="w-full sm:w-auto sm:min-w-[192px] sm:max-w-[280px]">
                   <SelectValue placeholder={t('PoEPage.ports.allDevicesPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -785,6 +790,12 @@ export default function PoEPage() {
 
           {/* Ports Table */}
           <Card>
+            {/* Beside the table, not in it: the table is wider than a phone, and its middle is off the screen. */}
+            {filteredPorts.length === 0 && !portsLoading ? (
+              isErrorPorts
+                ? <ErrorState error={portsError} onRetry={() => void refetchPorts()} />
+                : <DefaultEmptyState searchQuery={searchQuery} itemName={t('PoEPage.ports.itemName')} />
+            ) : (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -806,17 +817,6 @@ export default function PoEPage() {
                     </TableCell>
                   </TableRow>
                 )}
-                {filteredPorts.length === 0 && !portsLoading && (
-                  <TableRow>
-                    <TableCell colSpan={bulkSelectMode ? 8 : 7}>
-                      {isErrorPorts ? (
-                        <ErrorState variant="compact" onRetry={() => void refetchPorts()} />
-                      ) : (
-                        <DefaultEmptyState searchQuery={searchQuery} itemName={t('PoEPage.ports.itemName')} />
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )}
                 {filteredPorts.map((port) => (
                   <TableRow key={port.port_id}>
                     {bulkSelectMode && (
@@ -835,7 +835,7 @@ export default function PoEPage() {
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <div className={`h-2 w-2 rounded-full ${getStatusColor(port.poe_status)}`} />
-                        <span>
+                        <span className="break-keep">
                           {t(`PoEPage.ports.statuses.${port.poe_status}`, { defaultValue: humanizeValue(String(port.poe_status)) })}
                         </span>
                       </div>
@@ -848,12 +848,12 @@ export default function PoEPage() {
                         <TooltipProvider>
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <div tabIndex={0} className="flex items-center gap-2">
+                              <div tabIndex={0} className="flex items-center gap-2 whitespace-nowrap">
                                 <Zap className="h-4 w-4 text-warning" />
                                 <span>{watts(port.power_draw)}</span>
                                 {port.power_limit != null && (
                                   <span className="text-muted-foreground">
-                                    / {port.power_limit}W
+                                    / {port.power_limit} W
                                   </span>
                                 )}
                               </div>
@@ -882,7 +882,7 @@ export default function PoEPage() {
                       {showPoeControls ? (
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
+                            <Button aria-label={t('PoEPage.ports.menuFor', { name: `${port.port_name} ${port.device_name}` })} variant="ghost" size="icon">
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -931,6 +931,7 @@ export default function PoEPage() {
                 ))}
               </TableBody>
             </Table>
+            )}
           </Card>
               </div>
             ),
@@ -940,8 +941,11 @@ export default function PoEPage() {
             label: t('PoEPage.tabs.schedules'),
             content: (
               <div className="space-y-4">
-          <div className="flex justify-end">
-            <Button onClick={handleScheduleOpenCreate} disabled={!mayWrite || !showPoeControls}>
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {mayWrite && !maySchedule && (
+              <p className="mr-auto text-sm text-muted-foreground">{t('PoEPage.schedules.adminsOnly')}</p>
+            )}
+            <Button onClick={handleScheduleOpenCreate} disabled={!maySchedule || !showPoeControls}>
               <Plus className="mr-2 h-4 w-4" />
               {t('PoEPage.schedules.create')}
             </Button>
@@ -961,7 +965,7 @@ export default function PoEPage() {
                       <Switch
                         aria-label={t('common:enableNamed', { name: schedule.name })}
                         checked={schedule.enabled}
-                        disabled={!mayWrite || !showPoeControls}
+                        disabled={!maySchedule || !showPoeControls}
                         onCheckedChange={(checked) => handleScheduleToggle(schedule, checked)}
                       />
                       <div>
@@ -970,13 +974,13 @@ export default function PoEPage() {
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" disabled={!showPoeControls}>
+                        <Button aria-label={t('PoEPage.schedules.menuFor', { name: schedule.name })} variant="ghost" size="icon" disabled={!showPoeControls}>
                           <MoreVertical className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                          disabled={!mayWrite || !showPoeControls}
+                          disabled={!maySchedule || !showPoeControls}
                           onClick={() => handleScheduleOpenEdit(schedule)}
                         >
                           <Edit className="mr-2 h-4 w-4" />
@@ -984,7 +988,7 @@ export default function PoEPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           className="text-destructive"
-                          disabled={!mayWrite || !showPoeControls}
+                          disabled={!maySchedule || !showPoeControls}
                           onClick={() => handleScheduleDelete(schedule)}
                         >
                           <Trash2 className="mr-2 h-4 w-4" />
@@ -1040,7 +1044,7 @@ export default function PoEPage() {
             ))}
 
             {poeSchedulesList.length === 0 && isErrorSchedules && (
-              <ErrorState onRetry={() => void refetchSchedules()} variant="card" />
+              <ErrorState error={schedulesError} onRetry={() => void refetchSchedules()} variant="card" />
             )}
             {poeSchedulesList.length === 0 && !isErrorSchedules && (
               <Card>
@@ -1053,7 +1057,7 @@ export default function PoEPage() {
                       : poeDisabledReason || t('PoEPage.schedules.empty.notSupported')
                   }
                   action={
-                    mayWrite && showPoeControls
+                    maySchedule && showPoeControls
                       ? {
                           label: t('PoEPage.schedules.create'),
                           icon: Plus,
@@ -1095,7 +1099,7 @@ export default function PoEPage() {
               hint={t('PoEPage.portDialog.shownOnly')}
               facts={[[
                 t('PoEPage.portDialog.powerLimit'),
-                selectedPort?.power_limit != null ? `${selectedPort.power_limit}W` : t('PoEPage.portDialog.notReported'),
+                selectedPort?.power_limit != null ? `${selectedPort.power_limit} W` : t('PoEPage.portDialog.notReported'),
               ]]}
             />
           </div>

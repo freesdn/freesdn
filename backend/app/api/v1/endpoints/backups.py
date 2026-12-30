@@ -35,7 +35,7 @@ from fastapi import (
 )
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
@@ -56,8 +56,10 @@ from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
 from app.models.core import Site
-from app.modules.backup.models import Backup
+from app.models.devices import Device
+from app.modules.backup.models import Backup, StorageLocation
 from app.schemas.backup import (
+    BACKUP_TYPES,
     BackupCreate,
     BackupListResponse,
     BackupManifestPreview,
@@ -170,7 +172,7 @@ def _scope_rows_to_grants(user: Any, rows: Any) -> list[Any]:
 
 async def _assert_storage_in_org(
     session: AsyncSession, storage_location_id: Any, org_id: UUID
-) -> None:
+) -> StorageLocation | None:
     """Reject a caller-supplied storage_location_id outside the caller's org.
 
     the backup create/schedule paths previously validated only
@@ -181,10 +183,59 @@ async def _assert_storage_in_org(
     run-time failure (and mirrors the storage GET/PATCH/DELETE guards).
     """
     if storage_location_id is None:
-        return
+        return None
     loc = await BackupService(session).get_storage_location(storage_location_id)
     if not loc or loc.organization_id != org_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
+    return loc
+
+
+async def _type_of_storage(
+    session: AsyncSession, sent: str | None, storage_location_id: Any, org_id: UUID
+) -> str | None:
+    """The storage type a backup is kept under: that of its location (E1678).
+
+    "s3" with a location on this server's own disk was saved, and shown as a copy off-site.
+    ``sent`` is None when the caller named no type.
+    """
+    location = await _assert_storage_in_org(session, storage_location_id, org_id)
+    if location is None:
+        return sent
+    if sent not in (None, location.storage_type):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"The storage location {location.name} has the type {location.storage_type}, "
+            f"not {sent}. Choose a location of that type, or leave the type out.",
+        )
+    return location.storage_type
+
+
+async def _assert_devices_at_site(
+    session: AsyncSession,
+    device_ids: list[UUID] | None,
+    site_id: UUID | None,
+    org_id: UUID,
+    *,
+    one_is_enough: bool = False,
+) -> None:
+    """Refuse devices that the backup would not find: it ended as completed without them
+    (E1678). ``one_is_enough``: for a backup that is made now, which says itself how many
+    were not found."""
+    if not device_ids:
+        return
+    found = select(func.count(Device.id)).where(
+        Device.id.in_(device_ids),
+        Device.deleted_at.is_(None),
+        Device.site_id.in_(_org_site_filter(org_id)),
+    )
+    if site_id:
+        found = found.where(Device.site_id == site_id)
+    needed = 1 if one_is_enough else len(set(device_ids))
+    if (await session.scalar(found) or 0) < needed:
+        where = " at this site" if site_id else ""
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"One or more of the chosen devices were not found{where}"
+        )
 
 
 def _safe_download_filename(name: str | None, fallback: str) -> str:
@@ -639,7 +690,11 @@ async def create_schedule(
         site = await session.get(Site, dump["site_id"])
         if not site or site.organization_id != org_id or site.deleted_at is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found")
-    await _assert_storage_in_org(session, dump.get("storage_location_id"), org_id)
+    await _assert_devices_at_site(session, data.device_ids, data.site_id, org_id)
+    if data.storage_location_id is not None:
+        dump["storage_type"] = await _type_of_storage(
+            session, dump.get("storage_type"), data.storage_location_id, org_id
+        )
     dump["organization_id"] = org_id
     await _record(
         session,
@@ -673,7 +728,22 @@ async def update_schedule(
         site = await session.get(Site, updates["site_id"])
         if not site or site.organization_id != org_id or site.deleted_at is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
-    await _assert_storage_in_org(session, updates.get("storage_location_id"), org_id)
+    # What the row already has may be sent back as it is, also when it is refused today.
+    if updates.get("backup_type") not in (None, existing.backup_type, *BACKUP_TYPES):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Unknown backup type. Use one of: {', '.join(BACKUP_TYPES)}.",
+        )
+    devices = updates.get("device_ids", existing.device_ids) or []
+    site_id = updates.get("site_id", existing.site_id)
+    if site_id != existing.site_id or {str(v) for v in devices} != set(existing.device_ids or []):
+        await _assert_devices_at_site(session, devices, site_id, org_id)
+    stored = existing.storage_type, existing.storage_location_id
+    location_id = updates.get("storage_location_id", existing.storage_location_id)
+    if (updates.get("storage_type") or stored[0], location_id) != stored and location_id:
+        updates["storage_type"] = await _type_of_storage(
+            session, updates.get("storage_type"), location_id, org_id
+        )
     await _record(
         session,
         current_user,
@@ -720,7 +790,9 @@ async def delete_schedule(
 
 
 class ToggleBody(BaseModel):
-    is_enabled: bool = True
+    # Needed: a body that named the state otherwise ({"enabled": false}) was answered with
+    # "ok" and switched the schedule on (E1738).
+    is_enabled: bool
 
 
 @router.post("/schedules/{schedule_id}/toggle")
@@ -973,11 +1045,28 @@ async def create_backup(
         site = await session.get(Site, data.site_id)
         if not site or site.organization_id != org_id or site.deleted_at is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found")
-    await _assert_storage_in_org(session, data.storage_location_id, org_id)
+    # "Run now" of a schedule sends the devices it was saved with, and one of them can be
+    # deleted or moved by now: its own runs go on without that one (E1734).
+    await _assert_devices_at_site(
+        session, data.device_ids, data.site_id, org_id, one_is_enough=True
+    )
+    sent_type = data.storage_type if "storage_type" in data.model_fields_set else None
+    if sent_type and data.storage_location_id:
+        # It sends the type of the schedule as well, which may be from before E1678, or from
+        # before the location got another one. Its own runs take the type of the location.
+        saved = await BackupService(session).list_schedules(organization_id=org_id)
+        if (sent_type, data.storage_location_id) in {
+            (row.storage_type, row.storage_location_id) for row in saved
+        }:
+            sent_type = None
+    storage_type = (
+        await _type_of_storage(session, sent_type, data.storage_location_id, org_id)
+        or data.storage_type
+    )
 
     try:
         # Before a vault's one-time permission is used up or a failed row is written.
-        require_storage_location(data.storage_type, data.storage_location_id)
+        require_storage_location(storage_type, data.storage_location_id)
         if data.include_secrets:
             _browser_context(request, current_user)
         await _record(
@@ -988,7 +1077,7 @@ async def create_backup(
             name=data.name,
             site_id=data.site_id,
             full=data.include_secrets,
-            storage_type=data.storage_type,
+            storage_type=storage_type,
         )
         if data.include_secrets:
             return await create_confirmed_vault(session, request, current_user, data)
@@ -1003,7 +1092,7 @@ async def create_backup(
             include_ssids=data.include_ssids,
             include_users=data.include_users,
             include_automation=data.include_automation,
-            storage_type=data.storage_type,
+            storage_type=storage_type,
             storage_location_id=data.storage_location_id,
             is_encrypted=data.is_encrypted,
             include_secrets=data.include_secrets,

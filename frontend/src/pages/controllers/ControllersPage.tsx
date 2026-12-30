@@ -16,6 +16,7 @@
  */
 
 import { hostPort } from '@/lib/hostUrl';
+import { connectionReason } from '@/lib/connectionReason';
 import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -51,16 +52,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { SearchBar } from '@/components/ui/search-bar';
 import {
   Select,
@@ -84,7 +75,9 @@ import {
   EditControllerModal,
   DeleteControllerDialog,
 } from '@/components/controllers';
+import { useConfirm } from '@/hooks';
 import { useToast } from '@/hooks/use-toast';
+import { failureText } from '@/hooks/useBulkRun';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { everyController } from '@/lib/api/everyRow';
 import { formatUnit } from '@/lib/duration';
@@ -93,7 +86,8 @@ import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
 import { deviceCounts } from '@/lib/deviceCounts';
-import { isPbxPair } from '@/lib/pbxPair';
+import { keepPhrases } from '@/lib/phrases';
+import { isManagedUnderVoip, isPbxPair } from '@/lib/pbxPair';
 
 // ───────────────────────────────────────────────────────────────────
 // Types
@@ -144,6 +138,7 @@ export default function ControllersPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const confirm = useConfirm();
   // The server's own rules (controllers.py); a sync and a test also take controller:update.
   const mayCreate = useMayWrite('controller:create');
   const mayUpdate = useMayWrite('controller:update');
@@ -156,7 +151,6 @@ export default function ControllersPage() {
   const [editController, setEditController] = useState<Controller | null>(null);
   const [deleteController, setDeleteController] = useState<Controller | null>(null);
   const [selectedControllers, setSelectedControllers] = useState<Controller[]>([]);
-  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
@@ -249,7 +243,7 @@ export default function ControllersPage() {
       const response = await controllersApi.test(id);
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: (data, id) => {
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       const details = data.details;
       const latency = details?.latency_ms != null ? formatUnit(details.latency_ms, 'millisecond') : '';
@@ -263,7 +257,7 @@ export default function ControllersPage() {
       } else {
         toast({
           title: t('ControllersPage.toast.connectionFailed.title'),
-          description: data.error || data.message || t('ControllersPage.toast.connectionFailed.description'),
+          description: connectionReason(t, data.error || data.message || t('ControllersPage.toast.connectionFailed.description'), allControllers.find((c) => c.id === id)?.controller_type),
           variant: 'destructive',
         });
       }
@@ -279,21 +273,21 @@ export default function ControllersPage() {
   });
 
   const bulkSyncMutation = useMutation({
-    mutationFn: async ({ ids, skipped, pbx }: { ids: string[]; skipped: number; pbx: number }) => {
+    mutationFn: async ({ chosen, skipped, pbx }: { chosen: Controller[]; skipped: number; pbx: number }) => {
       // allSettled never rejects: the results are read, or a run in which every request failed reads as started.
       const results = await Promise.allSettled(
-        ids.map((id) => controllersApi.sync(id)),
+        chosen.map((c) => controllersApi.sync(c.id)),
       );
-      const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      const failedIds = chosen.filter((_, i) => results[i].status === 'rejected').map((c) => c.id);
       return {
-        succeeded: results.length - failures.length,
-        failedIds: ids.filter((_, i) => results[i].status === 'rejected'),
-        reason: failures.length > 0 ? getApiErrorMessage(failures[0].reason, '') : '',
+        succeeded: results.length - failedIds.length,
+        failedIds,
+        reasons: failureText(chosen, results, (c) => c.name),
         skipped,
         pbx,
       };
     },
-    onSuccess: ({ succeeded, failedIds, reason, skipped, pbx }) => {
+    onSuccess: ({ succeeded, failedIds, reasons, skipped, pbx }) => {
       const failed = failedIds.length;
       const leftOut = [
         skipped > 0 ? t('ControllersPage.toast.bulkSyncLeftOut', { skipped }) : '',
@@ -309,7 +303,7 @@ export default function ControllersPage() {
           title: t(succeeded === 0
             ? 'ControllersPage.toast.bulkSyncFailed.title'
             : 'ControllersPage.toast.bulkSyncPartial.title'),
-          description: [t('ControllersPage.toast.bulkSyncPartial.description', { succeeded, failed }), leftOut, reason].filter(Boolean).join(' '),
+          description: [t('ControllersPage.toast.bulkSyncPartial.description', { succeeded, failed }), leftOut, reasons].filter(Boolean).join('\n'),
           variant: 'destructive',
         });
       }
@@ -320,18 +314,18 @@ export default function ControllersPage() {
   });
 
   const bulkDeleteMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
+    mutationFn: async (chosen: Controller[]) => {
       const results = await Promise.allSettled(
-        ids.map((id) => controllersApi.delete(id)),
+        chosen.map((c) => controllersApi.delete(c.id)),
       );
-      const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      const failedIds = chosen.filter((_, i) => results[i].status === 'rejected').map((c) => c.id);
       return {
-        succeeded: results.length - failures.length,
-        failedIds: ids.filter((_, i) => results[i].status === 'rejected'),
-        reason: failures.length > 0 ? getApiErrorMessage(failures[0].reason, '') : '',
+        succeeded: results.length - failedIds.length,
+        failedIds,
+        reasons: failureText(chosen, results, (c) => c.name),
       };
     },
-    onSuccess: ({ succeeded, failedIds, reason }) => {
+    onSuccess: ({ succeeded, failedIds, reasons }) => {
       const failed = failedIds.length;
       forgetControllerLists(queryClient);
       setSelectedControllers((prev) => prev.filter((c) => failedIds.includes(c.id)));
@@ -340,7 +334,7 @@ export default function ControllersPage() {
           title: t(succeeded === 0
             ? 'ControllersPage.toast.bulkDelete.failedTitle'
             : 'ControllersPage.toast.bulkDelete.partialTitle'),
-          description: `${t('ControllersPage.toast.bulkDelete.counts', { succeeded, failed })} ${reason}`.trim(),
+          description: `${t('ControllersPage.toast.bulkDelete.counts', { succeeded, failed })}\n${reasons}`,
           variant: 'destructive',
         });
       } else {
@@ -361,15 +355,22 @@ export default function ControllersPage() {
     [navigate],
   );
   const handleBulkSync = useCallback(() => {
-    // The server refuses to sync a disabled one and a PBX's row, so they are left out, and said, as in useSyncAllControllers.
-    const pbx = selectedControllers.filter(isPbxPair).length;
-    const ids = selectedControllers.filter((c) => c.is_active && !isPbxPair(c)).map((c) => c.id);
-    bulkSyncMutation.mutate({ ids, pbx, skipped: selectedControllers.length - pbx - ids.length });
+    // The server refuses to sync a disabled one and what VoIP manages, so they are left out, and said, as in useSyncAllControllers.
+    const pbx = selectedControllers.filter(isManagedUnderVoip).length;
+    const chosen = selectedControllers.filter((c) => c.is_active && !isManagedUnderVoip(c));
+    bulkSyncMutation.mutate({ chosen, pbx, skipped: selectedControllers.length - pbx - chosen.length });
   }, [selectedControllers, bulkSyncMutation]);
-  const handleConfirmBulkDelete = useCallback(() => {
-    bulkDeleteMutation.mutate(selectedControllers.map((c) => c.id));
-    setBulkDeleteOpen(false);
-  }, [selectedControllers, bulkDeleteMutation]);
+  const handleBulkDelete = async () => {
+    const chosen = selectedControllers;
+    const yes = await confirm({
+      title: t('ControllersPage.bulkDeleteDialog.title', { count: chosen.length }),
+      description: t('ControllersPage.bulkDeleteDialog.body'),
+      items: chosen.map((c) => c.name),
+      confirmLabel: t('common:delete'),
+      destructive: true,
+    });
+    if (yes) bulkDeleteMutation.mutate(chosen);
+  };
   const handleExport = useCallback(() => {
     const headers = [
       'name',
@@ -477,9 +478,13 @@ export default function ControllersPage() {
           {isPbxPair(row) && (
             <span className="text-xs text-muted-foreground">{t('ControllersPage.status.managedUnderVoip')}</span>
           )}
+          {/* Nobody asks it again: a controller off for weeks still read "Connected" with nothing beside it. */}
+          {row.is_active && !row.sync_enabled && !isPbxPair(row) && (
+            <span className="max-w-64 whitespace-normal text-xs text-muted-foreground">{t('ControllersPage.status.autoSyncOff')}</span>
+          )}
           {/* It answers, and the last sync did not read everything. */}
           {row.status === 'connected' && row.last_error && (
-            <span className="max-w-64 whitespace-normal text-xs text-warning">{row.last_error}</span>
+            <span className="max-w-64 whitespace-normal text-xs text-warning">{connectionReason(t, row.last_error, row.controller_type)}</span>
           )}
         </div>
       ),
@@ -501,21 +506,8 @@ export default function ControllersPage() {
               {total}
             </span>
             {total > 0 && (
-              <div className="flex gap-1 text-xs" title={split}>
-                <span className="sr-only">{split}</span>
-                <span aria-hidden="true" className="text-success font-medium">{online}</span>
-                <span aria-hidden="true" className="text-muted-foreground">/</span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'font-medium',
-                    notOnline > 0 ? 'text-warning' : 'text-muted-foreground',
-                  )}
-                >
-                  {notOnline}
-                </span>
-                {unknown > 0 && <span aria-hidden="true" className="text-muted-foreground">/ {unknown}</span>}
-              </div>
+              // In words: "33 / 2" told its meaning by colour alone.
+              <span className={cn('min-w-20 text-xs', notOnline > 0 ? 'text-warning' : 'text-muted-foreground')}>{keepPhrases(split)}</span>
             )}
           </div>
         );
@@ -778,6 +770,7 @@ export default function ControllersPage() {
         searchable={false}
         itemName={t('ControllersPage.itemNamePlural')}
         getRowId={(row) => row.id}
+        getRowLabel={(row) => row.name}
       />
 
       {/* Bulk Actions · floating dark pill */}
@@ -791,7 +784,7 @@ export default function ControllersPage() {
             icon: RefreshCw,
             disabled:
               !selectedControllers.every((c) => mayWriteAt('controller:update', c.site_id))
-              || !selectedControllers.some((c) => c.is_active && !isPbxPair(c))
+              || !selectedControllers.some((c) => c.is_active && !isManagedUnderVoip(c))
               || bulkSyncMutation.isPending,
             onClick: handleBulkSync,
           },
@@ -800,10 +793,15 @@ export default function ControllersPage() {
             icon: Trash2,
             variant: 'destructive',
             disabled: !selectedControllers.every((c) => mayWriteAt('controller:delete', c.site_id)) || bulkDeleteMutation.isPending,
-            onClick: () => setBulkDeleteOpen(true),
+            onClick: () => void handleBulkDelete(),
           },
         ]}
-      />
+      >
+        {((mayUpdate && !selectedControllers.every((c) => mayWriteAt('controller:update', c.site_id)))
+          || (mayDelete && !selectedControllers.every((c) => mayWriteAt('controller:delete', c.site_id)))) && (
+          <span className="px-2 text-xs max-sm:whitespace-normal">{t('ControllersPage.bulkActions.notAll')}</span>
+        )}
+      </BulkActionsBar>
 
       {/* Modals */}
       <AddControllerModal open={isAddModalOpen} onOpenChange={setIsAddModalOpen} />
@@ -823,27 +821,6 @@ export default function ControllersPage() {
           });
         }}
       />
-
-      {/* Bulk delete confirmation */}
-      <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('ControllersPage.bulkDeleteDialog.title', { count: selectedControllers.length })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{t('ControllersPage.bulkDeleteDialog.body')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('cancel', { ns: 'common' })}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleConfirmBulkDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {t('delete', { ns: 'common' })}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

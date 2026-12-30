@@ -19,7 +19,7 @@
     "stats": {
       "totalPower": {
         "title": "总功率",
-        "description": "共 {{budget}}W（{{percent}}%）",
+        "description": "共 {{budget}} W（{{percent}}%）",
         "answered_other": "已读取 {{answered}}/{{total}} 台 PoE 交换机"
       },
       "activePorts": {
@@ -104,6 +104,7 @@
         "class": "等级：{{value}}",
         "voltage": "电压：{{value}}V"
       },
+      "menuFor": "{{name}} 的操作",
       "menu": {
         "configure": "配置",
         "powerCycle": "重新上电",
@@ -114,6 +115,7 @@
     },
     "schedules": {
       "create": "创建计划",
+      "menuFor": "{{name}} 的操作",
       "menu": {
         "edit": "编辑",
         "delete": "删除"
@@ -127,7 +129,7 @@
         "action": "操作：",
         "actionValue": "{{action}} PoE",
         "time": "时间：",
-        "days": "日期：",
+        "days": "星期：",
         "affects": "影响：",
         "affectsValue": "{{count}} 个端口",
         "lastRun": "上次运行：{{time}}"
@@ -150,7 +152,8 @@
         "title": "删除 PoE 计划“{{name}}”？",
         "body": "FreeSDN 将不再按此计划开关这些端口。被该计划关闭的端口会很快恢复供电。",
         "action": "删除计划"
-      }
+      },
+      "adminsOnly": "只有组织管理员可以更改计划：计划可能包含任何站点的端口。"
     },
     "portDialog": {
       "shownOnly": "FreeSDN 无法更改此项。请在控制器上设置。",
@@ -187,7 +190,7 @@
       },
       "startTime": "开始时间",
       "endTime": "结束时间",
-      "days": "日期",
+      "days": "星期",
       "dayInitials": {
         "mon": "一",
         "tue": "二",
@@ -203,8 +206,8 @@
     "toast": {
       "updated": "PoE 设置已更新",
       "updateFailed": "更新 PoE 失败",
-      "reset": "已开始电源重启",
-      "resetFailed": "端口电源重启失败",
+      "reset": "已开始重新上电",
+      "resetFailed": "端口重新上电失败",
       "bulkUpdateFailed": "批量更新 PoE 端口失败",
       "bulkPartial": "已更改 {{total}} 个端口中的 {{updated}} 个。{{reasons}}",
       "bulkUpdated_other": "已更改 {{count}} 个端口"

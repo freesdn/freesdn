@@ -51,7 +51,7 @@ async function typeSyslogPort(user: ReturnType<typeof userEvent.setup>, port: st
   renderWithProviders(<CollectorPage />);
   await screen.findByRole('switch', { name: 'Syslog receiver' });
   await user.click(screen.getByRole('button', { name: 'Configure' }));
-  const field = screen.getAllByRole('spinbutton', { name: 'Port' })[1]!;
+  const field = screen.getByRole('spinbutton', { name: 'Port: Syslog' });
   await user.clear(field);
   await user.type(field, port);
   return field;

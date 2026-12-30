@@ -39,6 +39,8 @@
     },
     "settingsTab": {
       "title": "Organization settings",
+      "emailInvalid": "Enter an email address, for example ana@example.com.",
+      "nameRequired": "Enter a name.",
       "description": "Configure billing, plan limits, SSO providers, and module enablement for this organization.",
       "action": "Go to Settings",
       "statusSuperAdminOnly": "Only a super admin can deactivate or reactivate an organization, because deactivating signs out all of its members.",

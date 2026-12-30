@@ -71,7 +71,7 @@ beforeEach(() => {
 it('names the disks a new TrueNAS pool erases before it is applied', async () => {
   answer(row('p1', 'storage.pool', { target_id: 'tank', payload: { name: 'tank', layout: 'mirror', disks: ['sda', 'sdb'] } }));
   const { user } = open('t1');
-  await user.click(await screen.findByRole('button', { name: 'Apply' }));
+  await user.click(await screen.findByRole('button', { name: /^Apply / }));
   const dialog = await screen.findByRole('alertdialog');
   expect(within(dialog).getByText(/all data on these disks is erased/)).toHaveTextContent('sda, sdb');
 });
@@ -80,7 +80,7 @@ it('says that Proxmox accepted the request, not that the change is applied', asy
   answer(row('v1', 'proxmox.vm.start', { target_id: '104' }));
   apply.mockResolvedValue({ data: row('v1', 'proxmox.vm.start', { status: 'applied', provider_task: task('pending') }) } as never);
   const { user } = open('x1');
-  await user.click(await screen.findByRole('button', { name: 'Apply' }));
+  await user.click(await screen.findByRole('button', { name: /^Apply / }));
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Apply' }));
   expect(await screen.findByText('Request accepted')).toBeInTheDocument();
   expect(screen.getByText(/Lab Proxmox accepted the request/)).toBeInTheDocument();
@@ -110,7 +110,7 @@ it('lists a change whose Proxmox result is not known under "Needs verification",
   expect(await screen.findByText('proxmox.vm.reboot')).toBeInTheDocument();
   expect(screen.getByText('Result not known')).toBeInTheDocument();
   expect(screen.queryByText('proxmox.vm.start')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Mark as resolved' }));
+  await user.click(screen.getByRole('button', { name: /^Mark as resolved: / }));
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Mark as resolved' }));
   await waitFor(() => expect(discardPendingChange).toHaveBeenCalledWith('v1', { force: true }));
 });
@@ -121,7 +121,7 @@ it('passes on what the server could not check after it applied the change', asyn
   answer(row('r1', 'mikrotik.firewall.rule'), done);
   apply.mockResolvedValue({ data: done } as never);
   const { user, pick } = open('m1');
-  await user.click(await screen.findByRole('button', { name: 'Apply' }));
+  await user.click(await screen.findByRole('button', { name: /^Apply / }));
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Apply' }));
   expect(await screen.findByText(note)).toBeInTheDocument();
   await pick('Applied');

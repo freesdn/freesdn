@@ -251,7 +251,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const payload: any = {
-        name: form.name,
+        name: form.name.trim(),
         slug: form.slug,
         protocol: form.protocol,
         status: form.is_enabled ? 'active' : form.saved_status === 'testing' ? 'testing' : 'inactive',
@@ -386,11 +386,11 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         {embedded && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-lg font-semibold">{t('SSOSettingsPage.header.title')}</h3>
+              <h2 className="text-lg font-semibold">{t('SSOSettingsPage.header.title')}</h2>
               <p className="text-sm text-muted-foreground">{t('SSOSettingsPage.header.subtitle')}</p>
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={loadProviders} disabled={loading}>
+              <Button variant="outline" size="sm" onClick={loadProviders} busy={loading}>
                 <RefreshCw className={cn('h-4 w-4 mr-1', loading && 'animate-spin')} />
                 {t('SSOSettingsPage.actions.refresh')}
               </Button>
@@ -403,7 +403,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         )}
 
         {error && (
-          <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+          <div role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive wrap-break-word">
             {error}
           </div>
         )}
@@ -439,18 +439,18 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
             <CardContent className="p-0">
               <TableScroller>
               <table className="ui-table min-w-full divide-y divide-border">
-                <thead className="bg-muted/50">
+                <thead>
                   <tr>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase text-muted-foreground">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('SSOSettingsPage.columns.provider')}
                     </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase text-muted-foreground">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('SSOSettingsPage.columns.protocol')}
                     </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium uppercase text-muted-foreground">
+                    <th className="h-11 whitespace-nowrap px-4 text-left text-sm font-medium text-muted-foreground">
                       {t('SSOSettingsPage.columns.status')}
                     </th>
-                    <th className="px-4 py-3 text-right text-xs font-medium uppercase text-muted-foreground">
+                    <th className="h-11 whitespace-nowrap px-4 text-right text-sm font-medium text-muted-foreground">
                       {t('SSOSettingsPage.columns.actions')}
                     </th>
                   </tr>
@@ -475,7 +475,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             size="icon"
                             onClick={() => handleTest(p.id)}
                             disabled={testing === p.id}
-                            aria-label={t('SSOSettingsPage.actions.testConnection')}
+                            aria-label={t('SSOSettingsPage.actions.testNamed', { name: p.name })}
                             title={t('SSOSettingsPage.actions.testConnection')}
                           >
                             {testing === p.id ? (
@@ -488,7 +488,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             variant="ghost"
                             size="icon"
                             onClick={() => openEdit(p)}
-                            aria-label={t('SSOSettingsPage.actions.edit')} title={t('SSOSettingsPage.actions.edit')}
+                            aria-label={t('common:editNamed', { name: p.name })} title={t('SSOSettingsPage.actions.edit')}
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -496,7 +496,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                             variant="ghost"
                             size="icon"
                             onClick={() => handleDelete(p)}
-                            aria-label={t('SSOSettingsPage.actions.delete')} title={t('SSOSettingsPage.actions.delete')}
+                            aria-label={t('common:deleteNamed', { name: p.name })} title={t('SSOSettingsPage.actions.delete')}
                             className="text-destructive hover:text-destructive/80 hover:bg-destructive/10"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -617,7 +617,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
             </div>
             <p className="text-xs text-muted-foreground">
               {t('SSOSettingsPage.oidc.callbackHint')}{' '}
-              <code className="break-all font-mono text-foreground">{`${window.location.origin}/auth/sso/callback`}</code>
+              <code className="wrap-anywhere font-mono text-foreground">{`${window.location.origin}/auth/sso/callback`}</code>
             </p>
             {extraKnown && (
               <>
@@ -801,7 +801,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
           </Button>
           <Button
             onClick={handleSave}
-            disabled={saving || !form.name || !form.slug || (form.protocol === 'ldap' && !(ldapFilterOk(form.ldap_user_filter) && groupFilterOk(form.ldap_group_filter)))
+            disabled={saving || !form.name.trim() || !form.slug || (form.protocol === 'ldap' && !(ldapFilterOk(form.ldap_user_filter) && groupFilterOk(form.ldap_group_filter)))
               || (form.protocol === 'oidc' && !addressesValid)}
           >
             {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}

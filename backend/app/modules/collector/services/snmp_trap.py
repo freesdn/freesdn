@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import secrets
 import socket
@@ -189,6 +190,35 @@ def _extract_community(data: bytes) -> bytes | None:
         return None
 
 
+#: What is kept of the variables of one trap, in characters. A trap of a real device fits a
+#: packet of 1,500 bytes. UDP carries 64 KB, and everybody in the network can send one: a
+#: stream of those, each stored whole, filled the disk (E1553).
+MAX_VARIABLES = 16_384
+
+
+def kept_variables(variables: Any) -> tuple[dict[str, Any] | list[Any] | None, str]:
+    """The variables of a trap that are stored, those that fit :data:`MAX_VARIABLES` in their
+    order, and what the message says when some do not."""
+    if isinstance(variables, dict):
+        named = list(variables.items())
+    elif isinstance(variables, list):
+        named = list(enumerate(variables))
+    else:
+        return None, ""
+    kept, room = [], MAX_VARIABLES
+    for name, value in named:
+        try:
+            size = len(json.dumps([name, value], default=str))
+        except (TypeError, ValueError, RecursionError):  # a number of thousands of digits
+            continue
+        if size <= room:
+            kept.append((name, value))
+            room -= size
+    left_out = len(named) - len(kept)
+    note = f", {left_out} variables not kept (too long)" if left_out else ""
+    return dict(kept) if isinstance(variables, dict) else [value for _, value in kept], note
+
+
 def _trap_name(trap_oid: str) -> str:
     """``linkUp`` for 1.3.6.1.6.3.1.1.5.4; any other trap OID as it is."""
     if trap_oid.startswith(_GENERIC_TRAP_OID_PREFIX):
@@ -298,6 +328,7 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
             if isinstance(enterprise, str) and enterprise:
                 enterprise_oid = enterprise
 
+        kept, note = kept_variables(varbinds)
         version = "v1" if version_number == 0 else "v2c"
         what = f"{version} trap {trap_name}" if trap_name else f"{version} trap"
         return {
@@ -306,11 +337,11 @@ def _parse_snmp_trap(data: bytes, source_ip: str) -> dict | None:
             "enterprise_oid": enterprise_oid[:200] or None,
             # the column is String(50); the agent path clips the same way
             "trap_type": trap_type[:50] or None,
-            "varbinds": varbinds,
+            "varbinds": kept,
             # the community is redacted (and not decoded above) — it
             # is a device credential and this message is returned by /collector/logs
             # + /logs/{id} to any collector.logs.read holder (operator/site_admin).
-            "message": f"SNMP {what} from {source_ip} (community=<redacted>)",
+            "message": f"SNMP {what} from {source_ip} (community=<redacted>){note}",
             "timestamp": datetime.now(UTC),
         }
     except Exception as exc:

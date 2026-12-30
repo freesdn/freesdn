@@ -130,7 +130,9 @@ def _hides(value: Any, *, hidden: bool) -> bool:
     if hidden:
         return True
     return isinstance(value, str) and (
-        bool(_HOLDS_URL.search(value)) or may_hold_credential(value, _key_is_sensitive)
+        is_sealed(value)
+        or bool(_HOLDS_URL.search(value))
+        or may_hold_credential(value, _key_is_sensitive)
     )
 
 
@@ -364,19 +366,18 @@ def open_value(value: Any) -> Any:
     """A stored value as it was written: a sealed one opened. Plain text (stored before
     values were sealed) is read as it is, and so is a value this key cannot open
     (another key's, or text typed with the seal's prefix): sent as it is, and shown
-    only masked."""
+    only masked. The same for one that opens to no JSON: :func:`seal_value` did not write
+    it. It is another secret of this server (an MFA seed, a bind password) that somebody
+    copied out of the database into a setting before such text was refused (E1549)."""
     if not is_sealed(value):
         return value
     from app.core.security_utils import decrypt_field
 
     try:
         text = decrypt_field(value)
+        return json.loads(text)
     except Exception:  # noqa: BLE001 - an unreadable value is kept, never echoed
         return value
-    try:
-        return json.loads(text)
-    except ValueError:
-        return text
 
 
 def seal_channels(value: Any, *, hidden: bool = False, depth: int = 0) -> Any:

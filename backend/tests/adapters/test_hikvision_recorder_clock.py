@@ -77,11 +77,16 @@ def _start_of(url: str) -> str:
 def test_the_error_is_the_device_clock_minus_the_server_clock() -> None:
     server = datetime(2026, 12, 7, 9, 0, 0, tzinfo=UTC)
     slow = (server - timedelta(seconds=809)).astimezone(EST).isoformat()
-    assert hik._clock_skew_s(slow, server) == -809
-    assert hik._clock_skew_s("2026-12-07T09:00:05Z", server) == 5
+
+    def error(text: str) -> float | None:
+        shown, _rule = rc.read_device_time(text, "", server)
+        return None if shown is None else (shown - server).total_seconds()
+
+    assert error(slow) == -809
+    assert error("2026-12-07T09:00:05Z") == 5
     # without an offset the device's instant is unknown
-    assert hik._clock_skew_s("2026-12-07T04:00:00", server) is None
-    assert hik._clock_skew_s("not a time", server) is None
+    assert error("2026-12-07T04:00:00") is None
+    assert error("not a time") is None
 
 
 def test_the_shift_is_the_rounded_error_and_noise_moves_nothing() -> None:

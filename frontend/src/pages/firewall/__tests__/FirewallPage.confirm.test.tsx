@@ -35,9 +35,6 @@ vi.mock('@/lib/api', async () => {
       getNATRules: vi.fn().mockResolvedValue({ data: [] }),
       getVPNTunnels: vi.fn().mockResolvedValue({ data: [] }),
       getVPNStats: vi.fn().mockResolvedValue({ data: {} }),
-      getAlerts: vi.fn().mockResolvedValue({ data: [] }),
-      getAlertStats: vi.fn().mockResolvedValue({ data: {} }),
-      getLogs: vi.fn().mockResolvedValue({ data: [] }),
     },
     sitesApiV2: { list: vi.fn().mockResolvedValue({ data: { items: [] } }) },
   };

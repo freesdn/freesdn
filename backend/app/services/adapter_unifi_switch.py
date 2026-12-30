@@ -38,6 +38,8 @@ class GatewayUniFiSwitchService(GatewayUniFiServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    #: The applier takes the switch from the payload too.
+    TARGET_IN_PAYLOAD = {feature: "mac" for feature, _operation in _APPLY}
 
     async def list_switches(
         self, controller_id: UUID, organization_id: UUID, site: str, *, is_superuser: bool = False

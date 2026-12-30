@@ -110,6 +110,31 @@ describe('the last page', () => {
     expect(screen.getByText('Brain not read back')).toBeInTheDocument();
     expect(screen.queryByText('VLAN', { exact: true })).not.toBeInTheDocument();
   });
+
+  // The report of an import that an error stopped (E1543): its row has no VLAN either, and was called "Brain not read back".
+  it('says that the import stopped half way, which VLANs it did import and which it left', async () => {
+    open(finished({
+      status: 'mismatches_found', imported: [30],
+      mismatches: [
+        { vlan_tag: null, type: 'stopped', issue: 'The import stopped after VLAN 30 (TimeoutError). Whether that one reached every device is on the VLAN page.' },
+        { vlan_tag: 40, type: 'not_applied', issue: 'Not applied: the import stopped before that. Start a new one for it.' },
+      ],
+    }, { distribution_ids: ['a'] }));
+    expect(await screen.findByText('The import stopped half way')).toBeInTheDocument();
+    expect(screen.getByText(/What was imported before that stays: VLAN 30$/)).toBeInTheDocument();
+    expect(screen.queryByText('Import complete with mismatches')).not.toBeInTheDocument();
+    expect(screen.queryByText('Brain not read back')).not.toBeInTheDocument();
+    expect(screen.getByText('Import stopped')).toBeInTheDocument();
+    expect(screen.getByText('VLAN 40')).toBeInTheDocument();
+  });
+});
+
+it('names the device whose DHCP could not be checked, in words of its own', async () => {
+  open({
+    ...base, current_step: 4, role_assignments: ROLES, scan_results: { brain_vlans: [VLAN30] },
+    conflicts: [{ type: 'dhcp_not_checked', vlan_id: 30, vlan_tag: 30, limb: AP, message: 'Could not check whether HQ-ANNEX-GW-01 hands out DHCP on VLAN 30 as well as the brain: timeout. Look there before you import it' }],
+  });
+  expect(await screen.findByText('VLAN 30: DHCP on HQ-ANNEX-GW-01 was not checked')).toBeInTheDocument();
 });
 
 describe('a session that cannot be loaded', () => {

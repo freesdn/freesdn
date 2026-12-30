@@ -2291,7 +2291,12 @@ async def test_a_routeros_vlan_removal_that_stopped_partway_may_have_left_part()
 
 # ── every RouterOS listing a removal or a lookup relies on ───
 
-_SERVER = {".id": "*S", "interface": "ether1", "address-pool": "FreeSdn_ether1_pool"}
+_SERVER = {
+    ".id": "*S",
+    "name": "FreeSdn_ether1",
+    "interface": "ether1",
+    "address-pool": "FreeSdn_ether1_pool",
+}
 _POOL = {".id": "*P", "name": "FreeSdn_ether1_pool"}
 _NETWORK = {".id": "*N", "address": "10.0.0.0/24", "comment": "FreeSdn managed – ether1"}
 
@@ -2347,17 +2352,16 @@ async def test_a_routeros_dhcp_scope_removal_believes_only_a_listing_of_rows(
 @pytest.mark.parametrize(
     "server",
     [
-        pytest.param(
-            {"interface": "ether1", "address-pool": "FreeSdn_ether1_pool"}, id="without its id"
-        ),
+        pytest.param({k: v for k, v in _SERVER.items() if k != ".id"}, id="without its id"),
+        # Whose it is cannot be told (review of 12-29).
+        pytest.param({k: v for k, v in _SERVER.items() if k != "name"}, id="without its name"),
         # an id that is not text was sent as one; a pool that reads
         # blank left the pool behind and the scope said removed.
+        pytest.param({**_SERVER, ".id": 5}, id="an id that is not text"),
+        pytest.param({**_SERVER, "address-pool": " "}, id="blank pool"),
         pytest.param(
-            {".id": 5, "interface": "ether1", "address-pool": "FreeSdn_ether1_pool"},
-            id="an id that is not text",
+            {k: v for k, v in _SERVER.items() if k != "address-pool"}, id="without its pool"
         ),
-        pytest.param({".id": "*S", "interface": "ether1", "address-pool": " "}, id="blank pool"),
-        pytest.param({".id": "*S", "interface": "ether1"}, id="without its pool"),
     ],
 )
 async def test_a_routeros_dhcp_server_it_cannot_read_whole_removes_nothing(server: Any) -> None:
@@ -2666,8 +2670,15 @@ async def test_a_routeros_bridge_vlan_undo_removes_the_entry_it_made_only() -> N
     gone = await adapter.delete_vlan(30, bridge_only=True, bridge="bridgeA", entry_id="*5")
 
     assert gone.success and gone.data["already_absent"] is True
+    assert "left_in_place" not in gone.data
     api.delete_bridge_vlan.assert_not_awaited()
     api.delete_vlan_interface.assert_not_awaited()
+
+    # Made again on its own bridge, by a later run or by hand: left, and said (E1641).
+    adapter, api = _routeros_bridges([{".id": "*8", "bridge": "bridgeA", "vlan-ids": "30"}])
+    again = await adapter.delete_vlan(30, bridge_only=True, bridge="bridgeA", entry_id="*5")
+    assert again.success and "VLAN 30 again (bridgeA)" in again.data["left_in_place"]
+    api.delete_bridge_vlan.assert_not_awaited()
 
     adapter, api = _routeros_bridges(
         [

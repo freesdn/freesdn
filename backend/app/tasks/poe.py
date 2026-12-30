@@ -229,19 +229,38 @@ async def _poe_writes(
     switched them off, with what they had from it: any schedule's, as two can cover a
     port, and only while nobody has switched its PoE since.
     """
-    from sqlalchemy import select
+    from sqlalchemy import case, func, select
 
     from app.adapters.omada.utils import normalize_mac
     from app.models.staging import AdapterPendingChange
-    from app.services.adapter_staging import STATUS_RECONCILIATION_REQUIRED
+    from app.services.adapter_staging import (
+        APPLY_STOPPED,
+        STATUS_RECONCILIATION_REQUIRED,
+        AdapterStagingService,
+    )
     from app.services.device_writes import _target
 
+    # When it reached the switch, not when it was staged: one staged before the schedule's
+    # time and applied after it counted as older, and the schedule undid it (E1558). Only an
+    # applied one has that time. The others were last written when they were sent or a moment
+    # after, but for one whose task was stopped: the sweep closed that one later (E1582).
+    swept = timedelta(seconds=AdapterStagingService.APPLYING_TTL_SECONDS)
+    made = func.coalesce(
+        AdapterPendingChange.applied_at,
+        case(
+            (
+                AdapterPendingChange.failure_reason.startswith(APPLY_STOPPED),
+                AdapterPendingChange.updated_at - swept,
+            ),
+            else_=AdapterPendingChange.updated_at,
+        ),
+    )
     rows = await session.execute(
         select(
             AdapterPendingChange.feature,
             AdapterPendingChange.payload,
             AdapterPendingChange.status,
-            AdapterPendingChange.created_at,
+            made,
             AdapterPendingChange.applied_response,
         )
         .where(
@@ -255,12 +274,9 @@ async def _poe_writes(
             ),
             # Another schedule's window, in which it took a port off its profile, can have
             # begun before this one's.
-            AdapterPendingChange.created_at >= since - timedelta(days=2),
+            made >= since - timedelta(days=2),
         )
-        .order_by(
-            AdapterPendingChange.created_at.desc(),
-            AdapterPendingChange.applied_at.desc().nulls_last(),
-        )
+        .order_by(made.desc(), AdapterPendingChange.created_at.desc())
     )
     # A port of a row about many has an outcome of its own: one that was refused or not sent
     # is as it was, whatever became of the others.

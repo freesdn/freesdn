@@ -351,7 +351,7 @@ class VoIPModule(BaseModule):
                     icon="users",
                     order=6,
                     parent="/voip",
-                    permission="voip.manage_extensions",
+                    permission="voip.manage_phones",
                 ),
                 ModuleNavItem(
                     path="/voip/call-logs",

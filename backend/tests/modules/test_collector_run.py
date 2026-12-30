@@ -113,6 +113,105 @@ async def test_the_log_shows_the_profile_without_the_community(
     assert "s3cret-traps" not in caplog.text
 
 
+class _Receivers:
+    """A manager whose trap receiver binds and whose syslog port ``taken`` says is in use;
+    ``bound`` are the ports that listen."""
+
+    def __init__(self, taken: set[int]) -> None:
+        self.taken = taken
+        self.bound: dict[str, int] = {}
+
+    async def start(self, cfg: SimpleNamespace) -> None:
+        if cfg.snmp_enabled:
+            self.bound.setdefault("snmp_trap", cfg.snmp_port)
+        if cfg.syslog_enabled and cfg.syslog_port not in self.taken:
+            self.bound.setdefault("syslog", cfg.syslog_port)
+
+    async def stop(self) -> None:
+        self.bound.clear()
+
+    async def reload_config(self, cfg: SimpleNamespace) -> None:
+        await self.stop()
+        await self.start(cfg)
+
+    def status(self) -> dict:
+        return {name: {"running": True} for name in self.bound}
+
+
+async def _bound_after(
+    monkeypatch, tmp_path, receivers: _Receivers, profiles: list[SimpleNamespace | None]
+) -> list[dict[str, int]]:
+    """What listens after each of ``profiles``, read one after the other by the runner."""
+    from app.modules.collector.services import manager as manager_module
+
+    left = list(profiles)
+    seen: list[dict[str, int]] = []
+    done = asyncio.Event()
+
+    async def _merged(_db: object) -> SimpleNamespace | None:
+        return left.pop(0) if left else profiles[-1]
+
+    async def _published(_manager: object) -> None:
+        seen.append(dict(receivers.bound))
+        if len(seen) == len(profiles):
+            done.set()
+
+    monkeypatch.setattr(manager_module, "get_collector_manager", lambda: receivers)
+    monkeypatch.setattr(collector_run, "_load_merged_config", _merged)
+    monkeypatch.setattr(collector_run, "_publish_status", _published)
+    monkeypatch.setattr(collector_run, "_HEARTBEAT", tmp_path / "collector.alive")
+    monkeypatch.setattr(collector_run, "_POLL_INTERVAL_SECONDS", 0.01)
+    running = asyncio.create_task(collector_run._run())
+    await asyncio.wait_for(done.wait(), 10)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    return seen[: len(profiles)]
+
+
+async def test_switching_off_after_a_partial_bind_stops_what_did_bind(
+    monkeypatch, tmp_path
+) -> None:
+    """E1577: the syslog port was taken, so the profile was never noted as applied, and
+    switching both receivers off looked like no change: traps were still taken in."""
+    both = _cfg(snmp_enabled=True, snmp_port=1162, syslog_enabled=True, syslog_port=1514)
+
+    seen = await _bound_after(monkeypatch, tmp_path, _Receivers({1514}), [both, both, None, None])
+
+    assert seen == [{"snmp_trap": 1162}, {"snmp_trap": 1162}, {}, {}]
+
+
+async def test_going_back_to_the_profile_before_a_partial_bind_applies_it(
+    monkeypatch, tmp_path
+) -> None:
+    """E1577: the same for a profile that was changed and changed back."""
+    before = _cfg(snmp_enabled=True, snmp_port=1162)
+    changed = _cfg(snmp_enabled=True, snmp_port=2162, syslog_enabled=True, syslog_port=1514)
+
+    seen = await _bound_after(
+        monkeypatch, tmp_path, _Receivers({1514}), [before, changed, before, before]
+    )
+
+    assert seen == [{"snmp_trap": 1162}, {"snmp_trap": 2162}, *[{"snmp_trap": 1162}] * 2]
+
+
+async def test_switching_off_after_a_start_that_failed_stops_what_did_bind(
+    monkeypatch, tmp_path
+) -> None:
+    """E1577: a start that raises half way leaves a receiver that listens."""
+
+    class _FailsHalfWay(_Receivers):
+        async def start(self, cfg: SimpleNamespace) -> None:
+            await super().start(cfg)
+            raise OSError("no buffer space")
+
+    both = _cfg(snmp_enabled=True, snmp_port=1162, syslog_enabled=True, syslog_port=1514)
+
+    seen = await _bound_after(monkeypatch, tmp_path, _FailsHalfWay({1514}), [both, None, None])
+
+    assert seen == [{"snmp_trap": 1162}, {}, {}]
+
+
 # --------------------------------------------------------------------------- #
 # _port_from_env — deployment owns the listen port
 # --------------------------------------------------------------------------- #

@@ -94,7 +94,7 @@ describe('a site admin with "write" at HQ and "read" at Branch', () => {
     renderWithProviders(<TemplatesPage />);
     await screen.findByText('Branch template');
     for (const [i, blocked] of [false, true].entries()) {
-      await userEvent.click(screen.getAllByRole('button', { name: 'More actions' })[i]);
+      await userEvent.click(screen.getAllByRole('button', { name: /^Actions for / })[i]);
       expect((await screen.findAllByRole('menuitem')).map(off)).toEqual([blocked, blocked, blocked]);
       await userEvent.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
@@ -104,8 +104,8 @@ describe('a site admin with "write" at HQ and "read" at Branch', () => {
   it('scans: only the HQ one can be deleted', async () => {
     renderWithProviders(<DiscoveryPage />);
     await screen.findAllByText('198.51.100.0/24');
-    expect(screen.getByRole('button', { name: 'Delete 192.0.2.0/24' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Delete 198.51.100.0/24' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Delete: 192\.0\.2\.0\/24/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Delete: 198\.51\.100\.0\/24/ })).toBeDisabled();
   });
 
   it('phones: no reboot of a selection with a Branch phone (the server refuses it whole)', async () => {

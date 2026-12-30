@@ -69,7 +69,9 @@ class TestBulkApplierResolvesOmadaSiteId:
             id=uuid4(), organization_id=uuid4(),
             site_mappings={"omada-site-A": str(site_id), "omada-site-B": str(uuid4())},
         )
-        client = SimpleNamespace(bulk_block_clients=AsyncMock(return_value={"ok": True}))
+        # None: the controller took it.
+        took = AsyncMock(return_value={"AA:BB:CC:00:00:01": None})
+        client = SimpleNamespace(bulk_block_clients=took)
 
         svc = GatewayBulkService(AsyncMock())
         svc._get_controller = AsyncMock(return_value=ctrl)
@@ -101,7 +103,8 @@ class TestBulkApplierResolvesOmadaSiteId:
             id=uuid4(), organization_id=uuid4(),
             site_mappings={"omada-explicit": str(site_id)},
         )
-        client = SimpleNamespace(bulk_reboot_devices=AsyncMock(return_value={"ok": True}))
+        took = AsyncMock(return_value={"AA:BB:CC:00:00:02": None})
+        client = SimpleNamespace(bulk_reboot_devices=took)
         svc = GatewayBulkService(AsyncMock())
         svc._get_controller = AsyncMock(return_value=ctrl)
         svc._get_client = AsyncMock(return_value=client)

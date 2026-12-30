@@ -62,6 +62,7 @@
     "Name is required": "Name is required",
     "Not a valid IP address or network.": "Not a valid IP address or network.",
     "Omada Controller ID is required for cloud mode": "Omada Controller ID is required for cloud mode",
+    "API secret is required": "API secret is required",
     "Password is required": "Password is required",
     "Please select a controller type": "Please select a controller type",
     "Please select a site": "Please select a site",

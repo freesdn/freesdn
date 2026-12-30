@@ -49,7 +49,6 @@ fi
 # All tunables default to conservative values suitable for a small controller.
 # Override via environment variables in docker-compose / .env for larger hardware.
 export WEB_CONCURRENCY="${WEB_CONCURRENCY:-2}"
-export GUNICORN_MAX_REQUESTS="${GUNICORN_MAX_REQUESTS:-1000}"
 export GUNICORN_MAX_REQUESTS_JITTER="${GUNICORN_MAX_REQUESTS_JITTER:-50}"
 # 62 s: requests in flight get 30 s (app/server_worker.py), then the application's
 # teardown, whose automation stop is bounded to fit what is left.
@@ -86,6 +85,20 @@ warn_if_memory_is_short() {
         "lower WEB_CONCURRENCY." >&2
 }
 warn_if_memory_is_short /sys/fs/cgroup/memory.max
+
+# A server process is replaced after so many requests, in case its memory grows. While the
+# only one is replaced nobody answers, for about 15 seconds. So a single process whose memory
+# limit fits goes on, and is replaced when it comes near that limit (app/server_worker.py).
+requests_per_process() {
+    limit=$(cat "$1" 2>/dev/null) || limit=max
+    case "$limit" in *[!0-9]*|"") limit=0 ;; esac
+    if [ "$WEB_CONCURRENCY" = 1 ] && [ $((limit / 1048576)) -ge 700 ]; then
+        echo 0
+    else
+        echo 1000
+    fi
+}
+export GUNICORN_MAX_REQUESTS="${GUNICORN_MAX_REQUESTS:-$(requests_per_process /sys/fs/cgroup/memory.max)}"
 
 echo "[entrypoint] Gunicorn: workers=$WEB_CONCURRENCY, max-requests=$GUNICORN_MAX_REQUESTS, timeout=$GUNICORN_TIMEOUT"
 echo "[entrypoint] Trusting X-Forwarded-* from: $FORWARDED_ALLOW_IPS"

@@ -40,7 +40,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, delete, func, or_, select, text
+from sqlalchemy import Text, and_, case, cast, delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -50,6 +50,7 @@ from app.core.url_secrets import exception_text
 from app.models.devices import Device, device_mac
 from app.models.sync_lock import DeviceSyncLock
 from app.modules.base import DeviceSource
+from app.services.device_status_events import TOLD_STATUS
 
 logger = logging.getLogger(__name__)
 
@@ -281,9 +282,12 @@ def _conflict_set(
         imported = func.coalesce(table.c.discovery_data["source_name"].astext, new.name)
         renamed = and_(~readopted, table.c.name != imported)
         set_["name"] = case((renamed, table.c.name), else_=new.name)
-        set_["discovery_data"] = table.c.discovery_data.op("||", return_type=JSONB)(
-            new.discovery_data
+        # One that comes back after it was deleted has no status it was told with.
+        kept = case(
+            (readopted, table.c.discovery_data.op("-", return_type=JSONB)(cast(TOLD_STATUS, Text))),
+            else_=table.c.discovery_data,
         )
+        set_["discovery_data"] = kept.op("||", return_type=JSONB)(new.discovery_data)
     if dated_status and "last_seen" in set_ and stale_cutoff is not None:
         newer_here = or_(
             table.c.last_seen > new.last_seen,
@@ -577,7 +581,9 @@ class DeviceSyncService:
             col = getattr(source.model, source.soft_delete_column, None)
             if col is not None:
                 query = query.where(col.is_(None))
-        source_rows = (await session.execute(query)).scalars().all()
+        # In one order: two syncs at a time write the same device rows, and in two orders
+        # they would wait for each other.
+        source_rows = (await session.execute(query.order_by(source.model.id))).scalars().all()
 
         if not source_rows:
             return 0, 0
@@ -597,12 +603,17 @@ class DeviceSyncService:
 
         # 3. Load existing shadow devices for this prefix (batch, not N+1)
         # A deleted one is not there, but it is the row that comes back: its site counts.
+        # Taken here, all of them and in the order of their IDs, as the status pass
+        # writes them: written one by one in the order of the source, two jobs waited
+        # for each other's rows, and the database ended one (E1788).
         prefix_pattern = f"{source.external_id_prefix}:%"
         existing_rows = (
             await session.execute(
                 select(Device.external_id, Device.site_id, Site.organization_id, Device.deleted_at)
                 .join(Site, Device.site_id == Site.id)
                 .where(Device.external_id.like(prefix_pattern))
+                .order_by(Device.id)
+                .with_for_update(of=Device, key_share=True)
             )
         ).all()
         existing_sites: dict[str, tuple[UUID, UUID]] = {

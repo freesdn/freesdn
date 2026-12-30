@@ -77,7 +77,8 @@ export function PageTabs({
       onValueChange={handleChange}
       className={cn('w-full', className)}
     >
-      <TabsList className="justify-start">
+      {/* One tab is no choice: the bar would only repeat the page title. */}
+      {visibleTabs.length > 1 && <TabsList className="justify-start">
         {visibleTabs.map((tab) => (
           <TabsTrigger key={tab.value} value={tab.value}>
             {tab.label}
@@ -88,14 +89,14 @@ export function PageTabs({
             ) : null}
           </TabsTrigger>
         ))}
-      </TabsList>
+      </TabsList>}
 
-      {/* A hidden tab has no trigger, so its panel would name a missing one: it gets a panel only while it is
+      {/* A hidden or single tab has no trigger, so its panel would name a missing one: it gets a panel only while it is
           open (reached by URL), and then without the dangling label. */}
       {tabs
         .filter((tab) => !tab.hidden || tab.value === activeTab)
         .map((tab) => (
-          <TabsContent key={tab.value} value={tab.value} {...(tab.hidden ? { 'aria-labelledby': undefined } : {})}>
+          <TabsContent key={tab.value} value={tab.value} {...(tab.hidden || visibleTabs.length < 2 ? { 'aria-labelledby': undefined } : {})}>
             {tab.content}
           </TabsContent>
         ))}

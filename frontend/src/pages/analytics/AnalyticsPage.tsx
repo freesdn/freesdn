@@ -79,6 +79,7 @@ import { useRememberedState } from '@/hooks/useRememberedState';
 import { useAuthStore } from '@/stores/authStore';
 import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
 import { typeLabel } from '@/components/ui/type-badge';
+import { makerCounts } from '@/lib/makerCounts';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -123,6 +124,9 @@ function formatBytes(bytes: number, decimals = 1): string {
   if (!bytes || bytes === 0) return '0 B';
   return formatByteSize(bytes, { decimals });
 }
+
+/** A number in the reader's format; the server rounds these to one decimal. */
+const num = (value: number) => formatDecimal(value, Number.isInteger(value) ? 0 : 1);
 
 // Recharts copies every row field onto the bar's SVG path, `id` included, so the same device in the CPU and
 // memory charts produced duplicate element ids. The charts only need the name and the value.
@@ -263,7 +267,8 @@ function MiniPie({
   const hasData = total > 0 && data.length > 0;
   const shownTotal = formatDecimal(total, 0);
   return (
-    <div className="flex items-center gap-4">
+    // The names go below the ring where the card is narrow: on a tablet they were cut to "W…" and "2…".
+    <div className="flex flex-wrap items-center gap-4">
       <div className="relative h-24 w-24 shrink-0">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
@@ -288,7 +293,7 @@ function MiniPie({
           <span className="text-[9px] leading-tight text-muted-foreground">{label}</span>
         </div>
       </div>
-      <div className="flex-1 space-y-1.5 text-xs min-w-0">
+      <div className="flex-1 space-y-1.5 text-xs min-w-32">
         {hasData ? (
           data.map((item) => (
             <div key={item.name} className="flex items-center justify-between gap-2">
@@ -392,7 +397,7 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
 
   const mfrData = useMemo(
     () =>
-      fleet.by_manufacturer.map((m, i) => ({
+      makerCounts(fleet.by_manufacturer).map((m, i) => ({
         name: m.name,
         value: m.count,
         color: CHART_COLORS[i % CHART_COLORS.length],
@@ -516,6 +521,8 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
                     : t('AnalyticsPage.overview.unit.devices'),
               })}
             </p>
+            {/* The score of the Network Health page counts something else: 48 here and 22 there, for the same devices. */}
+            <p className="text-xs text-muted-foreground mt-2 text-center text-balance">{t('AnalyticsPage.overview.healthParts')}</p>
           </CardContent>
         </Card>
 
@@ -627,15 +634,16 @@ function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected
                     <span title={statusText(t, c.status)} className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
                     <span className="sr-only">{statusText(t, c.status)}</span>
                     <div className="min-w-0">
-                      <p title={c.name} className="text-sm font-medium truncate">{c.name}</p>
-                      <p className="text-xs text-muted-foreground truncate font-mono">
+                      {/* Whole, also on a phone, where a title cannot be read. */}
+                      <p className="text-sm font-medium wrap-anywhere">{c.name}</p>
+                      <p className="text-xs text-muted-foreground wrap-anywhere font-mono">
                         {typeLabel(c.type)} · {c.host}
                       </p>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <span className="text-sm font-semibold tabular-nums">{c.device_count}</span>
-                    <span className="text-xs text-muted-foreground ml-1">{t('AnalyticsPage.overview.devicesLabel')}</span>
+                    <span className="text-xs text-muted-foreground ml-1">{c.device_count === 1 ? t('AnalyticsPage.overview.unit.device') : t('AnalyticsPage.overview.devicesLabel')}</span>
                   </div>
                 </div>
               );
@@ -1251,7 +1259,7 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
         >
           <div className="flex flex-col items-center py-4">
             <Signal className={cn('h-16 w-16 mb-3', rating && SIGNAL_TEXT[rating])} />
-            <span className="text-4xl font-bold tabular-nums">{c.avg_signal_dbm}</span>
+            <span className="text-4xl font-bold tabular-nums">{c.avg_signal_dbm != null && num(c.avg_signal_dbm)}</span>
             <span className="text-sm text-muted-foreground mt-1">{t('AnalyticsPage.clients.avgSignalStrength.dbmAverage')}</span>
             {rating && (
               <Badge variant={SIGNAL_BADGE[rating]} className="mt-2">
@@ -1435,7 +1443,7 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
                 p.total_poe_watts > 0 ? 'text-warning' : 'text-muted-foreground/30',
               )}
             />
-            <span className="text-4xl font-bold tabular-nums">{p.total_poe_watts}</span>
+            <span className="text-4xl font-bold tabular-nums">{num(p.total_poe_watts)}</span>
             <span className="text-sm text-muted-foreground mt-1">{t('AnalyticsPage.traffic.poeBudget.wattsConsumed')}</span>
           </div>
         </ChartCard>
@@ -1451,7 +1459,7 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
             ) : p.total_errors > 0 ? (
               <>
                 <AlertTriangle className="h-16 w-16 mb-3 text-destructive/70" />
-                <span className="text-4xl font-bold text-destructive tabular-nums">{p.total_errors}</span>
+                <span className="text-4xl font-bold text-destructive tabular-nums">{num(p.total_errors)}</span>
                 <span className="text-sm text-muted-foreground mt-1">{t('AnalyticsPage.traffic.portErrors.totalErrors')}</span>
               </>
             ) : (

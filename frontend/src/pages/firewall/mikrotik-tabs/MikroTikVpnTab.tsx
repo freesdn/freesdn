@@ -52,6 +52,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { useRowButtonName } from '../rowButtonName';
 import {
   getApiErrorMessage,
   mikrotikApi,
@@ -123,6 +124,7 @@ function asStr(value: unknown): string {
 
 export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTikVpnTabProps) {
   const { t } = useTranslation('firewall');
+  const named = useRowButtonName();
   // The server's own rule for a change here (adapter_mikrotik_vpn.py).
   const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
@@ -235,7 +237,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             l2tpQuery.refetch();
             pptpQuery.refetch();
@@ -253,8 +255,8 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
       {/* L2TP server */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Shield className="h-4 w-4" /> {t('MikroTikVpnTab.l2tp.title')}
               </CardTitle>
@@ -267,6 +269,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
               variant="outline"
               disabled={!mayWrite || !l2tp}
               onClick={() => setEditing('l2tp')}
+              {...named(t('MikroTikVpnTab.actions.editSettings'), t('MikroTikVpnTab.l2tp.title'))}
             >
               <Pencil className="h-4 w-4 mr-1" aria-hidden="true" /> {t('MikroTikVpnTab.actions.editSettings')}
             </Button>
@@ -314,8 +317,8 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
       {/* PPTP server */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4" /> {t('MikroTikVpnTab.pptp.title')}
                 <Badge variant="destructive" className="ml-2">
@@ -331,6 +334,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
               variant="outline"
               disabled={!mayWrite || !pptp}
               onClick={() => setEditing('pptp')}
+              {...named(t('MikroTikVpnTab.actions.editSettings'), t('MikroTikVpnTab.pptp.title'))}
             >
               <Pencil className="h-4 w-4 mr-1" aria-hidden="true" /> {t('MikroTikVpnTab.actions.editSettings')}
             </Button>
@@ -430,7 +434,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             </div>
             <div className="space-y-2">
               <Label htmlFor="mtk-vpn-auth">{t('MikroTikVpnTab.fields.authentication')}</Label>
-              <Input
+              <Input verbatim
                 id="mtk-vpn-auth"
                 value={form.authentication}
                 onChange={(e) =>

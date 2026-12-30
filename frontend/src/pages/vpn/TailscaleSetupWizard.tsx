@@ -351,8 +351,7 @@ function AuthKeyLoginForm({
         onClick={() => setShowAdvanced(!showAdvanced)}
       >
         <Settings className="mr-1 h-3 w-3" />
-        {showAdvanced ? t('TailscaleSetupWizard.advanced.hide') : t('TailscaleSetupWizard.advanced.show')}{' '}
-        {t('TailscaleSetupWizard.advanced.label')}
+        {showAdvanced ? t('TailscaleSetupWizard.advanced.hide') : t('TailscaleSetupWizard.advanced.show')}
         <ChevronRight className={`ml-1 h-3 w-3 transition-transform ${showAdvanced ? 'rotate-90' : ''}`} />
       </Button>
 
@@ -504,7 +503,7 @@ function InteractiveLoginPanel({
           </Alert>
 
           <div className="flex items-center gap-2 rounded-lg border bg-muted/50 p-3">
-            <code className="flex-1 text-xs font-mono break-all select-all">{loginUrl}</code>
+            <code className="flex-1 text-xs font-mono wrap-anywhere select-all">{loginUrl}</code>
             <Button variant="outline" size="sm" onClick={() => void copyUrl()}>
               <Copy className="h-3 w-3 mr-1" />
               {t('TailscaleSetupWizard.actions.copy')}
@@ -663,7 +662,7 @@ function ConfigurePanel({
           </p>
           <div className="space-y-2">
             <Label>{t('TailscaleSetupWizard.fields.hostname')}</Label>
-            <Input aria-label={t('TailscaleSetupWizard.fields.hostname')}
+            <Input verbatim aria-label={t('TailscaleSetupWizard.fields.hostname')}
               value={hostname}
               onChange={(e) => setHostname(e.target.value)}
               className="font-mono text-sm"

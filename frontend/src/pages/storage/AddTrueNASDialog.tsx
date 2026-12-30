@@ -11,6 +11,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { connectionReason } from '@/lib/connectionReason';
 import { Trans, useTranslation } from 'react-i18next';
 import { useWritableSites } from '@/components/auth/writeAccess';
 import { useSiteStore } from '@/stores/siteStore';
@@ -46,7 +47,7 @@ interface TestResult {
 
 const buildSchema = (t: TFunction) =>
   z.object({
-    name: z.string().min(1, t('addDialog.validation.name')),
+    name: z.string().trim().min(1, t('addDialog.validation.name')),
     site_id: z.string().min(1, t('addDialog.validation.site')),
     host: z
       .string()
@@ -368,7 +369,7 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
                         : ''}
                     </div>
                     <div className="break-words opacity-90">
-                      {testResult.error || testResult.message}
+                      {connectionReason(t, testResult.error || testResult.message, 'truenas')}
                     </div>
                   </div>
                 </div>

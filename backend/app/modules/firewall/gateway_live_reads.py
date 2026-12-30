@@ -100,16 +100,20 @@ def aggregate_payload(result: Any, kind: str, *, vendor: str) -> dict[str, Any]:
         # Vendors have different VPN payloads; do not manufacture empty tunnels.
         if not data:
             raise ValueError("VPN status is missing")
-        # ``unread`` (the parts a partial read lacks) is for the sync; the reply keeps
-        # its shape until the page can show it.
+        # The parts that could not be read are empty in it, like those with no tunnels: they
+        # are named beside it (E1567).
+        unread = [part for part in data.get("unread") or [] if isinstance(part, str)]
         data = {
             key: value
             for key, value in data.items()
             if key not in {"gateway_id", "vendor", "unread"}
         }
+        # OpenWrt's answer names its tunnels "tunnels" itself: not a second time (E1568).
+        if set(data) == {"tunnels"} and isinstance(data["tunnels"], dict):
+            data = data["tunnels"]
         if not data:
             raise ValueError("VPN status is missing")
-        payload = {"tunnels": data}
+        payload = {"tunnels": data, **({"unread": unread} if unread else {})}
     elif kind == "device-summary":
         if vendor == "openwrt":
             _openwrt_summary(data)

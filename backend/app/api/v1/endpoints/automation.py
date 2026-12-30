@@ -44,6 +44,7 @@ from app.core.channel_secrets import (
     seal_value,
 )
 from app.core.dependencies import is_unscoped_org_admin, is_unscoped_superuser
+from app.core.kept_secrets import same_receiver, secret_would_move
 from app.core.tenancy import tenant_filter
 from app.core.url_secrets import reply_text
 from app.db import get_session
@@ -172,6 +173,13 @@ class ActionSchema(BaseModel):
         return _validate_jsonb_size("params", v, _ACTION_PARAMS_MAX_BYTES) or v
 
 
+def _named(name: str | None) -> str | None:
+    """A rule's name without the spaces around it; one of spaces only is none (E1623)."""
+    if name is not None and not (name := name.strip()):
+        raise ValueError("the rule needs a name")
+    return name
+
+
 class AutomationRuleCreate(BaseModel):
     """Create automation rule request."""
 
@@ -184,6 +192,8 @@ class AutomationRuleCreate(BaseModel):
     priority: int = Field(default=0, ge=0, le=1000)
     cooldown_seconds: int = Field(default=60, ge=0, le=86400)
     max_triggers_per_hour: int = Field(default=100, ge=1, le=1000)
+
+    _name = field_validator("name")(_named)
 
     @field_validator("trigger_config")
     @classmethod
@@ -237,6 +247,8 @@ class AutomationRuleUpdate(BaseModel):
     priority: int | None = Field(None, ge=0, le=1000)
     cooldown_seconds: int | None = Field(None, ge=0, le=86400)
     max_triggers_per_hour: int | None = Field(None, ge=1, le=1000)
+
+    _name = field_validator("name")(_named)
 
     @field_validator(
         "name",
@@ -496,13 +508,41 @@ def _mask_refused(value: Any, masks: set[str]) -> HTTPException:
     )
 
 
+def _mask_places(value: Any, path: tuple[str, ...] = ()) -> list[str]:
+    """Where masks stand in ``value``, as a person reads it (``headers.Authorization``)."""
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in _mask_places(v, (*path, str(k)))]
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in _mask_places(v, (*path, str(i)))]
+    return [".".join(path)] if holds_mask(value) else []
+
+
+def _hold_secrets_to_their_address(incoming: dict[str, Any], stored: dict[str, Any]) -> None:
+    """Refuse an edit that names another address for a webhook operation and keeps one of
+    its hidden settings by the mask: a header or a value of the payload would be sent to
+    the new address, by someone who could never read it (E1575; S4, as for a notification
+    provider's headers). The ``url`` itself sent back as its mask is no move, and neither
+    is the stored one typed again. An operation whose address was taken away before has
+    none its secrets were given for, so a new one is a move too."""
+    url = incoming.get("url")
+    if not url or is_mask(url) or same_receiver(url, stored.get("url")):
+        return
+    held = _mask_places({key: value for key, value in incoming.items() if key != "url"})
+    if held:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=secret_would_move("webhook", ["url"], sorted(held)),
+        )
+
+
 def _operation_params_to_store(
     params: dict[str, Any], before: Any, index: int, rule_id: Any, masks: set[str]
 ) -> Any:
     """What an edit stores for the ``operation_params`` of a fabric.operation action that
     sends masks back: each replaced by the stored value it hides at the very place the
     reply showed it (R23), as alert-rule channels are. Only under the operation it was
-    stored for: never carried to another operation, which may send it elsewhere."""
+    stored for: never carried to another operation, which may send it elsewhere, nor to
+    another address (:func:`_hold_secrets_to_their_address`)."""
     incoming = params.get(_OPERATION_PARAMS)
     shown_here = _masks_in(incoming) & masks
     stored = _operation_params(before)
@@ -512,10 +552,10 @@ def _operation_params_to_store(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=OPERATION_SETTING_STAYS
         )
+    held = open_channels(stored)
+    _hold_secrets_to_their_address(incoming, held)
     try:
-        return channels_to_store(
-            incoming, open_channels(stored), context=str(rule_id), path=_operation_path(index)
-        )
+        return channels_to_store(incoming, held, context=str(rule_id), path=_operation_path(index))
     except MaskWithoutValue:
         raise _mask_refused(MASK, masks) from None
     except (MaskMoved, MaskStale):

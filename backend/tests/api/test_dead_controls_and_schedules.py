@@ -178,13 +178,21 @@ def test_it_resolves_the_id_the_same_way_update_does() -> None:
     assert "_find_uci_section" in _code(OpenWRTAdapter._uci_update)
 
 
-def test_deleting_something_already_gone_is_a_success() -> None:
-    """Delete is idempotent: already absent is the desired end state."""
+async def test_deleting_a_name_already_gone_is_a_success_and_an_id_is_not() -> None:
+    """By its name (a distribution's undo) absent is the desired end state. An id is made
+    from what the alias holds, so one that finds nothing may be a changed alias (E1596)."""
+    from unittest.mock import AsyncMock
+
     from app.adapters.openwrt.adapter import OpenWRTAdapter
 
-    code = _code(OpenWRTAdapter.delete_alias)
-    assert "already_absent" in code
-    assert "if name or uuid:" in code
+    adapter = OpenWRTAdapter(host="192.0.2.55", username="owned", password="synthetic")
+    adapter._api = AsyncMock()
+    adapter._api.uci_get_all.return_value = {"values": {}}
+    by_name = await adapter.delete_alias(name="gone")
+    assert by_name.success and by_name.data["already_absent"] is True
+    by_id = await adapter.delete_alias("an-id")
+    assert not by_id.success and by_id.error_code == "NOT_FOUND"
+    adapter._api.uci_delete.assert_not_awaited()
 
 
 def test_supplying_neither_is_still_an_error() -> None:

@@ -24,6 +24,7 @@ Endpoints:
 """
 
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -35,11 +36,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
 from app.core.crypto import encrypt_credential
+from app.core.required_fields import FilledText, refuse_blank, refuse_null
 from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.url_secrets import reply_text
 from app.models import UserRole
 from app.models.core import Controller, Site
 from app.models.radius import Dot1xAuthEvent, Dot1xPortConfig, RadiusServerProfile
 from app.modules.network.models import PortProfile, WifiNetwork
+from app.services.adapter_preflight_common import confirmation_required
 from app.services.radius import RadiusProfileService
 
 logger = logging.getLogger(__name__)
@@ -75,8 +79,24 @@ def _require_admin(user: Any) -> None:
 # --- RADIUS Profile ---
 
 
+_ODD_HOST = "host must be an IP address or a host name, without a scheme or a port"
+
+
+def _is_host(value: str) -> bool:
+    """An address, or a name whose last part is no number (``10.0.0.300``)."""
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        name = value.removesuffix(".")
+        parts = name.split(".")
+        return all(re.fullmatch(r"[\w-]{1,63}", p) for p in parts) and not parts[-1].isdigit()
+    return True
+
+
 class RadiusProfileCreate(BaseModel):
-    name: str = Field(..., max_length=255)
+    name: FilledText = Field(..., max_length=255)
     host: str = Field(..., max_length=255)
     port: int = Field(1812, ge=1, le=65535)
     shared_secret: str = Field(..., min_length=1)
@@ -111,6 +131,8 @@ class RadiusProfileCreate(BaseModel):
             ):
                 raise
             # It's a hostname, that's fine
+        if not _is_host(v):
+            raise ValueError(_ODD_HOST)
         return v
 
 
@@ -181,7 +203,7 @@ class Dot1xConfigCreate(BaseModel):
     controller_id: UUID
     radius_profile_id: UUID
     auth_mode: str = Field("port-based", pattern=r"^(port-based|mac-based|multi-host)$")
-    guest_vlan_id: int | None = None
+    guest_vlan_id: int | None = Field(None, ge=1, le=4094)
     dynamic_vlan: bool = False
     reauthentication_interval: int = Field(3600, ge=60, le=86400)
 
@@ -197,6 +219,10 @@ class Dot1xConfigResponse(BaseModel):
     dynamic_vlan: bool
     reauthentication_interval: int
     push_status: str
+    push_error: str | None = Field(
+        None,
+        description="Why the push failed. Only in the answer to a new setting: it is not stored",
+    )
     pushed_at: str | None = None
     created_at: str | None = None
 
@@ -242,7 +268,7 @@ def _profile_to_response(p: RadiusServerProfile) -> RadiusProfileResponse:
     )
 
 
-def _config_to_response(c: Dot1xPortConfig) -> Dot1xConfigResponse:
+def _config_to_response(c: Dot1xPortConfig, push_error: str | None = None) -> Dot1xConfigResponse:
     return Dot1xConfigResponse(
         id=str(c.id),
         port_profile_id=str(c.port_profile_id) if c.port_profile_id else None,
@@ -254,6 +280,7 @@ def _config_to_response(c: Dot1xPortConfig) -> Dot1xConfigResponse:
         dynamic_vlan=c.dynamic_vlan,
         reauthentication_interval=c.reauthentication_interval,
         push_status=c.push_status,
+        push_error=push_error,
         pushed_at=c.pushed_at.isoformat() if c.pushed_at else None,
         created_at=c.created_at.isoformat() if c.created_at else None,
     )
@@ -357,6 +384,12 @@ async def update_radius_profile(
         raise HTTPException(status_code=404, detail="RADIUS profile not found")
 
     update_data = data.model_dump(exclude_unset=True)
+    refuse_null(update_data, RadiusServerProfile, "shared_secret")
+    refuse_blank(update_data, profile, "name")
+    # The one an old row holds may be sent along.
+    host = update_data.get("host", profile.host)
+    if host != profile.host and not _is_host(host):
+        raise HTTPException(status_code=422, detail=_ODD_HOST)
 
     # Map ``shared_secret`` input to the ``shared_secret_encrypted`` column
     if "shared_secret" in update_data:
@@ -387,10 +420,17 @@ async def update_radius_profile(
 @router.delete("/profiles/{profile_id}", status_code=204)
 async def delete_radius_profile(
     profile_id: UUID,
+    confirmed: bool = Query(
+        False,
+        description="The answer to the 409 of type confirmation_required: a controller has an "
+        "802.1X setting with this profile and keeps it.",
+    ),
     session: AsyncSession = Depends(get_session),
     user: Any = Depends(get_current_active_user),
 ) -> None:
-    """Soft-delete a RADIUS server profile."""
+    """Soft-delete a RADIUS server profile, and the 802.1X settings with it. Asks first (409)
+    while a controller has one: FreeSDN does not take it off there, so the controller goes on
+    asking this server."""
     _require_admin(user)
 
     org_id = _org_id(user)
@@ -405,7 +445,28 @@ async def delete_radius_profile(
     if not profile:
         raise HTTPException(status_code=404, detail="RADIUS profile not found")
 
+    settings = (
+        await session.execute(
+            select(Dot1xPortConfig, Controller.deleted_at)
+            .join(Controller, Dot1xPortConfig.controller_id == Controller.id)
+            .where(
+                Dot1xPortConfig.radius_profile_id == profile_id,
+                Dot1xPortConfig.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    in_use = sum(s.push_status == "pushed" and gone is None for s, gone in settings)
+    if in_use and not confirmed:
+        raise confirmation_required(
+            f"The profile is in use: {in_use} 802.1X setting(s) with it are on a controller, "
+            "which goes on asking this server. Take them off there, or confirm to delete the "
+            "profile in FreeSDN only.",
+            confirm_with="confirmed",
+        )
+
     profile.deleted_at = datetime.now(UTC)
+    for setting, _ in settings:
+        setting.deleted_at = profile.deleted_at
     if hasattr(profile, "updated_by"):
         profile.updated_by = user.id
 
@@ -578,6 +639,9 @@ async def create_dot1x_config(
             config.id,
             push_result.get("error"),
         )
+
+        failure = push_result.get("error") or "The controller did not take the setting"
+        return _config_to_response(config, reply_text(failure))
 
     return _config_to_response(config)
 

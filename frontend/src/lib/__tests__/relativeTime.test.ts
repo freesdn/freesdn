@@ -35,6 +35,8 @@ describe('relativeTime', () => {
 
   it('gives a date past a week, and null, "Never" or "Unknown" without a readable time', () => {
     expect(relativeTime(ago(10 * 86400), { now: NOW })).toMatch(/2026/);
+    expect(relativeTime(ago(10 * 86400), { now: NOW })).not.toMatch(/\d:\d\d/);
+    expect(relativeTime(ago(10 * 86400), { now: NOW, timeOfDay: true })).toMatch(/2026.*\d:\d\d/);
     expect(relativeTime(null)).toBeNull();
     expect(relativeTime('not a date')).toBeNull();
     expect(relativeTimeOrNever(null)).toBe('Never');

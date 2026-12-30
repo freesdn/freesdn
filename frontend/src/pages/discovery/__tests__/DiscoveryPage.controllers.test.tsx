@@ -34,6 +34,7 @@ const CONTROLLERS = [
   controller('c-off', 'Old Omada', 's-1', { is_active: false }),
   controller('c-pbx', 'Office PBX', 's-1', { controller_type: 'freepbx', status: 'unknown', config: { paired_from: 'voip.pbx' } }),
   controller('c-far', 'Far Omada', 's-2'),
+  controller('c-gs', 'Desk phone', 's-2', { controller_type: 'grandstream', status: 'disconnected' }),
 ];
 const SITES = [{ id: 's-1', name: 'North' }, { id: 's-2', name: 'South' }];
 
@@ -80,7 +81,7 @@ const row = async (name: string) => (await screen.findByRole('cell', { name })).
 it('shows the numbers of the discovery', async () => {
   const user = userEvent.setup();
   render();
-  await user.click(within(await row('Core Omada')).getByRole('button', { name: 'Start discovery' }));
+  await user.click(within(await row('Core Omada')).getByRole('button', { name: 'Start discovery: Core Omada' }));
   await waitFor(() => expect(started).toEqual(['/discovery/controllers/c-a']));
   event('started', 'c-a', 'Core Omada');
   event('completed', 'c-a', 'Core Omada', stats(12, 3, 9));
@@ -98,11 +99,12 @@ it('finds a controller by the type its row shows', async () => {
   expect(await screen.findByRole('cell', { name: 'Core Omada' })).toBeInTheDocument();
 }, 15_000);
 
-it('starts nothing on the entry of a PBX or on a disabled controller, which never answer', async () => {
+it('starts nothing on the entry of a PBX or a phone, or on a disabled controller, which never answer', async () => {
   const user = userEvent.setup();
   render();
   await row('Core Omada');
-  expect(within(await row('Old Omada')).getByRole('button', { name: 'Start discovery' })).toBeDisabled();
+  expect(within(await row('Old Omada')).getByRole('button', { name: 'Start discovery: Old Omada' })).toBeDisabled();
+  expect(within(await row('Desk phone')).getByRole('button', { name: 'Start discovery: Desk phone' })).toBeDisabled();
   expect(screen.queryByRole('cell', { name: 'Office PBX' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('combobox', { name: 'Controller' }));
   await screen.findByRole('option', { name: 'Core Omada' });
@@ -136,7 +138,7 @@ it('adds up a discovery of all controllers of the site and waits for the last of
 it('stops waiting for a controller that does not start', async () => {
   const user = userEvent.setup();
   render();
-  const start = within(await row('Core Omada')).getByRole('button', { name: 'Start discovery' });
+  const start = within(await row('Core Omada')).getByRole('button', { name: 'Start discovery: Core Omada' });
   vi.useFakeTimers({ shouldAdvanceTime: true });
   await user.click(start);
   await waitFor(() => expect(start).toBeDisabled());
@@ -150,6 +152,17 @@ it('does not say that there are no controllers when their list could not be read
   render();
   expect(await screen.findByRole('button', { name: 'Try again' }, { timeout: 8000 })).toBeInTheDocument();
   expect(screen.queryByText(/^No controllers found/)).not.toBeInTheDocument();
+  expect(screen.queryByText('Controllers (0)')).not.toBeInTheDocument();
+}, 15_000);
+
+it('takes the keyboard into the wizard and back to its button', async () => {
+  useSiteStore.setState({ selectedSiteId: 's-1' });
+  const user = userEvent.setup();
+  renderWithProviders(<DiscoveryPage />, { initialPath: '/discovery', routePath: '/discovery/:tab?' });
+  await user.click(await screen.findByRole('button', { name: 'Wizard' }));
+  expect(screen.getByRole('heading', { name: 'Scan wizard' })).toHaveFocus();
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Wizard' })).toHaveFocus());
 }, 15_000);
 
 it('offers the controllers of the site that is chosen in the wizard, also when the header has another', async () => {

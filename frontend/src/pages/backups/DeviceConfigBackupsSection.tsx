@@ -226,6 +226,7 @@ function HistoryDialog({ target, onClose }: { target: ConfigBackupTarget; onClos
                 <button
                   type="button"
                   onClick={() => setSelected(version.version)}
+                  aria-current={selected === version.version || undefined}
                   className={cn(
                     'w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted',
                     selected === version.version && 'bg-muted font-medium text-foreground',
@@ -324,6 +325,7 @@ export function DeviceConfigBackupsSection() {
               <tbody>
                 {targets.data.map((target) => {
                   const canManage = mayManage(target);
+                  const named = (action: string) => t('BackupsPage.actions.rowAction', { action, name: target.display_name });
                   const manageReason = canManage ? undefined : t('DeviceConfigBackups.permission.manage');
                   return (
                   <tr key={target.id} className="border-b border-border last:border-0">
@@ -345,12 +347,12 @@ export function DeviceConfigBackupsSection() {
                         </span>
                       )}
                     </td>
-                    <td className="py-2 pr-3 text-muted-foreground">{when(target.last_success_at)}</td>
+                    <td className="min-w-28 py-2 pr-3 text-muted-foreground">{when(target.last_success_at)}</td>
                     <td className="py-2 pr-3 text-muted-foreground">{target.latest_version ?? '-'}</td>
                     <td className="py-2 pr-3 text-muted-foreground" data-testid={`config-schedule-${target.id}`}>
                       {target.enabled ? intervalLabel(t, target.interval_hours) : t('DeviceConfigBackups.disabled')}
                     </td>
-                    <td className="py-2 pr-3 text-muted-foreground">
+                    <td className="min-w-28 py-2 pr-3 text-muted-foreground">
                       {target.enabled ? when(target.next_due_at) : t('DeviceConfigBackups.disabled')}
                     </td>
                     <td className="py-2 text-right whitespace-nowrap">
@@ -368,6 +370,7 @@ export function DeviceConfigBackupsSection() {
                           variant="ghost"
                           size="sm"
                           className="gap-1"
+                          aria-label={named(t('DeviceConfigBackups.actions.schedule'))}
                           disabled={!canManage || UNSCHEDULABLE.has(target.last_status)}
                           onClick={() => setScheduleFor(target)}
                         >
@@ -379,6 +382,7 @@ export function DeviceConfigBackupsSection() {
                         variant="ghost"
                         size="sm"
                         className="gap-1"
+                        aria-label={named(t('DeviceConfigBackups.actions.history'))}
                         disabled={target.latest_version === null}
                         onClick={() => setHistoryFor(target)}
                       >
@@ -390,6 +394,7 @@ export function DeviceConfigBackupsSection() {
                           variant="outline"
                           size="sm"
                           className="gap-1 lg:ml-1"
+                          aria-label={named(t('DeviceConfigBackups.actions.capture'))}
                           disabled={!canManage || target.capture_running || capture.isPending}
                           onClick={() => capture.mutate(target)}
                         >

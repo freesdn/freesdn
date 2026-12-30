@@ -96,6 +96,10 @@ class GatewaySyncStatus(StrEnum):
     NEVER = "never"
 
 
+#: How the last error of a full sync begins whose sections FreeSDN read and could not keep.
+SYNC_NOT_STORED = "read, but not stored"
+
+
 class FirewallDevice(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     """
     Firewall/UTM device.

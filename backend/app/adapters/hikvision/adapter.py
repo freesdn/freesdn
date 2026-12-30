@@ -61,6 +61,7 @@ import httpx
 from app.adapters import io_policy
 from app.adapters.apply_context import (
     FORCE_DOES_NOT_LIFT_READ_ONLY,
+    WriteVerdict,
     count_device_read,
     count_device_write,
     http_answer_verdict,
@@ -88,7 +89,13 @@ from app.adapters.exceptions import (
 )
 from app.adapters.http_utils import CircuitBreaker
 from app.adapters.recorder_clock import MAX_AGE_S as RECORDER_CLOCK_MAX_AGE_S
-from app.adapters.recorder_clock import RecorderClock
+from app.adapters.recorder_clock import (
+    DaylightRule,
+    RecorderClock,
+    has_fixed_zone,
+    offset_text,
+    read_device_time,
+)
 from app.core.http_client import build_async_client
 from app.core.tls_errors import with_tls_reason
 from app.core.url_host import url_host
@@ -398,16 +405,8 @@ def _findall(element: ET.Element, tag: str) -> list[ET.Element]:
     return [child for child in element if _strip_ns(child.tag) == tag]
 
 
-def _clock_skew_s(local_time: str, server_now: datetime) -> float | None:
-    """A device's ``<localTime>`` (ISO with its UTC offset) minus ``server_now``, in
-    seconds; None when the time carries no offset or does not parse."""
-    try:
-        device = datetime.fromisoformat(local_time.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if device.tzinfo is None:
-        return None
-    return (device - server_now).total_seconds()
+# A time in a recorded track's address: the recorder's local time with a literal Z.
+_TRACK_TIME = "%Y%m%dT%H%M%SZ"
 
 
 def _aware_utc(iso: str) -> datetime:
@@ -432,17 +431,6 @@ def _not_yet_recorded(start: datetime, now: datetime, clock: RecorderClock) -> s
             "set the recorder's time (NTP)"
         )
     return text + "."
-
-
-def _window_seconds(start_iso: str, end_iso: str) -> float:
-    """Length of an absolute ISO window in seconds (naive times are UTC; never negative)."""
-    from datetime import UTC, datetime
-
-    def _at(iso: str) -> datetime:
-        dt = datetime.fromisoformat(str(iso).strip().replace("Z", "+00:00"))
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-
-    return max(0.0, (_at(end_iso) - _at(start_iso)).total_seconds())
 
 
 def _flag(value: str | None) -> bool | None:
@@ -576,6 +564,9 @@ _MAX_CHANNELS = 256
 #: A recording search reads page after page while the recorder says it has more; this
 #: bounds one that never stops saying so.
 _MAX_SEARCH_SEGMENTS = 10_000
+#: And this one that takes its time: with a segment a page and half a minute for each it went
+#: on for days, and nobody else had a turn at that recorder (E1561).
+_SEARCH_SECONDS = 120.0
 
 # Font for the burned-in export watermark (Alpine font-dejavu, installed by
 # backend/Dockerfile).
@@ -953,6 +944,26 @@ def _md5_fips_safe(data: bytes = b"", *, usedforsecurity: bool = False) -> Any:
     return _ORIG_MD5(data, usedforsecurity=usedforsecurity)
 
 
+#: The ``statusCode`` values of a ``ResponseStatus`` that say nothing was changed: an invalid
+#: operation, format or content. Busy (2) and a device error (3) can come after a part of the
+#: write, and "restart needed" (7) after all of it.
+_NOTHING_CHANGED = frozenset({"4", "5", "6"})
+
+
+def _write_verdict(response: Any) -> WriteVerdict:
+    """How a camera's answer to a write counts. ISAPI refuses with HTTP 200 and a body
+    that says so (``_isapi_write_result``): counted as taken, a plain refusal was recorded as
+    a change whose outcome is unknown (E1562)."""
+    verdict = http_answer_verdict(response.status_code)
+    text = getattr(response, "text", "")
+    if verdict != "accepted" or not isinstance(text, str) or not text.strip():
+        return verdict
+    root = _parse_xml(text)
+    if root is None or _strip_ns(root.tag) != "ResponseStatus":
+        return verdict
+    return "refused" if _findtext(root, "statusCode", "") in _NOTHING_CHANGED else verdict
+
+
 #: The ISAPI POSTs that read: a recording search and a clip download.
 _READ_POSTS = ("/ISAPI/ContentMgmt/search", "/ISAPI/ContentMgmt/download")
 
@@ -980,7 +991,7 @@ class _CountedHttp:
             verb == "POST" and any(path in str(url) for path in _READ_POSTS)
         ):
             return await count_device_read(send)
-        return await count_device_write(send, lambda resp: http_answer_verdict(resp.status_code))
+        return await count_device_write(send, _write_verdict)
 
     async def request(self, method: str, url: Any, **kwargs: Any) -> httpx.Response:
         return await self._counted(method, url, self._client.request(method, url, **kwargs))
@@ -1861,15 +1872,19 @@ class HikvisionAdapter(BaseAdapter):
             if root is None:
                 return {}
 
-            device_time = _findtext(root, "localTime", "")
-            skew = _clock_skew_s(device_time, datetime.now(UTC)) if device_time else None
+            now = datetime.now(UTC)
+            device_time, _ = self._time_in(root, now)
             result: dict[str, Any] = {
-                "device_time": device_time,
+                "device_time": device_time.isoformat()
+                if device_time is not None
+                else _findtext(root, "localTime", ""),
                 "time_mode": _findtext(root, "timeMode", ""),
                 "time_zone": _findtext(root, "timeZone", ""),
                 # the device's clock minus FreeSDN's, whole seconds (None: unknown);
                 # a recorder labels its footage with its own clock
-                "clock_offset_s": round(skew) if skew is not None else None,
+                "clock_offset_s": round((device_time - now).total_seconds())
+                if device_time is not None
+                else None,
             }
 
             # NTP sub-element
@@ -1882,6 +1897,14 @@ class HikvisionAdapter(BaseAdapter):
         except Exception as exc:
             logger.warning("Failed to get time info: %s", exc)
             return {}
+
+    @staticmethod
+    def _time_in(root: ET.Element, now: datetime) -> tuple[datetime | None, DaylightRule | None]:
+        """The device's own time in ``/ISAPI/System/time``, with the UTC offset that its clock
+        has, and its daylight-saving rule."""
+        return read_device_time(
+            _findtext(root, "localTime", ""), _findtext(root, "timeZone", ""), now
+        )
 
     # The camera's clock source: /ISAPI/System/time (timeMode NTP or manual) and its
     # first NTP server, /ISAPI/System/time/ntpServers/1.
@@ -1922,10 +1945,13 @@ class HikvisionAdapter(BaseAdapter):
             server = _findtext(ntp, "ipAddress") or _findtext(ntp, "ipv6Address")
         else:
             server = _findtext(ntp, "hostName")
+        device_time, _ = self._time_in(clock, datetime.now(UTC))
         return {
             "time_mode": _findtext(clock, "timeMode"),
             "time_zone": _findtext(clock, "timeZone"),
-            "device_time": _findtext(clock, "localTime"),
+            "device_time": device_time.isoformat()
+            if device_time is not None
+            else _findtext(clock, "localTime"),
             "server": server,
             "addressing": addressing,
             "port": _safe_int(_findtext(ntp, "portNo", "123")),
@@ -2570,7 +2596,8 @@ class HikvisionAdapter(BaseAdapter):
     # =========================================================================
 
     async def recorder_clock(self) -> RecorderClock:
-        """The NVR's UTC offset and how far its clock is from FreeSDN's.
+        """The NVR's UTC offset, its daylight-saving rule and how far its clock is from
+        FreeSDN's.
 
         Read from ``/ISAPI/System/time`` ``<localTime>``. Hikvision's
         ContentMgmt/search matches recording windows against the device's
@@ -2581,6 +2608,8 @@ class HikvisionAdapter(BaseAdapter):
         It is read when a window is asked for; a reading under
         ``RECORDER_CLOCK_MAX_AGE_S`` old is reused, so the windows of one request
         move by the same amount. Unreadable: offset ``+00:00``, error not measured.
+        The rule is in ``<timeZone>``; one that does not explain the time it shows is not
+        used (E1464, E1755).
         """
         cached: RecorderClock | None = getattr(self, "_recorder_clock", None)
         read_at: float = getattr(self, "_recorder_clock_read_at", 0.0)
@@ -2589,6 +2618,8 @@ class HikvisionAdapter(BaseAdapter):
         offset = "+00:00"
         error: float | None = None
         measured_at: datetime | None = None
+        daylight: DaylightRule | None = None
+        daylight_unread = False
         try:
             url = urljoin(self.base_url, "/ISAPI/System/time")
             resp = await self._request("GET", url, timeout=httpx.Timeout(10.0))
@@ -2601,11 +2632,26 @@ class HikvisionAdapter(BaseAdapter):
                     elif len(lt) >= 6 and lt[-6] in "+-" and lt[-3] == ":":
                         offset = lt[-6:]
                     now = datetime.now(UTC)
-                    error = _clock_skew_s(lt, now)
-                    measured_at = now if error is not None else None
+                    zone = re.search(r"<timeZone>([^<]+)</timeZone>", resp.text)
+                    rule_text = zone.group(1) if zone else ""
+                    shown, daylight = read_device_time(lt, rule_text, now)
+                    if shown is not None:
+                        error = (shown - now).total_seconds()
+                        measured_at = now
+                        # Without a time zone it may change its clock all the same.
+                        daylight_unread = daylight is None and not has_fixed_zone(rule_text)
+                    if shown is not None and daylight is not None:
+                        # Some devices write the offset of winter all year (E1755).
+                        offset = offset_text(shown.utcoffset() or timedelta(0))
         except Exception:
             pass
-        clock = RecorderClock(utc_offset=offset, error_s=error, measured_at=measured_at)
+        clock = RecorderClock(
+            utc_offset=offset,
+            error_s=error,
+            measured_at=measured_at,
+            daylight=daylight,
+            daylight_unread=daylight_unread,
+        )
         self._recorder_clock = clock
         self._recorder_clock_read_at = _monotonic()
         return clock
@@ -2652,63 +2698,44 @@ class HikvisionAdapter(BaseAdapter):
         )
 
     @staticmethod
-    def _to_device_local_iso(iso_str: str, offset: str, shift_s: int = 0) -> str:
-        """Convert an ISO-8601 instant to the device local clock + ``offset``.
+    def _search_window(clock: RecorderClock, start: str, end: str) -> tuple[str, str]:
+        """An ISO-8601 window as the recorder is asked for it: its own wall clock times.
 
-        Hikvision ContentMgmt/search wants device-LOCAL times WITH the offset
-        suffix (e.g. ``2026-05-31T04:00:00-05:00``); a naive or ``Z`` input is
-        treated as UTC and shifted into the device's zone, after moving it by
-        ``shift_s`` (the recorder clock's error, :class:`RecorderClock`). Returns
-        the input unchanged if it can't be parsed (graceful degrade).
+        Hikvision ContentMgmt/search wants device-LOCAL times WITH the offset suffix (e.g.
+        ``2026-05-31T04:00:00-05:00``), each with the offset the clock had at that time. A
+        naive or ``Z`` input is UTC. Returns the input unchanged if it can't be parsed
+        (graceful degrade).
         """
-        from datetime import UTC, datetime, timedelta, timezone
-
-        s = (iso_str or "").strip()
-        if not s:
-            return s
+        start, end = (start or "").strip(), (end or "").strip()
         try:
-            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        except ValueError:
-            return s
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
-        try:
-            sign = 1 if offset[0] == "+" else -1
-            oh, om = int(offset[1:3]), int(offset[4:6])
-            tz = timezone(sign * timedelta(hours=oh, minutes=om))
-        except (ValueError, IndexError):
-            return s
-        dt += timedelta(seconds=shift_s)
-        return dt.astimezone(tz).strftime("%Y-%m-%dT%H:%M:%S") + offset
+            first, last = clock.label_window(_aware_utc(start), _aware_utc(end))
+        except (ValueError, OverflowError):
+            return start, end
+        return first.isoformat(timespec="seconds"), last.isoformat(timespec="seconds")
 
     @staticmethod
-    def _local_z_to_utc(iso_z: str, offset: str, shift_s: int = 0) -> str:
-        """Convert an NVR ``...Z`` timestamp (really device-LOCAL wall-clock) to a
-        REAL UTC ISO string.
+    def _label_to_utc(label: str, clock: RecorderClock, *, last: bool = False) -> str:
+        """The REAL UTC time of an NVR ``...Z`` timestamp (really device-LOCAL wall-clock).
 
-        Hikvision search/playback report device-local wall-clock with a literal
-        ``Z`` suffix (the inverse quirk of :meth:`_to_device_local_iso`). The API
-        speaks real UTC, so reinterpret the wall-clock in the device's zone and
-        shift to UTC, then take off ``shift_s`` (the recorder clock's error). Returns
-        the input unchanged if it can't be parsed.
+        Hikvision search/playback report device-local wall-clock with a literal ``Z``
+        suffix. The API speaks real UTC (:meth:`RecorderClock.real_of`). Returns the input
+        unchanged if it can't be parsed.
         """
-        from datetime import UTC, datetime, timedelta, timezone
+        s = (label or "").strip()
+        try:
+            wall = datetime.fromisoformat(s.replace("Z", "")).replace(tzinfo=None)
+            return clock.real_of(wall, last=last).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, OverflowError):
+            return s
 
-        s = (iso_z or "").strip()
-        if not s:
-            return s
-        try:
-            naive = datetime.fromisoformat(s.replace("Z", ""))
-        except ValueError:
-            return s
-        try:
-            sign = 1 if offset[0] == "+" else -1
-            oh, om = int(offset[1:3]), int(offset[4:6])
-            tz = timezone(sign * timedelta(hours=oh, minutes=om))
-        except (ValueError, IndexError):
-            tz = UTC
-        real = naive.replace(tzinfo=tz).astimezone(UTC) - timedelta(seconds=shift_s)
-        return real.strftime("%Y-%m-%dT%H:%M:%SZ")
+    @staticmethod
+    def _track_window(clock: RecorderClock, start: datetime, seconds: int) -> tuple[str, str]:
+        """The labels to play from a real instant on: its own first, and a last one that is
+        at least ``seconds`` later on the recorder's wall clock."""
+        first = clock.label(start).replace(tzinfo=None)
+        last = clock.label(start + timedelta(seconds=seconds)).replace(tzinfo=None)
+        last = max(last, first + timedelta(seconds=seconds))
+        return first.strftime(_TRACK_TIME), last.strftime(_TRACK_TIME)
 
     async def search_recordings(
         self,
@@ -2755,15 +2782,14 @@ class HikvisionAdapter(BaseAdapter):
         # moved by the recorder clock's error like every recorded window.
         search_id = "{" + str(uuid4()) + "}"
         clock = await self.recorder_clock()
-        offset, shift_s = clock.utc_offset, clock.shift_s
-        start_local = self._to_device_local_iso(str(start_time), offset, shift_s)
-        end_local = self._to_device_local_iso(str(end_time), offset, shift_s)
+        start_local, end_local = self._search_window(clock, str(start_time), str(end_time))
 
         url = urljoin(self.base_url, "/ISAPI/ContentMgmt/search")
         # The NVR reports segment times as device-local wall-clock with a
         # literal Z; normalize to REAL UTC so the API/timeline/playback all
         # agree (offset was already fetched for the search window).
         recordings: list[dict[str, Any]] = []
+        ends_at = _monotonic() + _SEARCH_SECONDS
         while True:
             position = len(recordings)
             xml_data = (
@@ -2781,12 +2807,19 @@ class HikvisionAdapter(BaseAdapter):
                 "</metadataDescriptor></metadataList>"
                 "</CMSearchDescription>"
             )
-            response = await self._http.post(
-                url,
-                content=xml_data,
-                headers={"Content-Type": "application/xml"},
-                timeout=30.0,
-            )
+            try:
+                async with asyncio.timeout(max(0.0, ends_at - _monotonic())):
+                    response = await self._http.post(
+                        url,
+                        content=xml_data,
+                        headers={"Content-Type": "application/xml"},
+                        timeout=30.0,
+                    )
+            except TimeoutError as exc:
+                raise AdapterError(
+                    "The recorder took too long to list its recordings; ask for a shorter time",
+                    adapter_id="hikvision",
+                ) from exc
             if response.status_code != 200:
                 reason = _isapi_unsupported(response)
                 if reason:
@@ -2832,11 +2865,11 @@ class HikvisionAdapter(BaseAdapter):
                 }
 
                 if time_span is not None:
-                    rec["start_time"] = self._local_z_to_utc(
-                        _findtext(time_span, "startTime", ""), offset, shift_s
+                    rec["start_time"] = self._label_to_utc(
+                        _findtext(time_span, "startTime", ""), clock
                     )
-                    rec["end_time"] = self._local_z_to_utc(
-                        _findtext(time_span, "endTime", ""), offset, shift_s
+                    rec["end_time"] = self._label_to_utc(
+                        _findtext(time_span, "endTime", ""), clock, last=True
                     )
 
                 rec["playback_uri"] = _findtext(item, "playbackURI", "")
@@ -2908,6 +2941,25 @@ class HikvisionAdapter(BaseAdapter):
             f"Streaming/tracks/{track_id}?starttime={st}&endtime={et}"
         )
 
+    async def get_recorded_address(self, channel: int, start_time: str, end_time: str) -> str:
+        """:meth:`get_playback_url` for an absolute window: the recorder reads the times in it
+        on its own wall clock, whatever stands behind them (E1740). Times that cannot be
+        parsed are passed on as they are."""
+        clock = await self.recorder_clock()
+        try:
+            first, last = clock.label_window(_aware_utc(start_time), _aware_utc(end_time))
+        except (ValueError, OverflowError):
+            return self.get_playback_url(
+                channel=channel,
+                start_time=start_time.replace("-", "").replace(":", ""),
+                end_time=end_time.replace("-", "").replace(":", ""),
+            )
+        return self.get_playback_url(
+            channel=channel,
+            start_time=first.strftime(_TRACK_TIME),
+            end_time=last.strftime(_TRACK_TIME),
+        )
+
     def get_playback_url_internal(
         self,
         device_id: str = "",
@@ -2959,8 +3011,6 @@ class HikvisionAdapter(BaseAdapter):
         opens a forward window of ``duration_s`` seconds (clamped 10s..1h).
         The HLS layer transcodes/remuxes from this URL.
         """
-        from datetime import UTC, datetime, timedelta, timezone
-
         channel = _validate_channel(channel)
         raw = str(start_time).strip().replace("Z", "+00:00")
         start_dt = datetime.fromisoformat(raw)
@@ -2969,20 +3019,8 @@ class HikvisionAdapter(BaseAdapter):
 
         clock = await self.recorder_clock()
         self._refuse_unrecorded(start_dt, clock)
-        offset = clock.utc_offset
-        try:
-            sign = 1 if offset[0] == "+" else -1
-            oh, om = int(offset[1:3]), int(offset[4:6])
-            local_tz = timezone(sign * timedelta(hours=oh, minutes=om))
-        except (ValueError, IndexError):
-            local_tz = UTC
-        ls = clock.to_recorder(start_dt).astimezone(local_tz)
-        le = ls + timedelta(seconds=max(10, min(int(duration_s), 3600)))
-
-        def _ts(dt: datetime) -> str:
-            return dt.strftime("%Y%m%dT%H%M%SZ")
-
-        return self.get_playback_url_internal(channel=channel, start_time=_ts(ls), end_time=_ts(le))
+        first, last = self._track_window(clock, start_dt, max(10, min(int(duration_s), 3600)))
+        return self.get_playback_url_internal(channel=channel, start_time=first, end_time=last)
 
     async def get_playback_frame(
         self,
@@ -3009,8 +3047,6 @@ class HikvisionAdapter(BaseAdapter):
             AdapterError: if the time is malformed, ffmpeg is missing,
                 or no frame could be decoded (e.g. a recording gap).
         """
-        from datetime import UTC, datetime, timedelta, timezone
-
         channel = _validate_channel(channel)
 
         # Parse the absolute instant; tolerate trailing Z and treat naive as UTC.
@@ -3033,26 +3069,10 @@ class HikvisionAdapter(BaseAdapter):
         # the recorder clock's error first, like every recorded window.
         clock = await self.recorder_clock()
         self._refuse_unrecorded(start_dt, clock)
-        offset = clock.utc_offset
-        try:
-            sign = 1 if offset[0] == "+" else -1
-            oh, om = int(offset[1:3]), int(offset[4:6])
-            local_tz = timezone(sign * timedelta(hours=oh, minutes=om))
-        except (ValueError, IndexError):
-            local_tz = UTC
-        local_start = clock.to_recorder(start_dt).astimezone(local_tz)
         # 10s window (was 5s) so the seek reliably lands on a GOP head — HEVC
         # keyframes are sparse, and a too-narrow window can miss the IDR.
-        local_end = local_start + timedelta(seconds=10)
-
-        def _hik_ts(dt: datetime) -> str:
-            return dt.strftime("%Y%m%dT%H%M%SZ")
-
-        rtsp_url = self.get_playback_url_internal(
-            channel=channel,
-            start_time=_hik_ts(local_start),
-            end_time=_hik_ts(local_end),
-        )
+        first, last = self._track_window(clock, start_dt, 10)
+        rtsp_url = self.get_playback_url_internal(channel=channel, start_time=first, end_time=last)
 
         async with _through_go2rtc(rtsp_url) as source:
             # ffmpeg: pull one frame, output a single JPEG to stdout.
@@ -4637,11 +4657,10 @@ class HikvisionAdapter(BaseAdapter):
             # exactly like ContentMgmt/search. Convert UTC->device-local here so
             # this path is time-axis-consistent with search_recordings and the
             # watermarked export (the recorder clock's error included).
-            # _to_device_local_iso degrades gracefully (returns input unchanged)
-            # if unparseable.
+            # _search_window degrades gracefully (returns input unchanged) if
+            # unparseable.
             clock = await self.recorder_clock()
-            start_time = self._to_device_local_iso(start_time, clock.utc_offset, clock.shift_s)
-            end_time = self._to_device_local_iso(end_time, clock.utc_offset, clock.shift_s)
+            start_time, end_time = self._search_window(clock, start_time, end_time)
 
             url = urljoin(self.base_url, "/ISAPI/ContentMgmt/download")
             xml_body = (
@@ -4700,8 +4719,7 @@ class HikvisionAdapter(BaseAdapter):
         # literal Z silently yields no footage on a non-UTC NVR. Moved by the
         # recorder clock's error like every recorded window.
         clock = await self.recorder_clock()
-        start_time = self._to_device_local_iso(start_time, clock.utc_offset, clock.shift_s)
-        end_time = self._to_device_local_iso(end_time, clock.utc_offset, clock.shift_s)
+        start_time, end_time = self._search_window(clock, start_time, end_time)
 
         url = urljoin(self.base_url, "/ISAPI/ContentMgmt/download")
         xml_body = (
@@ -4749,26 +4767,14 @@ class HikvisionAdapter(BaseAdapter):
         """Credentialed recorded-track RTSP for an absolute UTC [start, end] window
         (moved by the recorder clock's error and converted to the NVR's local clock,
         like get_playback_rtsp_url)."""
-        from datetime import UTC, timedelta, timezone
-
         channel = _validate_channel(channel)
         clock = await self.recorder_clock()
         self._refuse_unrecorded(_aware_utc(start_iso), clock)
-        offset = clock.utc_offset
-        try:
-            sign = 1 if offset[0] == "+" else -1
-            oh, om = int(offset[1:3]), int(offset[4:6])
-            local_tz = timezone(sign * timedelta(hours=oh, minutes=om))
-        except (ValueError, IndexError):
-            local_tz = UTC
-
-        def _conv(iso: str) -> str:
-            return (
-                clock.to_recorder(_aware_utc(iso)).astimezone(local_tz).strftime("%Y%m%dT%H%M%SZ")
-            )
-
+        first, last = clock.label_window(_aware_utc(start_iso), _aware_utc(end_iso))
         return self.get_playback_url_internal(
-            channel=channel, start_time=_conv(start_iso), end_time=_conv(end_iso)
+            channel=channel,
+            start_time=first.strftime(_TRACK_TIME),
+            end_time=last.strftime(_TRACK_TIME),
         )
 
     async def stream_clip_watermarked(
@@ -4780,7 +4786,10 @@ class HikvisionAdapter(BaseAdapter):
         adds the export provenance the camera can't know.
         """
         rtsp = await self._recorded_rtsp_for_range(channel, start_iso, end_iso)
-        window_s = _window_seconds(start_iso, end_iso)
+        # Not the window's own length: over the night in which the clock is put back the
+        # recorder is asked for more, and the export ran out of time (E1746).
+        clock = await self.recorder_clock()
+        window_s = clock.longest_answer(_aware_utc(start_iso), _aware_utc(end_iso)).total_seconds()
         # Sanitise for the drawtext filter — drop chars that break its parser.
         safe = re.sub(r"[:'\\%\n\r]", " ", overlay_text)[:120]
         # Alpine's font-dejavu path (backend/Dockerfile installs it); the Debian
@@ -4847,7 +4856,8 @@ class HikvisionAdapter(BaseAdapter):
             try:
                 assert proc.stdout is not None
                 # Time spent waiting for FFmpeg (not for the reader of this export) is
-                # bounded: twice the window plus two minutes, whatever go2rtc does.
+                # bounded: twice what the recorder may send plus two minutes, whatever go2rtc
+                # does.
                 budget = 2 * window_s + EXPORT_WAIT_EXTRA_S
                 loop = asyncio.get_running_loop()
                 while True:

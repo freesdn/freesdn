@@ -146,6 +146,13 @@ ANNOUNCE_CLAIM_MAX_SECONDS = 3600
 ANNOUNCE_GIVE_UP_SECONDS = 24 * 3600
 # The ``alert.resolved`` event of one resolution has one id, however often it is tried.
 RESOLUTION_EVENT_NAMESPACE = uuid.UUID("6c1f4a52-6f8e-4e0b-9d55-0b1f2a7e3c11")
+# What the notification of a resolution says that ended nothing (``Alert.still_to_settle``).
+_NOT_SETTLED = (
+    "It was resolved by an automation, or by someone who may not change the firewall, and that "
+    "settles nothing: FreeSDN still counts what it is about and can refuse changes to this "
+    "firewall. Once it is dealt with, someone with write access to the firewall has to resolve "
+    "it on the Alerts page"
+)
 # The parts of an announcement, in the order they are made.
 ANNOUNCE_PARTS = ("event", "notify")
 # A new alert's ``alert.fired`` event has one id, however often it is tried.
@@ -429,6 +436,13 @@ ANOMALY_BASELINE_SPARE = 6
 #: its own in the baseline, and past a certain threshold it could never be reported again
 #: after a check that was missed or an alert that was held back. Eight are over an hour.
 ANOMALY_RUN_MAX = 8
+
+#: Two readings in a row are enough when both are this many times the rule's deviation off;
+#: closer to it, a third has to be off too. Readings follow each other (correlated by 0.2 to
+#: 0.6 on a real server), so where one is just past three deviations the next often is as
+#: well: simulated at 0.5, a hundred healthy devices raised 11 alerts a day, and 2 like this.
+#: A clear jump still is an alert at its second reading (E1039).
+ANOMALY_PAIR_FACTOR = 1.25
 
 #: The fewest other samples an anomaly is measured by. Two are close to each other by
 #: chance: with two, one in ten judgements of an ordinary device was an anomaly at the
@@ -802,8 +816,9 @@ class _SeriesBaselines:
     def judge(self, series: str, recent: Sequence[Fraction], threshold: float) -> _Judgement:
         """``series`` by its newest samples (``recent``, newest first), for firing and for
         recovery alike. Two in a row have to be anomalous: of a hundred healthy devices,
-        one has a single sample three deviations off in every third round. An anomaly is
-        measured by :data:`ANOMALY_OTHERS_MIN` samples at least."""
+        one has a single sample three deviations off in every third round. Two that are
+        not far off need a third (:data:`ANOMALY_PAIR_FACTOR`). An anomaly is measured by
+        :data:`ANOMALY_OTHERS_MIN` samples at least."""
         baseline = self.of(series)
         if baseline.count < 3:
             return _Judgement(None)
@@ -837,14 +852,15 @@ class _SeriesBaselines:
         any of them. With one in the baseline of the other, the deviation cannot pass
         about the root of the number of samples however far the device jumped: a
         threshold of 6 never fired over 36 samples, nor did 3 over 8. A run is at most a
-        quarter of the samples: what is left of a small window is no measure of more. Of
-        three samples, two taken out leave one, no baseline: each is judged against the
-        two others."""
-        longest = max(2, min(ANOMALY_RUN_MAX, baseline.count // 4))
+        quarter of the samples, or three: what is left of a small window is no measure of
+        more. Of three samples, two taken out leave one, no baseline: each is judged against
+        the two others."""
+        longest = max(3, min(ANOMALY_RUN_MAX, baseline.count // 4))
         for length in range(2, min(longest, len(recent)) + 1):
             run, others = recent[:length], baseline.count - length
             apart = run if others >= 2 else ()
-            if any(baseline.normal(value, threshold, apart) for value in run):
+            past = threshold * ANOMALY_PAIR_FACTOR if length == 2 else threshold
+            if any(baseline.normal(value, past, apart) for value in run):
                 continue
             if others < 2:
                 return _Judgement(None)
@@ -2701,8 +2717,12 @@ class AlertRuleService:
                 payload={
                     "alert_id": str(alert.id),
                     "rule_id": str(alert.rule_id) if alert.rule_id else None,
+                    # As ``alert.fired`` carries them: a rule on "alert.*" that asks for the
+                    # rule's name never heard that its alert was resolved (E1760).
+                    "rule_name": alert.title.split("] ", 1)[-1],
                     "severity": alert.severity,
                     "title": alert.title,
+                    "message": alert.message,
                     "resolved_by": str(user_id) if user_id is not None else None,
                     # As ``alert.fired`` carries them: a site-limited subscriber sees
                     # the resolution of an alert of its site.
@@ -2751,7 +2771,16 @@ class AlertRuleService:
 
         title = alert.title
         shown = f"[RESOLVED] {title}" if kind is RESOLVED else title
-        body = f"Alert has been resolved: {title}" if kind is RESOLVED else alert.message
+        # The title is the rule's: with the message it says which device is well again.
+        body = (
+            f"Alert has been resolved: {title}. The alert was: {alert.message}"
+            if kind is RESOLVED
+            else alert.message
+        )
+        if kind is RESOLVED and alert.still_to_settle:
+            # In the words of the alert pages (E881).
+            shown = f"[RESOLVED, NOT SETTLED] {title}"
+            body = f"{body.rstrip('.')}. {_NOT_SETTLED}."
         outcomes: dict[str, str] = {}
         # While the alert's firing notification is still owed to some recipient, the
         # resolve notification goes only to those its firing reached (sent, or handed
@@ -3909,6 +3938,7 @@ class AlertRuleService:
         fired: list[Alert] = []
         over = [row for row in series if self._compare(float(row[1]), operator, threshold)]
         gone = await self._gone_from_their_site({(row[3], row[2]) for row in over})
+        about = await self._names_of(rule, {(row[3], row[2]) for row in over})
         for labels_hash, value, site_id, device_id, at in over:
             if (device_id, site_id) in gone:
                 continue
@@ -3929,8 +3959,12 @@ class AlertRuleService:
                     "metric": metric,
                     "measured_at": at,
                     "breach_series": labels_hash,
-                    "message": f"{metric} is {value:g} (threshold: {operator} {threshold})",
+                    "message": self._about(
+                        about[device_id, site_id],
+                        f"{metric} is {value:g} (threshold: {operator} {threshold})",
+                    ),
                     "details": {
+                        **about[device_id, site_id],
                         "metric": metric,
                         "value": value,
                         "threshold": threshold,
@@ -3943,6 +3977,51 @@ class AlertRuleService:
             if alert:
                 fired.append(alert)
         return fired
+
+    async def _names_of(
+        self, rule: AlertRule, subjects: set[tuple[Any, Any]]
+    ) -> dict[tuple[Any, Any], dict[str, str]]:
+        """Of (device, site) pairs, the name an alert about it shows: its device's, or its
+        site's where it names no device. None for a device that is not there any more.
+
+        The message of an alert goes out alone, by mail or chat, under the title of the
+        rule: with no name in it, three devices offline were three equal messages (E1754).
+        """
+        from app.core.tenancy import tenant_filter
+        from app.models.core import Site
+
+        def _id(value: Any) -> UUID | None:
+            # An event names its device in its payload, in whatever text it was sent.
+            try:
+                return value if isinstance(value, UUID) else UUID(str(value))
+            except ValueError:
+                return None
+
+        devices = {found for device, _site in subjects if device and (found := _id(device))}
+        sites = {found for device, site in subjects if not device and (found := _id(site))}
+        device_names = await self._device_names(rule, devices)
+        site_names: dict[UUID, str] = {}
+        if sites:
+            rows = await self.db.execute(
+                select(Site.id, Site.name).where(
+                    self._any_of(Site.id, sites, PG_UUID(as_uuid=True)),
+                    tenant_filter(Site, self._rule_owner(rule)),
+                    Site.deleted_at.is_(None),
+                )
+            )
+            site_names = {row.id: row.name for row in rows}
+        names: dict[tuple[Any, Any], dict[str, str]] = {}
+        for device, site in subjects:
+            kind, known = ("device", device_names) if device else ("site", site_names)
+            found = _id(device or site)
+            name = known.get(found) if found is not None else None
+            names[device, site] = {kind: name} if name else {}
+        return names
+
+    @staticmethod
+    def _about(names: dict[str, str], message: str) -> str:
+        """``message`` with the name (:meth:`_names_of`) before it, when there is one."""
+        return ": ".join([*names.values(), message])
 
     async def _gone_from_their_site(self, readings: set[tuple[Any, Any]]) -> set[tuple[Any, Any]]:
         """Of (device, site) pairs, those of a device that was deleted or is at another
@@ -4043,20 +4122,33 @@ class AlertRuleService:
             logdb_factory, rule, metric, operator, threshold, scope_sites, fire=True
         )
         readings = self._event_readings(rule, events, metric, operator, threshold)
+        about = await self._names_of(
+            rule,
+            {
+                (str((event.payload or {}).get("device_id") or ""), event.site_id)
+                for event, _value, _subject, matched in readings
+                if matched
+            },
+        )
         fired: list[Alert] = []
         # Fires from the first EVENT_FIRE_READ events, as it always did; the clear
         # judgement below counts them all (500 or more
         # events a check were never judged;, High 4: nor 20,000 or more).
         for event, value, _subject, matched in readings:
             if matched:
+                device_id = (event.payload or {}).get("device_id")
+                names = about[str(device_id or ""), event.site_id]
                 alert = await self._fire_alert(
                     rule,
                     {
                         "site_id": event.site_id,
-                        "device_id": (event.payload or {}).get("device_id"),
+                        "device_id": device_id,
                         "metric": metric,
-                        "message": f"{metric} is {value} (threshold: {operator} {threshold})",
+                        "message": self._about(
+                            names, f"{metric} is {value} (threshold: {operator} {threshold})"
+                        ),
                         "details": {
+                            **names,
                             "metric": metric,
                             "value": value,
                             "threshold": threshold,
@@ -4478,13 +4570,18 @@ class AlertRuleService:
                     replay = bool(owed_marks) or await self._legacy_history_left(rule, lowest)
                 if new:
                     count = max(most for _, _, most in new)
+                    about = (await self._names_of(rule, {(None, site_id)}))[None, site_id]
                     alert = await self._fire_alert(
                         rule,
                         {
                             "site_id": site_id,
                             "event_type": event_type,
-                            "message": f"{count} events matching '{event_type}' (threshold: {min_count})",
+                            "message": self._about(
+                                about,
+                                f"{count} events matching '{event_type}' (threshold: {min_count})",
+                            ),
                             "details": {
+                                **about,
                                 "event_type": event_type,
                                 "event_count": count,
                                 "min_count": min_count,
@@ -5242,8 +5339,8 @@ class AlertRuleService:
         ``conditions.std_dev_threshold`` (default 3.0). Pulls recent
         samples of that metric from the LogDB over a baseline window and
         judges each series (a device's metric) on its own newest samples: flagged
-        when two or more in a row deviate by more than ``std_dev_threshold *
-        stddev`` from the mean of its baseline
+        when three or more in a row, or two that are far off, deviate by more than
+        ``std_dev_threshold * stddev`` from the mean of its baseline
         (:meth:`_SeriesBaselines.judge`). One alert
         per site, about its most deviating series. Judged on the newest sample
         of all, only the device that happened to be written last in a batch
@@ -5409,6 +5506,8 @@ class AlertRuleService:
             site_id: [name for name in off_at[site_id] if name not in usual] for site_id in fresh
         }
         names = await self._series_devices(rule, [s for site in fresh for s in off_at[site]])
+        # For the alert about a reading of the site itself (its series names no device).
+        sites = await self._names_of(rule, {(None, site_id) for site_id in fresh})
         # The newest sample of each series of a site this check read: what firing judged
         # (G11-7).
         judged: dict[Any, dict[str, float]] = {site_id: {} for site_id in fresh}
@@ -5454,6 +5553,9 @@ class AlertRuleService:
                     f"{baselines.kind(worst)} baseline mean={mean:.4g}, stddev={stddev:.4g}"
                 )
             off_names = sorted({names[s] for s in off_at[site_id] if s in names})
+            about = {"device": names[worst]} if worst in names else {}
+            if worst.startswith("|"):
+                about = sites[None, site_id]
             alert = await self._fire_alert(
                 rule,
                 {
@@ -5464,12 +5566,11 @@ class AlertRuleService:
                     "breach_series": sorted(off_at[site_id]),
                     "judged_at": judged[site_id],
                     "judged_from": cutoff.timestamp(),
-                    "message": (
-                        f"{f'{names[worst]}: ' if worst in names else ''}"
-                        f"{metric} = {float(latest):.4g} is anomalous ({against})"
+                    "message": self._about(
+                        about, f"{metric} = {float(latest):.4g} is anomalous ({against})"
                     ),
                     "details": {
-                        **({"device": names[worst]} if worst in names else {}),
+                        **about,
                         "devices": off_names[:ANOMALY_DEVICES_NAMED],
                         "metric": metric,
                         "value": float(latest),
@@ -5546,11 +5647,21 @@ class AlertRuleService:
     async def _series_devices(self, rule: AlertRule, series: list[str]) -> dict[str, str]:
         """The names of the devices of ``series`` (:meth:`_series_key`), by series; none
         for one that is a site's or whose device is deleted."""
+        device_of = {name: name.split("|", 1)[0] for name in series}
+        name_of = await self._device_names(
+            rule, {UUID(device) for device in device_of.values() if device}
+        )
+        return {
+            s: name_of[UUID(device)]
+            for s, device in device_of.items()
+            if device and UUID(device) in name_of
+        }
+
+    async def _device_names(self, rule: AlertRule, ids: set[UUID]) -> dict[UUID, str]:
+        """The names of the devices ``ids`` of the rule's organization, but deleted ones."""
         from app.core.tenancy import tenant_filter
         from app.models.devices import Device
 
-        device_of = {name: name.split("|", 1)[0] for name in series}
-        ids = {UUID(device) for device in device_of.values() if device}
         if not ids:
             return {}
         rows = await self.db.execute(
@@ -5560,8 +5671,7 @@ class AlertRuleService:
                 Device.alive(),
             )
         )
-        name_of = {str(device_id): name for device_id, name in rows}
-        return {s: name_of[device] for s, device in device_of.items() if device in name_of}
+        return {row.id: row.name for row in rows}
 
     async def _new_anomalies(
         self,

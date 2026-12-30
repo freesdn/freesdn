@@ -48,7 +48,7 @@ import {
 } from '@/components/ui/select';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { StatusBadge } from '@/components/ui/status-indicator';
-import { TypeBadge } from '@/components/ui/type-badge';
+import { TypeBadge, typeLabel } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
@@ -86,7 +86,7 @@ export default function ConfigTemplatesPage() {
   // Schema validates name + JSON-parseable config payload (cross-field).
   const templateSchema = z
     .object({
-      name: z.string().min(1, t('ConfigTemplatesPage.validation.nameRequired')),
+      name: z.string().trim().min(1, t('ConfigTemplatesPage.validation.nameRequired')),
       description: z.string(),
       scope: z.enum(['organization', 'site_group', 'site', 'device_group']),
       scope_id: z.string(),
@@ -370,6 +370,8 @@ export default function ConfigTemplatesPage() {
         isLoading={isLoading}
         selectable={mayWrite}
         onSelectionChange={setSelectedTemplates}
+        selectedRows={selectedTemplates}
+        getRowLabel={(r) => r.name}
         searchable={false}
         paginated
         defaultPageSize={25}
@@ -574,6 +576,10 @@ export default function ConfigTemplatesPage() {
                         <SelectItem value="switch">{t('ConfigTemplatesPage.deviceTypes.switch')}</SelectItem>
                         <SelectItem value="router">{t('ConfigTemplatesPage.deviceTypes.router')}</SelectItem>
                         <SelectItem value="gateway">{t('ConfigTemplatesPage.deviceTypes.gateway')}</SelectItem>
+                        {/* A template made through the API may be for another type: the field was empty then. */}
+                        {editingTemplate?.device_type && !['access_point', 'switch', 'router', 'gateway'].includes(editingTemplate.device_type) && (
+                          <SelectItem value={editingTemplate.device_type}>{typeLabel(editingTemplate.device_type)}</SelectItem>
+                        )}
                       </SelectContent>
                     </Select>
                     <FormMessage />

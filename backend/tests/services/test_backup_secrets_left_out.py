@@ -30,6 +30,7 @@ import app.services.backup_contributors as contributors
 import app.services.vault_export_creation as creation
 from app.api.v1.endpoints import backups as api
 from app.core import crypto
+from app.core.backup_artifacts import make_identity
 from app.core.crypto import decrypt_credential, encrypt_credential, encrypt_dict
 from app.core.dependencies import CurrentUser
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES, decrypt_field, encrypt_field
@@ -941,7 +942,8 @@ async def test_the_last_whole_backup_outlives_its_date(source) -> None:
     assert await left() == {"last whole", "last branch", *unreadable}
     # One of the whole organization stands in for a site too.
     (f.root / "new whole.fsdnvault").write_bytes(b"o" * 900)
-    f.db.add(row("new whole", 0, metadata_json={"artifact_identity": identity}, **later))
+    whole = {"artifact_identity": make_identity(b"o" * 900)}
+    f.db.add(row("new whole", 0, metadata_json=whole, **later))
     await f.db.commit()
     assert await left() == {"new whole", *unreadable}
 
@@ -1085,6 +1087,154 @@ async def test_only_a_whole_file_stands_in_for_an_older_full_backup(
 
     assert (await f.db.get(Backup, old, populate_existing=True) is None) == (there == 5)
     assert (f.root / "old.fsdnvault").exists() == (there != 5)
+
+
+@pytest.mark.parametrize("newer", ["whole", "slow", "damaged", "before 27.01", "partial"])
+async def test_only_a_sound_and_complete_file_stands_in_for_an_older_full_backup(
+    source, monkeypatch, newer
+) -> None:
+    """E1559, E1560: a full backup from before 27.01 can lack a module that had not loaded,
+    and nothing says so; a damaged file can have the right size. Either one stood in for the
+    last good full backup, which then went with its date. E1581: also when it was too slow to
+    be read, as here, where it is damaged."""
+    f = source
+    folder = f.root / "newer"
+    folder.mkdir()
+    (folder / "newer.fsdnvault").write_bytes(b"other" if newer in ("damaged", "slow") else b"owned")
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    old, _, other = await _old_and_newer(
+        f, storage, metadata_json={"artifact_identity": make_identity(b"owned")}
+    )
+    row = await f.db.get(Backup, other)
+    row.omitted_contributors = {"before 27.01": None, "partial": ["voip"]}.get(newer, [])
+    await f.db.commit()
+    if newer == "slow":
+        load = backups.LocalStorageBackend.load
+
+        async def slowly(self: Any, path: str) -> bytes:
+            await asyncio.sleep(1)
+            return await load(self, path)
+
+        monkeypatch.setattr(backups.LocalStorageBackend, "load", slowly)
+        monkeypatch.setattr(backups, "_FILE_ANSWER_SECONDS", 0.2)
+
+    await BackupService(f.db).cleanup_expired_backups()
+
+    gone = await f.db.get(Backup, old, populate_existing=True) is None
+    assert gone == (newer == "whole")
+
+
+@pytest.mark.parametrize("second", ["slow", "whole", "damaged"])
+async def test_an_older_full_backup_goes_only_once_a_newer_one_was_read(
+    source, monkeypatch, second
+) -> None:
+    """E1581, review of 2026-12-29: a file that is not read in time says only its size. One
+    alone took the place of the last good full backup, and then two did: a disk that fails
+    has both damaged. The time is now what the backup itself may take."""
+    f = source
+    folder = f.root / "newer"
+    folder.mkdir()
+    (folder / "newer.fsdnvault").write_bytes(b"owned")
+    (folder / "second.fsdnvault").write_bytes(b"other" if second == "damaged" else b"owned")
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    sound = {"artifact_identity": make_identity(b"owned")}
+    old, _, _ = await _old_and_newer(f, storage, metadata_json=sound)
+    f.db.add(
+        Backup(
+            organization_id=f.org_id,
+            name="second",
+            storage_path="second.fsdnvault",
+            storage_type="local",
+            storage_location_id=storage.id,
+            status="completed",
+            omitted_contributors=[],
+            include_secrets=True,
+            metadata_json=sound,
+            created_at=datetime.now(UTC),
+        )
+    )
+    await f.db.commit()
+    load = backups.LocalStorageBackend.load
+    slow = {"newer.fsdnvault"} | ({"second.fsdnvault"} if second == "slow" else set())
+
+    async def slowly(self: Any, path: str) -> bytes:
+        await asyncio.sleep(1 if path in slow else 0)
+        return await load(self, path)
+
+    monkeypatch.setattr(backups.LocalStorageBackend, "load", slowly)
+    monkeypatch.setattr(backups, "_FILE_ANSWER_SECONDS", 0.3)
+
+    await BackupService(f.db).cleanup_expired_backups()
+
+    kept = await f.db.get(Backup, old, populate_existing=True)
+    assert (kept is None) == (second == "whole")
+    says = {"slow": "could not be read from its storage in time", "damaged": "not found whole"}
+    assert kept is None or says[second] in kept.error_message
+
+
+async def test_the_cleanup_reads_full_backups_for_a_part_of_its_time_only(
+    source, monkeypatch
+) -> None:
+    """The other backups go first, and the reading ends before the task is stopped. With no
+    time left no other file is begun: each was loaded whole, with nobody waiting for it."""
+    f = source
+    folder = f.root / "newer"
+    folder.mkdir()
+    (folder / "newer.fsdnvault").write_bytes(b"owned")
+    (folder / "second.fsdnvault").write_bytes(b"owned")
+    storage = StorageLocation(
+        name="newer", organization_id=f.org_id, storage_type="local", config={"path": str(folder)}
+    )
+    sound = {"artifact_identity": make_identity(b"owned")}
+    old, snapshot, _ = await _old_and_newer(f, storage, metadata_json=sound)
+    second = {"name": "second", "storage_path": "second.fsdnvault", "metadata_json": sound}
+    f.db.add(
+        Backup(
+            organization_id=f.org_id,
+            storage_type="local",
+            storage_location_id=storage.id,
+            status="completed",
+            omitted_contributors=[],
+            include_secrets=True,
+            created_at=datetime.now(UTC),
+            **second,
+        )
+    )
+    await f.db.commit()
+    order: list[str] = []
+    load, delete = backups.LocalStorageBackend.load, BackupService.delete_backup
+
+    async def slowly(self: Any, path: str) -> bytes:
+        order.append("read")
+        await asyncio.sleep(5)
+        return await load(self, path)
+
+    async def deleted(self: Any, backup_id: Any, *args: Any, **kwargs: Any) -> Any:
+        order.append("deleted")
+        return await delete(self, backup_id, *args, **kwargs)
+
+    monkeypatch.setattr(backups.LocalStorageBackend, "load", slowly)
+    monkeypatch.setattr(BackupService, "delete_backup", deleted)
+    monkeypatch.setattr(backups, "_FILES_READ_SECONDS", 0.5, raising=False)
+    started = time.monotonic()
+
+    assert await BackupService(f.db).cleanup_expired_backups() == 1
+
+    assert time.monotonic() - started < 4
+    assert order == ["deleted", "read"]
+    assert await f.db.get(Backup, old, populate_existing=True) is not None
+    assert await f.db.get(Backup, snapshot, populate_existing=True) is None
+
+
+def test_the_time_to_read_fits_into_the_task() -> None:
+    from app.tasks.backup import cleanup_expired_backups, run_backup
+
+    assert run_backup.soft_time_limit <= backups._FILE_ANSWER_SECONDS
+    assert cleanup_expired_backups.soft_time_limit >= backups._FILES_READ_SECONDS + 300
 
 
 async def test_a_storage_that_hangs_does_not_hold_up_the_cleanup(source, monkeypatch) -> None:

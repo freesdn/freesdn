@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.api.v1.endpoints import agent_schedules
 from app.api.v1.endpoints.agent_schedules import (
@@ -87,6 +88,40 @@ async def test_the_pages_toggle_keeps_the_notification_settings(db_session, sche
     assert answer.notify_on_failure is True
     assert answer.notify_on_new_devices == 3
     push.assert_awaited_once_with(db_session, site_id=row.site_id)
+
+
+def test_a_schedule_with_a_metadata_address_in_its_network_can_be_switched_off() -> None:
+    """E1552 refuses such a network for an agent's scan. One stored before could not be saved
+    at all then, not even switched off."""
+    stored = {"name": "s", "cron": "0 6 * * 0", "targets": ["100.100.100.0/24"]}
+    assert AgentScheduleIn(**stored, enabled=False).targets == ["100.100.100.0/24"]
+    with pytest.raises(ValidationError, match="includes the cloud-metadata address"):
+        AgentScheduleIn(**stored)
+    with pytest.raises(ValidationError):
+        AgentScheduleIn(**{**stored, "targets": ["169.254.169.254"]}, enabled=False)
+
+
+async def test_switching_on_asks_for_the_targets_that_are_stored(db_session, schedule) -> None:
+    """Switched off, a schedule takes a network with a cloud-metadata address. Switched on
+    without its targets, it kept that one, and the agent asked the address."""
+    row, user, push = schedule
+    kept = {"name": row.name, "cron": row.cron}
+    off = AgentScheduleIn(**kept, targets=["100.100.100.0/24"], enabled=False)
+    await update_schedule_endpoint(row.id, off, db_session, user)
+    push.reset_mock()
+
+    with pytest.raises(HTTPException) as refused:
+        await update_schedule_endpoint(
+            row.id, AgentScheduleIn(**kept, enabled=True), db_session, user
+        )
+
+    assert refused.value.status_code == 422
+    assert "includes the cloud-metadata address" in refused.value.detail
+    await db_session.refresh(row)
+    assert row.enabled is False
+    push.assert_not_awaited()
+    fixed = AgentScheduleIn(**kept, targets=["100.100.100.0/26"], enabled=True)
+    assert (await update_schedule_endpoint(row.id, fixed, db_session, user)).enabled is True
 
 
 async def test_a_notification_setting_the_caller_sends_still_changes(db_session, schedule) -> None:

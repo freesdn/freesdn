@@ -8,6 +8,7 @@
 import { expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import CameraHealthPanel from '../CameraHealthPanel';
+import { camerasApi } from '@/lib/api';
 import { renderWithProviders } from '@/test-utils';
 
 const { snap } = vi.hoisted(() => ({
@@ -29,6 +30,37 @@ vi.mock('@/lib/api', async () => {
       }),
     },
   };
+});
+
+// Walk of 2026-12-29: next to the error of the failed read, the timeline card said that there is no data.
+it('does not say "no status data" when the history could not be read', async () => {
+  vi.mocked(camerasApi.getHealthHistory).mockRejectedValueOnce(new Error('503'));
+  renderWithProviders(<CameraHealthPanel cameraId="cam-1" />);
+  expect(await screen.findByRole('button', { name: /try again|retry/i })).toBeInTheDocument();
+  expect(screen.queryByText('No status data available.')).not.toBeInTheDocument();
+});
+
+// Walk of 2026-12-29: a poll the recorder missed, and every check of a camera without a recorder, stores no bitrate.
+// The chart drew these as 0 kbps.
+const lines = (from: HTMLElement) => [...from.querySelectorAll('polyline')].map((line) => line.getAttribute('points')!.trim().split(' ').length);
+
+it('leaves a gap in the bitrate chart where nothing was measured', async () => {
+  const at = (m: number, bitrate_kbps: number | null) => ({ ...snap(m, bitrate_kbps == null ? null : true), bitrate_kbps });
+  vi.mocked(camerasApi.getHealthHistory).mockResolvedValueOnce({
+    data: { camera_id: 'cam-1', snapshots: [at(60, 2048), at(50, 2050), at(40, null), at(30, null), at(20, 2040), at(15, 2045), at(10, 2046)] },
+  } as never);
+  const { container } = renderWithProviders(<CameraHealthPanel cameraId="cam-1" />);
+  await screen.findAllByTitle(/: Online$/);
+  expect(lines(container)).toEqual([2, 3]);
+});
+
+it('draws no bitrate at all for a camera whose checks never measure one', async () => {
+  vi.mocked(camerasApi.getHealthHistory).mockResolvedValueOnce({
+    data: { camera_id: 'cam-1', snapshots: [30, 20, 10].map((m) => ({ ...snap(m, true), bitrate_kbps: null })) },
+  } as never);
+  const { container } = renderWithProviders(<CameraHealthPanel cameraId="cam-1" />);
+  expect(await screen.findByText(/not enough data/i)).toBeInTheDocument();
+  expect(lines(container)).toEqual([]);
 });
 
 it('keeps a slot online when a later reading in it is unknown', async () => {

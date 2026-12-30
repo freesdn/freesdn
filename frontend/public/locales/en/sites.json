@@ -10,7 +10,8 @@
       "saving": "Saving…",
       "done": "Done",
       "copied": "Copied",
-      "clickToCopy": "Click to copy"
+      "clickToCopy": "Click to copy",
+      "actionOn": "{{action}}: {{name}}"
     },
     "actions": {
       "edit": "Edit",
@@ -128,7 +129,7 @@
     },
     "deleteDialog": {
       "title": "Delete \"{{name}}\"?",
-      "description": "The site disappears from FreeSDN and cannot be restored here. Delete its controllers and devices first: what is still on it can be hidden with it, and FreeSDN would go on contacting those controllers.",
+      "description": "The site disappears from FreeSDN and cannot be restored here. A site that still has controllers, devices or other equipment is not deleted: remove those first.",
       "deleting": "Deleting…"
     },
     "network": {
@@ -148,7 +149,7 @@
       "invalidIpTitle": "Invalid IP",
       "invalidIpDesc": "Enter a valid IP address like 192.168.1.1",
       "scanStartedTitle": "Scan started",
-      "scanStartedDesc": "Network scan task dispatched to agent",
+      "scanStartedDesc": "The network scan was sent to the agent",
       "scanFailedTitle": "Scan failed",
       "scanFailedDesc": "Failed to start scan",
       "validation": {
@@ -251,7 +252,8 @@
         "profileHint": "If several manual profiles exist, choose one explicitly. Other VPN types and controller-managed profiles are preserved.",
         "description": "Paste the contents of your .ovpn file. Works with any OpenVPN server (OPNsense, pfSense, MikroTik, or standalone).",
         "submit": "Import config",
-        "hint": "Embedded certificates (<ca>, <cert>, <key>) are supported. Script directives (up/down/plugin) are rejected for security."
+        "hint": "Embedded certificates (<ca>, <cert>, <key>) are supported. Script directives (up/down/plugin) are rejected for security.",
+        "contentLabel": "OpenVPN configuration"
       },
       "methods": {
         "title": "Connection methods",
@@ -275,7 +277,7 @@
         "notClearedDesc": "The server kept the old value of: {{fields}}. Everything else was saved.",
         "saveFailed": "Failed to save VPN config",
         "testPassed": "VPN test passed",
-        "latency": "Latency: {{ms}}ms",
+        "latency": "Latency: {{ms}} ms",
         "testFailed": "VPN test failed",
         "siteNotReachable": "Site not reachable",
         "testError": "Test error",
@@ -471,14 +473,14 @@
       },
       "delete": {
         "title": "Delete \"{{name}}\"?",
-        "description": "The site disappears from FreeSDN and cannot be restored here. Delete its controllers and devices first: what is still on it can be hidden with it, and FreeSDN would go on contacting those controllers.",
+        "description": "The site disappears from FreeSDN and cannot be restored here. A site that still has controllers, devices or other equipment is not deleted: remove those first.",
         "deleting": "Deleting…",
         "confirm": "Delete site"
       },
       "bulkDelete": {
         "title_one": "Delete {{count}} site?",
         "title_other": "Delete {{count}} sites?",
-        "description": "The selected sites disappear from FreeSDN and cannot be restored here. Delete their controllers and devices first: what is still on a site can be hidden with it, and FreeSDN would go on contacting those controllers."
+        "description": "The selected sites disappear from FreeSDN and cannot be restored here. A site that still has controllers, devices or other equipment is not deleted: remove those first."
       }
     },
     "onlineSplit": "{{online}} online, {{notOnline}} not online",
@@ -498,11 +500,19 @@
       "export": {
         "title": "Export",
         "description": "Bulk export: not yet implemented."
+      },
+      "bulkDelete": {
+        "done_one": "{{count}} site deleted",
+        "done_other": "{{count}} sites deleted",
+        "failedTitle": "No site was deleted",
+        "partialTitle": "Some sites were not deleted",
+        "counts": "Deleted: {{succeeded}}. Not deleted: {{failed}}."
       }
     },
     "errors": {
       "loadFailed": "Failed to load sites"
     },
-    "tableItemName": "sites"
+    "tableItemName": "sites",
+    "bulkNotAll": "Your access does not let you delete every selected site."
   }
 }

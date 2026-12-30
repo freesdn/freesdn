@@ -16,7 +16,6 @@ import { NetbirdCard, TailnetDetails, type NetbirdStatus } from './GatewayMeshPa
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
-  CheckCircle,
   Globe,
   Lock,
   Play,
@@ -46,6 +45,7 @@ import { formatBytes } from '@/lib/bytes';
 import { ObjectView } from '@/components/object-view/ObjectView';
 import { flagOn } from '@/lib/vendorFlag';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
+import { YesNoIcon } from './YesNoIcon';
 
 export interface GatewayVpnTabProps {
   // WireGuard
@@ -140,6 +140,9 @@ const IPSEC_STATUS_FIELDS = [
   'child_sas',
 ] as const;
 
+/** The kinds of tunnels a gateway can leave out of its answer (`unread`), by their own names. */
+const VPN_KINDS: Record<string, string> = { ipsec: 'IPsec', wireguard: 'WireGuard', openvpn: 'OpenVPN', l2tp: 'L2TP', pptp: 'PPTP' };
+
 export function GatewayVpnTab({
   wgServers,
   wgPeers,
@@ -199,7 +202,7 @@ export function GatewayVpnTab({
     return key ? (
       <div className="flex min-w-0 items-center gap-1">
         <span className="max-w-[10rem] truncate font-mono text-xs" title={key}>{key}</span>
-        <CopyButton value={key} className="h-6 w-6 shrink-0" aria-label={t('GatewayVpnTab.copyPublicKey')} />
+        <CopyButton value={key} className="h-6 w-6 shrink-0" aria-label={r.name ? t('GatewayVpnTab.copyPublicKeyOf', { name: r.name }) : t('GatewayVpnTab.copyPublicKey')} />
       </div>
     ) : '-';
   };
@@ -214,14 +217,14 @@ export function GatewayVpnTab({
     }},
     { id: 'enabled', header: t('GatewayVpnTab.columns.enabled'), cell: (r: any) => {
       const enabled = flagOn(r.enabled, true);
-      return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
+      return <YesNoIcon yes={enabled} />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = rowWriteId(r);
       return vid && configWrites ? (
         <div className="flex justify-end">
-          {onEditWgServer && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgServer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgServer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          {onEditWgServer && <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: r.name || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgServer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: r.name || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgServer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -246,8 +249,8 @@ export function GatewayVpnTab({
       const vid = rowWriteId(r);
       return vid && configWrites ? (
         <div className="flex justify-end">
-          {onEditWgPeer && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgPeer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgPeer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          {onEditWgPeer && <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: r.name || vid })} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgPeer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: r.name || vid })} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgPeer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -267,13 +270,14 @@ export function GatewayVpnTab({
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = r.uuid || r.id || r.ikeid;
       if (!vid || !onConnectIpsec || !onDisconnectIpsec) return null;
+      const name = r.description || r.descr || r.remote_gateway || r.remote || vid;
       const connected = r.connected || r.status === 'connected' || r.status === 'established';
       return connected ? (
-        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => onDisconnectIpsec(vid)}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" aria-label={t('GatewayWords.row.named', { action: t('GatewayVpnTab.actions.disconnect'), name: name })} onClick={() => onDisconnectIpsec(vid)}>
           <Square className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.disconnect')}
         </Button>
       ) : (
-        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => onConnectIpsec(vid)}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" aria-label={t('GatewayWords.row.named', { action: t('GatewayVpnTab.actions.connect'), name: name })} onClick={() => onConnectIpsec(vid)}>
           <Play className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.connect')}
         </Button>
       );
@@ -304,8 +308,8 @@ export function GatewayVpnTab({
       {/* WireGuard */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2"><Lock className="h-4 w-4" /> {t('GatewayVpnTab.wireguard.title')}</CardTitle>
               <CardDescription>{t('GatewayVpnTab.wireguard.description')}</CardDescription>
             </div>
@@ -352,7 +356,7 @@ export function GatewayVpnTab({
             data={wgHandshakesData.data.handshakes} emptyState={tableEmpty('wg-handshakes')}
             columns={[
               { id: 'peer', header: t('GatewayVpnTab.columns.peer'), accessorKey: 'peer' },
-              { id: 'endpoint', header: t('GatewayVpnTab.columns.endpoint'), accessorKey: 'endpoint' },
+              { id: 'endpoint', header: t('GatewayVpnTab.columns.endpoint'), accessorFn: (r: any) => r.endpoint || '-' },
               { id: 'last_handshake', header: t('GatewayVpnTab.columns.lastHandshake'), accessorKey: 'latest_handshake', cell: (r: any) => {
                 // Epoch seconds; null (or 0, as `wg show` prints it) is a peer that never completed one.
                 const ts = r.latest_handshake;
@@ -378,8 +382,8 @@ export function GatewayVpnTab({
       /* OpenVPN */
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2"><Globe className="h-4 w-4" /> {t('GatewayVpnTab.openvpn.title')}</CardTitle>
               {/* No count without an answer: "0 instances, 0 active sessions" read as none. */}
               {!ovpnLoading && (ovpnInstances.length > 0 || !readNotice('openvpn')) && <CardDescription>{t('GatewayVpnTab.openvpn.summary', {
@@ -396,21 +400,23 @@ export function GatewayVpnTab({
           <CardContent>
             {ovpnInstances.length > 0 ? (
               <div className="space-y-3">
-                {ovpnInstances.map((inst: any, i: number) => (
+                {ovpnInstances.map((inst: any, i: number) => {
+                  const instName = inst.description || inst.name || t('GatewayVpnTab.openvpn.instanceFallback', { index: i + 1 });
+                  return (
                   <div key={i} className="p-3 rounded-lg border">
                     <div className="flex items-center justify-between">
-                      <span className="font-medium text-sm">{inst.description || inst.name || t('GatewayVpnTab.openvpn.instanceFallback', { index: i + 1 })}</span>
+                      <span className="font-medium text-sm">{instName}</span>
                       <div className="flex items-center gap-1">
                       <Badge variant={flagOn(inst.enabled, true) ? 'default' : 'secondary'}>
                         {t(`GatewayVpnTab.openvpn.roles.${inst.role === 'client' ? 'client' : 'server'}`)} · {flagOn(inst.enabled, true) ? t('GatewayVpnTab.status.active') : t('GatewayVpnTab.status.disabled')}
                       </Badge>
                       {configWrites && onEditOvpnInstance && rowWriteId(inst) && (
-                        <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" className="ml-1" onClick={() => onEditOvpnInstance(inst)}>
+                        <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name: instName })} title={t('common:edit')} variant="ghost" size="sm" className="ml-1" onClick={() => onEditOvpnInstance(inst)}>
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
                       )}
                       {configWrites && (inst.uuid || inst.id) && (
-                        <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="ml-1" onClick={() => onDeleteOvpnInstance(inst)}>
+                        <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name: instName })} title={t('common:delete')} variant="ghost" size="sm" className="ml-1" onClick={() => onDeleteOvpnInstance(inst)}>
                           <Trash2 className="h-3.5 w-3.5 text-destructive" />
                         </Button>
                       )}
@@ -426,7 +432,8 @@ export function GatewayVpnTab({
                     {inst.proto && <p className="text-xs text-muted-foreground">{t('GatewayVpnTab.openvpn.protocol')}: {inst['%proto'] || inst.proto} · {t('GatewayVpnTab.openvpn.port')}: {inst.port || '-'}</p>}
                     {inst.local && <p className="text-xs text-muted-foreground">{t('GatewayVpnTab.openvpn.local')}: {inst.local}</p>}
                   </div>
-                ))}
+                  );
+                })}
                 {ovpnSessions.length > 0 && (
                   <div className="mt-3 border-t pt-3">
                     <p className="text-xs font-medium text-muted-foreground mb-2">{t('GatewayVpnTab.openvpn.activeSessions')}</p>
@@ -443,7 +450,7 @@ export function GatewayVpnTab({
                             </p>
                           )}
                         </div>
-                        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => onKillOvpnSession(s)}>
+                        <Button disabled={!mayWrite} variant="ghost" size="sm" aria-label={t('GatewayWords.row.named', { action: t('GatewayVpnTab.actions.kill'), name: s.common_name || s.username || s.real_address || s.remote_ip || '-' })} onClick={() => onKillOvpnSession(s)}>
                           <XCircle className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.kill')}
                         </Button>
                       </div>
@@ -463,8 +470,8 @@ export function GatewayVpnTab({
       {/* IPsec */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2"><Shield className="h-4 w-4" /> {t('GatewayVpnTab.ipsec.title')}</CardTitle>
               <CardDescription>{t('GatewayVpnTab.ipsec.description')}</CardDescription>
             </div>
@@ -555,8 +562,8 @@ export function GatewayVpnTab({
         return (
           <Card className="border-border/50">
             <CardHeader className="pb-4">
-              <div className="flex items-center justify-between">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 basis-40">
                   <CardTitle className="flex items-center gap-2"><Globe className="h-4 w-4" /> {t('GatewayVpnTab.tailscale.title')}</CardTitle>
                   <CardDescription>{t('GatewayVpnTab.tailscale.description')}</CardDescription>
                 </div>
@@ -569,7 +576,7 @@ export function GatewayVpnTab({
           <GatewayLiveReadNotice read="tailscale" onRetry={onRetryTailscale} />
         ) : (
               <CardContent>
-                <dl className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-2 text-sm">
+                <dl className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-2 text-sm">
                   {[
                     [t('GatewayVpnTab.tailscale.enabled'), flagOn(settings.enabled) ? t('GatewayVpnTab.common.yes') : t('GatewayVpnTab.common.no')],
                     [t('GatewayVpnTab.tailscale.listenPort'), settings.listen_port || '-'],
@@ -622,7 +629,10 @@ export function GatewayVpnTab({
             <CardTitle>{t('GatewayVpnTab.rawStatus.title')}</CardTitle>
             <CardDescription>{t('GatewayVpnTab.rawStatus.description')}</CardDescription>
           </CardHeader>
-          {vpnLoading ? <GatewayLiveReadNotice loading /> : vpnError || !vpn ? <GatewayLiveReadNotice read="vpn" onRetry={onRetryVpn} /> : <CardContent>
+          {vpnLoading ? <GatewayLiveReadNotice loading /> : vpnError || !vpn ? <GatewayLiveReadNotice read="vpn" onRetry={onRetryVpn} /> : <CardContent className="space-y-2">
+            {Array.isArray(vpn.unread) && vpn.unread.length > 0 && (
+              <p className="text-sm text-warning">{t('GatewayVpnTab.rawStatus.unread', { kinds: vpn.unread.map((kind: string) => VPN_KINDS[kind] ?? kind).join(', ') })}</p>
+            )}
             <details className="text-xs">
               <summary className="cursor-pointer text-muted-foreground">{t('GatewayVpnTab.rawStatus.show')}</summary>
               <div className="mt-2"><ObjectView value={redactVpnSecrets(vpn)} /></div>

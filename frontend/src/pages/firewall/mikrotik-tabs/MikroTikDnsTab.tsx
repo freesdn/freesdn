@@ -321,7 +321,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
         <Button
           variant="outline"
           size="sm"
-          disabled={anyFetching}
+          busy={anyFetching}
           onClick={() => {
             staticQuery.refetch();
             cacheQuery.refetch();
@@ -339,8 +339,8 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
       {/* Static entries */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Globe className="h-4 w-4" /> {t('MikroTikDnsTab.static.title')}
               </CardTitle>
@@ -444,8 +444,8 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
       {/* DNS cache (read-only) */}
       <Card className="border-border/50">
         <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-40">
               <CardTitle className="flex items-center gap-2">
                 <Database className="h-4 w-4" /> {t('MikroTikDnsTab.cache.title')}
               </CardTitle>
@@ -456,7 +456,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             <Button
               variant="outline"
               size="sm"
-              disabled={cacheQuery.isFetching}
+              busy={cacheQuery.isFetching}
               onClick={() => cacheQuery.refetch()}
             >
               {cacheQuery.isFetching ? (
@@ -561,7 +561,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             {(staticForm.type === 'A' || staticForm.type === 'AAAA') && (
               <div className="space-y-2">
                 <Label htmlFor="mtk-dns-addr">{t('MikroTikDnsTab.dialog.addressLabel')}</Label>
-                <Input
+                <Input verbatim
                   id="mtk-dns-addr"
                   value={staticForm.address}
                   onChange={(e) =>
@@ -587,7 +587,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             {staticForm.type === 'TXT' && (
               <div className="space-y-2">
                 <Label htmlFor="mtk-dns-text">{t('MikroTikDnsTab.dialog.textLabel')}</Label>
-                <Input
+                <Input verbatim
                   id="mtk-dns-text"
                   value={staticForm.text}
                   onChange={(e) =>
@@ -651,7 +651,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
             <DialogTitle>{t('MikroTikDnsTab.deleteDialog.title')}</DialogTitle>
             <DialogDescription>
               {t('MikroTikDnsTab.deleteDialog.descriptionPrefix')}{' '}
-              <span className="font-mono">{asStr(deleteTarget?.name)}</span>.
+              <span className="font-mono">{asStr(deleteTarget?.name)}</span>{t('MikroTikDnsTab.deleteDialog.descriptionSuffix')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

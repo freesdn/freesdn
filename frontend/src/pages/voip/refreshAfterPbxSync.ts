@@ -7,8 +7,6 @@ const PBX_LIST_QUERY_KEYS = [
   'voip-pbx',
   'voip-all-extensions',
   'voip-ring-groups',
-  'voip-voicemails',
-  'voip-voicemail-stats',
   'voip-call-logs',
   'voip-fleet-dashboard',
 ] as const;

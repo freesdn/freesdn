@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
@@ -73,6 +74,10 @@ from app.services.release_signing_async import (
 
 logger = logging.getLogger(__name__)
 _READERS = threading.BoundedSemaphore(8)
+#: How many of those eight one person or one agent has at a time. A slow reader may take half
+#: an hour for a usual file: with eight of them one caller kept every agent from its update.
+_OF_ONE_CALLER = 4
+_BY_CALLER: Counter[UUID] = Counter()
 _AUTHORITY_TYPES = (ReleaseAgentReadAuthority, ReleaseOperatorReadAuthority)
 _CHUNK = 65536
 #: While a file is on its way: how often its reader's rights and the release are looked at
@@ -362,6 +367,24 @@ class _ReadStorage:
 
 
 @contextmanager
+def _reader(caller: UUID) -> Iterator[None]:
+    """One of the places for a delivery, or a 503. Only the event loop comes here, and
+    nothing waits between the look and the count."""
+    if _BY_CALLER[caller] >= _OF_ONE_CALLER or not _READERS.acquire(blocking=False):
+        raise HTTPException(
+            503, "Managed binary delivery capacity is busy", headers={"Retry-After": "1"}
+        )
+    _BY_CALLER[caller] += 1
+    try:
+        yield
+    finally:
+        _BY_CALLER[caller] -= 1
+        if not _BY_CALLER[caller]:
+            del _BY_CALLER[caller]
+        _READERS.release()
+
+
+@contextmanager
 def _collapse_delivery_errors() -> Iterator[None]:
     """Unwrap a sole task-group error without relying on Starlette internals.
 
@@ -407,6 +430,11 @@ class ManagedReleaseResponse(FileResponse):
         # Placeholder is never opened or sent; no caller-supplied pathname exists.
         super().__init__(path="", media_type="application/octet-stream")
         self.authority, self.release_id, self.root = authority, release_id, root
+        self._caller = (
+            authority.agent_id
+            if isinstance(authority, ReleaseAgentReadAuthority)
+            else authority.actor_id
+        )
         self._used = self._started = self._completed = False
         self._storage = _ReadStorage()
         self._snapshot: ReleaseSnapshot | None = None
@@ -584,10 +612,10 @@ class ManagedReleaseResponse(FileResponse):
         if self._used or scope["type"] != "http" or scope["method"].upper() not in ("GET", "HEAD"):
             raise HTTPException(409, "Managed binary response cannot be reused")
         self._used = True
-        if not _READERS.acquire(blocking=False):
-            raise HTTPException(
-                503, "Managed binary delivery capacity is busy", headers={"Retry-After": "1"}
-            )
+        with _reader(self._caller):
+            await self._deliver(scope, receive, send)
+
+    async def _deliver(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             with anyio.fail_after(120) as limit, _collapse_delivery_errors():
                 async with anyio.create_task_group() as group:
@@ -620,7 +648,4 @@ class ManagedReleaseResponse(FileResponse):
                 503, "Managed binary unavailable; existing files were preserved"
             ) from None
         finally:
-            try:
-                await self._storage.close()
-            finally:
-                _READERS.release()
+            await self._storage.close()

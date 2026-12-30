@@ -643,6 +643,47 @@ async def test_saved_tags_are_recognised_however_proxmox_keeps_them(guest, sent,
     assert (await submit(guest, "config", tags=sent)).status == status
 
 
+@pytest.mark.parametrize("vm_type", ["qemu", "lxc"])
+@pytest.mark.parametrize(
+    ("sent", "kept", "style", "status"),
+    [
+        ("Web", "web", {"case-sensitive": 1}, "reconciliation_required"),
+        ("Web", "web", "shape=full,case-sensitive=1", "reconciliation_required"),
+        ("Web", "Web", {"case-sensitive": 1}, "applied"),
+        ("web", "Web", {"case-sensitive": 1}, "reconciliation_required"),
+        ("web", "Web", None, "reconciliation_required"),
+        ("Web", "WEB", None, "reconciliation_required"),
+        ("Web", "web", {"case-sensitive": 0, "shape": "full"}, "applied"),
+        ("Web", "web", "shape=full", "applied"),
+        ("Web", "web", None, "applied"),
+        ("Web", "web", "refused", "reconciliation_required"),
+    ],
+)
+async def test_a_change_of_case_alone_that_did_not_take_is_seen(
+    guest, vm_type, sent, kept, style, status
+):
+    """E1579: both sides were compared in lower case, so tags that kept their old case were
+    called verified. Only where Proxmox itself saves them in lower case may they come back
+    so."""
+    plain = guest.handler
+    guest.guest.config["tags"] = kept
+
+    async def proxmox(request):
+        if request.url.path.endswith("/cluster/options"):
+            if style == "refused":
+                return httpx.Response(403, json={"data": None})
+            return httpx.Response(200, json={"data": {"tag-style": style} if style else {}})
+        answer = await plain(request)
+        if request.method != "GET":
+            guest.guest.config["tags"] = kept
+        return answer
+
+    guest.handler = proxmox
+    receipt = await submit(guest, "config", vm_type, tags=sent)
+    assert receipt.status == status
+    assert guest.guest.writes[0][1]["tags"] == [sent]
+
+
 async def test_only_a_description_may_differ_in_trailing_whitespace(guest):
     """E149: any other value has to come back as it was sent."""
     plain = guest.handler

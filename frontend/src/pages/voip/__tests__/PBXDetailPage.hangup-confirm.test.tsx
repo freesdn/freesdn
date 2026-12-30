@@ -50,7 +50,7 @@ it('asks before hanging up a live call, and Cancel sends nothing', async () => {
   const user = userEvent.setup();
   renderWithProviders(<PBXDetailPage />, { initialPath: `/voip/pbx/${PBX_ID}/active-calls`, routePath: '/voip/pbx/:id/:tab' });
   await screen.findByText(CHANNEL);
-  await user.click(screen.getByRole('button', { name: 'Hang up' }));
+  await user.click(screen.getByRole('button', { name: 'Hang up: Reception / 102' }));
   let dialog = await screen.findByRole('alertdialog');
   expect(within(dialog).getByText('Hang up this call?')).toBeInTheDocument();
   expect(within(dialog).getByText('Reception / 102')).toBeInTheDocument();
@@ -58,7 +58,7 @@ it('asks before hanging up a live call, and Cancel sends nothing', async () => {
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(hangups).toEqual([]);
 
-  await user.click(screen.getByRole('button', { name: 'Hang up' }));
+  await user.click(screen.getByRole('button', { name: 'Hang up: Reception / 102' }));
   dialog = await screen.findByRole('alertdialog');
   await user.click(within(dialog).getByRole('button', { name: 'Hang up' }));
   await waitFor(() => expect(hangups).toEqual([{ channel: CHANNEL }]));
@@ -69,7 +69,7 @@ it('in read-only mode offers neither hang-up nor a new call, and says why (owner
   try {
     renderWithProviders(<PBXDetailPage />, { initialPath: `/voip/pbx/${PBX_ID}/active-calls`, routePath: '/voip/pbx/:id/:tab' });
     await screen.findByText(CHANNEL);
-    const hangUp = screen.getByRole('button', { name: 'Hang up' });
+    const hangUp = screen.getByRole('button', { name: 'Hang up: Reception / 102' });
     expect(hangUp).toBeDisabled();
     expect(hangUp).toHaveAttribute('title', 'Read-only mode is on: placing and hanging up calls is refused.');
     expect(screen.getByRole('button', { name: /Originate|Place call|New call/i })).toBeDisabled();

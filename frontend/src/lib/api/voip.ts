@@ -159,24 +159,6 @@ export const voipApi = {
   getCallStats: (params?: { site_id?: string; pbx_id?: string; start_time?: string; end_time?: string }) =>
     api.get('/voip/call-logs/stats', { params }),
 
-  // Voicemails
-  getVoicemails: (params?: {
-    site_id?: string;
-    extension_number?: string;
-    folder?: string;
-    is_read?: boolean;
-    limit?: number;
-    offset?: number;
-  }) => api.get('/voip/voicemails/', { params }),
-  getVoicemailStats: (params?: { site_id?: string; extension_number?: string }) =>
-    api.get('/voip/voicemails/stats', { params }),
-  getVoicemailById: (id: string) => api.get(`/voip/voicemails/${id}`),
-  updateVoicemail: (id: string, data: { is_read?: boolean; folder?: string }) =>
-    api.patch(`/voip/voicemails/${id}`, data),
-  markVoicemailRead: (id: string) => api.post(`/voip/voicemails/${id}/mark-read`),
-  deleteVoicemail: (id: string) => api.delete(`/voip/voicemails/${id}`),
-  downloadVoicemail: (id: string) => api.get(`/voip/voicemails/${id}/download`),
-
   // === Fleet Management (GDMS-style) ===
 
   // Fleet Dashboard

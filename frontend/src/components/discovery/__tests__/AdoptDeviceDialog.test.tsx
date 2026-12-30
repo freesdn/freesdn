@@ -111,3 +111,17 @@ it('saves a new credential once when the first try to adopt is refused', async (
   expect(create).toHaveBeenCalledTimes(1);
   expect(discoveryApi.adoptDevice).toHaveBeenLastCalledWith(expect.objectContaining({ credential_id: 'cred-1' }));
 });
+
+it('says what is missing when it does not go on', async () => {
+  // "Next" did nothing, without a word.
+  const user = userEvent.setup();
+  devices();
+  show();
+  await user.click(await screen.findByRole('button', { name: 'Next' }));
+  expect(await screen.findByText('Please select a driver')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /MikroTik RouterOS/ }));
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  expect(screen.queryByText('Please select a credential')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  expect(await screen.findByText('Please select a credential')).toBeInTheDocument();
+});

@@ -26,7 +26,7 @@ import type {
   VPNRouteConflictsResult,
 } from '@/lib/api/types';
 import { demoIds } from './identity';
-import type { VPNPreflightResult } from '@/lib/api/types';
+import type { BrainVPNDiscovery, VPNPreflightResult } from '@/lib/api/types';
 
 
 const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -195,6 +195,17 @@ export const siteVpnConfigs: Record<string, S['SiteVPNConfigResponse'][]> = {
     { ...siteConfigBase, id: 'svc-dc-ovpn', site_id: demoIds.dc, vpn_type: 'openvpn', priority: 3, is_primary: false, vpn_source: 'manual', openvpn_mode: 'server', openvpn_protocol: 'udp', openvpn_config_path: '/etc/openvpn/contractors.conf', vpn_endpoint: 'vpn.example.com', vpn_port: 1194, cert_expires_at: iso(-60 * 24 * 12), cert_metadata: { subject: 'CN=vpn.example.com', issuer: 'CN=Example Internal CA' }, status: 'disconnected', created_at: iso(60 * 24 * 200), updated_at: iso(60 * 24 * 2) },
   ],
 };
+
+/** GET /vpn/brain/{controller}/servers: the VPN servers that a site's gateway has. The firewall at HQ has two. */
+export function brainVpnServers(c: { id: string; name: string; controller_type: string; site_id: string }): BrainVPNDiscovery {
+  const firewall = c.id === demoIds.opnsense;
+  return {
+    controller_id: c.id, controller_name: c.name, controller_type: c.controller_type, site_id: c.site_id,
+    openvpn: firewall ? [{ id: 'ovpns1', description: 'Staff remote access', protocol: 'udp', port: '1194', mode: 'server', status: 'ok', dev_type: 'tun' }] : [],
+    wireguard: firewall ? [{ id: 'wg0', name: 'wg0', listen_port: 51820 }] : [],
+    ipsec: [],
+  };
+}
 
 export function siteVpnConfigList(siteId: string): { configs: S['SiteVPNConfigResponse'][]; total: number } {
   const configs = siteVpnConfigs[siteId] ?? [];

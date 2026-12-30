@@ -33,7 +33,8 @@
       "edit": "编辑",
       "enable": "启用",
       "disable": "禁用",
-      "delete": "删除 {{name}}"
+      "delete": "删除 {{name}}",
+      "named": "{{action}}：{{name}}"
     },
     "empty": {
       "title": "还没有连接",
@@ -107,7 +108,7 @@
       "continueOnError": "即使此步骤失败也继续执行链条",
       "paramsHelp": "<clip/> = 来源的产物可以传给此操作。参数支持模板：<code>{{trigger}}</code> 和 <code>{{steps}}</code>。",
       "conditions": "条件（可选）",
-      "conditionsHelp": "针对触发数据评估的 JSON 条件组。留空则每个匹配的事件都会触发。",
+      "conditionsHelp": "以 JSON 编写的条件组，与触发器的数据进行比较。留空则每个匹配的事件都会触发。",
       "cooldown": "冷却时间（秒）",
       "cooldownHelp": "两次触发之间的最短秒数，防止事件洪泛和自我放大的循环。0 表示没有冷却。",
       "enabled": "已启用",
@@ -160,6 +161,10 @@
       "dataHelp": "此事件携带的字段。请填写步骤会用到的字段。",
       "invalid": "必须是有效的 JSON 对象。",
       "run": "立即运行步骤"
+    },
+    "tiers": {
+      "native": "内置",
+      "plugin": "插件"
     }
   }
 }

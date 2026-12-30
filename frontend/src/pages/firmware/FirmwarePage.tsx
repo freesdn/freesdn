@@ -265,7 +265,7 @@ export default function FirmwarePage() {
   useFirstPageOf(selectedSiteId ?? '', () => setDevicesPage(1));
   useStepBack(devicesPage, deviceStatusResp && devicesTotalPages, setDevicesPage);
 
-  const { data: firmwares, isLoading: firmwaresLoading, isError: firmwaresError, refetch: refetchFirmwares } = useQuery({
+  const { data: firmwares, isLoading: firmwaresLoading, isError: firmwaresError, error: firmwaresFailure, refetch: refetchFirmwares } = useQuery({
     queryKey: ['firmware', 'repository'],
     // Every file: an upgrade can use only one that is listed here.
     queryFn: () => readAllPages<FirmwareSummary>(MAX_PAGE, (page) => firmwareApi.listFirmwares({ page, page_size: MAX_PAGE })),
@@ -294,7 +294,7 @@ export default function FirmwarePage() {
   const jobsTotal = jobsPage?.total ?? 0;
   const runningJob = jobs?.find((j) => j.status === 'running');
 
-  const { data: schedules, isLoading: schedulesLoading, isError: schedulesError, refetch: refetchSchedules } = useQuery({
+  const { data: schedules, isLoading: schedulesLoading, isError: schedulesError, error: schedulesFailure, refetch: refetchSchedules } = useQuery({
     queryKey: ['firmware', 'schedules'],
     queryFn: () => firmwareApi.listSchedules().then(r => r.data?.items ?? []),
     staleTime: 60000,
@@ -361,7 +361,7 @@ export default function FirmwarePage() {
   const createScheduleMut = useMutation({
     mutationFn: () =>
       firmwareApi.createSchedule({
-        name: scheduleForm.name,
+        name: scheduleForm.name.trim(),
         description: scheduleForm.description || undefined,
         is_enabled: scheduleForm.is_enabled,
         device_type: scheduleForm.device_type || undefined,
@@ -383,7 +383,7 @@ export default function FirmwarePage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'schedules'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.schedules.create') });
+      toast({ title: t('FirmwarePage.toasts.scheduleCreated') });
       setScheduleDialogOpen(false);
       setEditingScheduleId(null);
       setScheduleForm({
@@ -401,7 +401,7 @@ export default function FirmwarePage() {
   const updateScheduleMut = useMutation({
     mutationFn: (id: string) =>
       firmwareApi.updateSchedule(id, {
-        name: scheduleForm.name,
+        name: scheduleForm.name.trim(),
         // Sent as is, emptied included: the server keeps a field left out.
         description: scheduleForm.description.trim(),
         is_enabled: scheduleForm.is_enabled,
@@ -417,7 +417,7 @@ export default function FirmwarePage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'schedules'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.actions.edit') });
+      toast({ title: t('FirmwarePage.toasts.scheduleSaved') });
       setScheduleDialogOpen(false);
       setEditingScheduleId(null);
       setScheduleForm({
@@ -432,7 +432,7 @@ export default function FirmwarePage() {
   });
 
   const toggleScheduleMut = useMutation({
-    mutationFn: (id: string) => firmwareApi.toggleSchedule(id),
+    mutationFn: (s: { id: string; enabled: boolean }) => firmwareApi.toggleSchedule(s.id, s.enabled),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['firmware', 'schedules'] }),
     onError: (err: any) => {
       toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
@@ -443,7 +443,7 @@ export default function FirmwarePage() {
     mutationFn: (id: string) => firmwareApi.runScheduleNow(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.actions.runNow') });
+      toast({ title: t('FirmwarePage.toasts.scheduleStarted') });
     },
     onError: (err: any) => {
       toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
@@ -454,7 +454,7 @@ export default function FirmwarePage() {
     mutationFn: (id: string) => firmwareApi.deleteSchedule(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'schedules'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.actions.delete') });
+      toast({ title: t('FirmwarePage.toasts.scheduleDeleted') });
     },
     onError: (err: any) => {
       toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
@@ -466,23 +466,7 @@ export default function FirmwarePage() {
     mutationFn: (jobId: string) => firmwareApi.cancelJob(jobId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'jobs'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.actions.cancel') });
-    },
-    onError: (err: any) => {
-      toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
-    },
-  });
-
-  const retryJobMut = useMutation({
-    mutationFn: (jobId: string) => firmwareApi.retryJob(jobId, true),
-    onSuccess: ({ data }) => {
-      queryClient.invalidateQueries({ queryKey: ['firmware', 'jobs'] });
-      // The new job can be over already: a catalog job is ended as failed, with the reason.
-      if (data?.status === 'failed') {
-        toast({ title: t('FirmwarePage.toasts.operationFailed'), description: data.error_message, variant: 'destructive' });
-        return;
-      }
-      toast({ title: t('common:success'), description: t('FirmwarePage.actions.retryFailed') });
+      toast({ title: t('FirmwarePage.toasts.jobCancelled') });
     },
     onError: (err: any) => {
       toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
@@ -494,7 +478,7 @@ export default function FirmwarePage() {
     mutationFn: (id: string) => firmwareApi.cacheFirmware(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'repository'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.repository.cached') });
+      toast({ title: t('FirmwarePage.toasts.imageCached') });
     },
     onError: (err: any) => {
       toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
@@ -515,7 +499,7 @@ export default function FirmwarePage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'repository'] });
-      toast({ title: t('common:success'), description: t('FirmwarePage.actions.uploadFirmware') });
+      toast({ title: t('FirmwarePage.toasts.imageUploaded') });
       setUploadDialogOpen(false);
       resetUploadForm();
     },
@@ -644,7 +628,7 @@ export default function FirmwarePage() {
         </div>
 
       {hasQueryError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('FirmwarePage.errors.partialLoad')}</span>
@@ -990,7 +974,7 @@ export default function FirmwarePage() {
                     <TableCell className="text-right">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
+                          <Button aria-label={t('FirmwarePage.actions.menuFor', { name: device.device_name })} variant="ghost" size="icon">
                             <MoreVertical className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -1145,7 +1129,7 @@ export default function FirmwarePage() {
             </div>
           )}
           {!firmwaresLoading && firmwaresError && (!firmwares || firmwares.length === 0) && (
-            <ErrorState onRetry={() => void refetchFirmwares()} variant="card" />
+            <ErrorState error={firmwaresFailure} onRetry={() => void refetchFirmwares()} variant="card" />
           )}
           {!firmwaresLoading && !firmwaresError && (!firmwares || firmwares.length === 0) && (
             <Card>
@@ -1159,15 +1143,7 @@ export default function FirmwarePage() {
           {firmwares && firmwares.length > 0 && (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {firmwares.map((firmware) => (
-              <Card key={firmware.id} className="relative">
-                {firmware.is_critical && (
-                  <div className="absolute top-2 right-2">
-                    <Badge variant="destructive" className="text-xs">
-                      <Shield className="mr-1 h-3 w-3" />
-                      {t('FirmwarePage.repository.security')}
-                    </Badge>
-                  </div>
-                )}
+              <Card key={firmware.id}>
                 <CardHeader className="pb-2">
                   <div className="flex items-center gap-3">
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -1181,6 +1157,13 @@ export default function FirmwarePage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="flex flex-wrap gap-2">
+                    {/* Among the badges: in the corner of the card it lay over the name on a phone. */}
+                    {firmware.is_critical && (
+                      <Badge variant="destructive" className="text-xs">
+                        <Shield className="mr-1 h-3 w-3" />
+                        {t('FirmwarePage.repository.security')}
+                      </Badge>
+                    )}
                     <Badge variant="outline">
                       {t(`FirmwarePage.uploadDialog.releaseTypes.${firmware.release_type}`, { defaultValue: firmware.release_type })}
                     </Badge>
@@ -1196,15 +1179,15 @@ export default function FirmwarePage() {
                   </div>
 
                   <div className="text-sm space-y-1">
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.released')}</span>
                       <span>{firmware.release_date ? formatDateTime(new Date(firmware.release_date), 'date') : t('FirmwarePage.common.notAvailable')}</span>
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.size')}</span>
                       <span>{firmware.file_size_bytes == null ? '-' : formatBytes(firmware.file_size_bytes)}</span>
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.installed')}</span>
                       <span>{t('FirmwarePage.repository.installedCount', { upToDate: firmware.devices_up_to_date, count: firmware.device_count })}</span>
                     </div>
@@ -1215,6 +1198,7 @@ export default function FirmwarePage() {
                       variant="outline"
                       size="sm"
                       className="flex-1"
+                      aria-label={t('FirmwarePage.actions.rowAction', { action: t('FirmwarePage.repository.releaseNotes'), name: `${vendorLabel(firmware.vendor)} ${firmware.model} ${firmware.version}` })}
                       onClick={() => {
                         setSelectedFirmware(firmware);
                         setReleaseNotesOpen(true);
@@ -1223,7 +1207,8 @@ export default function FirmwarePage() {
                       {t('FirmwarePage.repository.releaseNotes')}
                     </Button>
                     {!firmware.is_cached && (
-                      <Button aria-label={t('common:download')}
+                      <Button aria-label={t('FirmwarePage.actions.rowAction', { action: t('common:download'), name: `${vendorLabel(firmware.vendor)} ${firmware.model} ${firmware.version}` })}
+                        title={t('common:download')}
                         variant="outline"
                         size="sm"
                         disabled={!mayKeepFiles || (cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id)}
@@ -1289,14 +1274,14 @@ export default function FirmwarePage() {
                           <span className="text-sm">{formatPercent(job.progress)}</span>
                         </div>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="min-w-32">
                         {job.started_at ? formatDateTime(new Date(job.started_at)) : '-'}
                       </TableCell>
                       <TableCell>{job.created_by ? <AssigneeName userId={job.created_by} /> : '-'}</TableCell>
                       <TableCell className="text-right">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" onClick={(e) => e.stopPropagation()}>
+                            <Button aria-label={t('FirmwarePage.actions.menuFor', { name: [job.firmware_version, job.started_at && formatDateTime(new Date(job.started_at))].filter(Boolean).join(', ') })} variant="ghost" size="icon" onClick={(e) => e.stopPropagation()}>
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -1312,12 +1297,6 @@ export default function FirmwarePage() {
                               >
                                 <XCircle className="mr-2 h-4 w-4" />
                                 {t('FirmwarePage.actions.cancel')}
-                              </DropdownMenuItem>
-                            )}
-                            {job.status === 'failed' && (
-                              <DropdownMenuItem disabled={!mayUpgrade || retryJobMut.isPending} onClick={() => retryJobMut.mutate(job.id)}>
-                                <RefreshCw className="mr-2 h-4 w-4" />
-                                {t('FirmwarePage.actions.retryFailed')}
                               </DropdownMenuItem>
                             )}
                           </DropdownMenuContent>
@@ -1443,7 +1422,7 @@ export default function FirmwarePage() {
           )}
 
           {!schedulesLoading && schedulesError && (!schedules || schedules.length === 0) && (
-            <ErrorState onRetry={() => void refetchSchedules()} variant="card" />
+            <ErrorState error={schedulesFailure} onRetry={() => void refetchSchedules()} variant="card" />
           )}
           {!schedulesLoading && !schedulesError && (!schedules || schedules.length === 0) && (
             <Card>
@@ -1465,7 +1444,7 @@ export default function FirmwarePage() {
                       <Switch aria-label={t('common:enableNamed', { name: schedule.name })}
                         checked={schedule.is_enabled}
                         disabled={!mayUpgrade || toggleScheduleMut.isPending || !schedule.is_enabled}
-                        onCheckedChange={() => toggleScheduleMut.mutate(schedule.id)}
+                        onCheckedChange={(enabled) => toggleScheduleMut.mutate({ id: schedule.id, enabled })}
                       />
                       <div>
                         <CardTitle className="text-lg">{schedule.name}</CardTitle>
@@ -1474,7 +1453,7 @@ export default function FirmwarePage() {
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button aria-label={t('common:moreActions')} variant="ghost" size="icon">
+                        <Button aria-label={t('FirmwarePage.actions.menuFor', { name: schedule.name })} variant="ghost" size="icon">
                           <MoreVertical className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -1777,7 +1756,7 @@ export default function FirmwarePage() {
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{editingScheduleId ? t('FirmwarePage.actions.edit') : t('FirmwarePage.scheduleDialog.title')}</DialogTitle>
+            <DialogTitle>{editingScheduleId ? t('FirmwarePage.scheduleDialog.editTitle') : t('FirmwarePage.scheduleDialog.title')}</DialogTitle>
             <DialogDescription>
               {t('FirmwarePage.scheduleDialog.description')}
             </DialogDescription>
@@ -1876,7 +1855,7 @@ export default function FirmwarePage() {
               {(createScheduleMut.isPending || updateScheduleMut.isPending) && (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               )}
-              {editingScheduleId ? t('FirmwarePage.actions.edit') : t('FirmwarePage.schedules.create')}
+              {editingScheduleId ? t('common:save') : t('FirmwarePage.schedules.create')}
             </Button>
           </DialogFooter>
           </form>

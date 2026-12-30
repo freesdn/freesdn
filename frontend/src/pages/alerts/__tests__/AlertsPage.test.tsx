@@ -9,7 +9,9 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import AlertsPage from '../AlertsPage';
-import { alertRulesApi, api, correlationApi, usersApi } from '@/lib/api';
+import { ToastProvider } from '@/components/ui/toast';
+import { alertRulesApi, api, correlationApi, notificationApi, usersApi } from '@/lib/api';
+import { useAlertBadgeStore } from '@/stores/alertBadgeStore';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
@@ -17,7 +19,8 @@ import { renderWithProviders } from '@/test-utils';
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   api: { get: vi.fn() },
-  alertRulesApi: { getStats: vi.fn(), listAlerts: vi.fn(), triggerEvaluation: vi.fn(), suppressAlert: vi.fn() },
+  alertRulesApi: { getStats: vi.fn(), listAlerts: vi.fn(), triggerEvaluation: vi.fn(), suppressAlert: vi.fn(), acknowledgeAlert: vi.fn() },
+  notificationApi: { markAllAsRead: vi.fn() },
   correlationApi: { getStats: vi.fn(), listIncidents: vi.fn(), getIncidentEvents: vi.fn(), trigger: vi.fn() },
   usersApi: { getById: vi.fn() },
 }));
@@ -52,11 +55,17 @@ beforeEach(() => {
 
 function renderPage(path = '/alerts') {
   const user = userEvent.setup();
-  renderWithProviders(<AlertsPage />, { initialPath: path, routePath: '/alerts/:tab?' });
+  renderWithProviders(<ToastProvider><AlertsPage /></ToastProvider>, { initialPath: path, routePath: '/alerts/:tab?' });
   return user;
 }
 
 describe('security events', () => {
+  it('shows the risk as a score of 100, not as a share', async () => {
+    const user = renderPage('/alerts/security');
+    await user.click(await screen.findByRole('button', { name: /^View / }));
+    expect(within(await screen.findByRole('dialog')).getByText('90/100')).toBeInTheDocument();
+  });
+
   it('are not asked for, nor reported as a failure, when the user may not read them', async () => {
     signIn({ is_org_admin: false });
     vi.mocked(api.get).mockRejectedValue(new Error('403'));
@@ -184,6 +193,7 @@ describe('an account that may only look', () => {
     await user.click(screen.getByRole('button', { name: 'View CPU above 90' }));
     const dialog = await screen.findByRole('dialog');
     for (const name of ['Suppress', 'Acknowledge', 'Resolve']) expect(within(dialog).getByRole('button', { name })).toBeDisabled();
+    expect(within(dialog).getByText('Your access does not let you change this one.')).toBeInTheDocument();
   });
 
   it('at incidents is still offered the alerts', async () => {
@@ -197,6 +207,54 @@ describe('an account that may only look', () => {
     expect(await screen.findByRole('button', { name: 'Resolve' })).toBeEnabled();
     await pick('Uplink storm');
     expect(screen.getByRole('button', { name: 'Resolve' })).toBeDisabled();
+  });
+});
+
+describe('several alerts at once', () => {
+  const pick = (user: ReturnType<typeof renderPage>, name: string) => user.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+
+  it('names each row, offers only what a chosen one can take, and says what it did', async () => {
+    vi.mocked(alertRulesApi.listAlerts).mockResolvedValue({ data: { alerts: [alert({}), alert({ id: 'a-2', title: 'Old one', status: 'resolved' })], total: 2 } } as never);
+    vi.mocked(alertRulesApi.acknowledgeAlert).mockResolvedValue({ data: {} } as never);
+    const user = renderPage();
+    await screen.findByText('Old one');
+    await pick(user, 'Old one');
+    // Neither did anything, and did not say so.
+    expect(await screen.findByRole('button', { name: 'Acknowledge' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Resolve' })).toBeDisabled();
+    expect(screen.getByText('None of the selected rows can take some of these actions.')).toBeInTheDocument();
+    await pick(user, 'CPU above 90');
+    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Acknowledge' }));
+    expect((await screen.findAllByText('1 of 2 changed')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('The others cannot take this action in their present state.').length).toBeGreaterThan(0);
+    expect(vi.mocked(alertRulesApi.acknowledgeAlert).mock.calls).toEqual([['a-1']]);
+  });
+});
+
+describe('a change that fails', () => {
+  const refused = Object.assign(new Error('no'), { isAxiosError: true, response: { status: 503, data: { detail: 'Try later' } } });
+
+  it('leaves the reason somebody typed for silencing an alert', async () => {
+    vi.mocked(alertRulesApi.suppressAlert).mockRejectedValue(refused);
+    const user = renderPage();
+    await user.click(await screen.findByRole('button', { name: 'View CPU above 90' }));
+    await user.click(await screen.findByRole('button', { name: 'Suppress' }));
+    await user.type(screen.getByRole('textbox', { name: 'Reason (optional)' }), 'Core switch swap');
+    await user.click(screen.getByRole('button', { name: 'Confirm suppress' }));
+    await waitFor(() => expect(alertRulesApi.suppressAlert).toHaveBeenCalled());
+    expect((await screen.findAllByText('Try later')).length).toBeGreaterThan(0);
+    expect(screen.getByRole('textbox', { name: 'Reason (optional)' })).toHaveValue('Core switch swap');
+  });
+
+  it('does not take the new alerts off the badge when they could not be marked as read', async () => {
+    useAlertBadgeStore.setState({ lastReviewedAt: null });
+    vi.mocked(notificationApi.markAllAsRead).mockRejectedValue(refused);
+    const user = renderPage();
+    await screen.findByText('CPU above 90');
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    expect((await screen.findAllByText('Try later')).length).toBeGreaterThan(0);
+    expect(useAlertBadgeStore.getState().lastReviewedAt).toBeNull();
   });
 });
 
@@ -219,4 +277,21 @@ describe('what an account may not do', () => {
     await user.click(correlate.parentElement as HTMLElement);
     expect((await screen.findAllByText(/^Correlation runs over the whole organization/)).length).toBeGreaterThan(0);
   });
+});
+
+it('says why a list did not load, in the words of the server', async () => {
+  const refused = Object.assign(new Error('503'), { isAxiosError: true, response: { status: 503, data: { detail: 'The database is starting' } } });
+  vi.mocked(alertRulesApi.listAlerts).mockRejectedValue(refused);
+  renderPage('/alerts/rules');
+  expect(await screen.findByText('The database is starting')).toBeInTheDocument();
+});
+
+it('leaves no row ticked after a bulk action', async () => {
+  vi.mocked(alertRulesApi.acknowledgeAlert).mockResolvedValue({ data: {} } as never);
+  const user = renderPage('/alerts/rules');
+  const row = await screen.findByRole('checkbox', { name: 'Select CPU above 90' });
+  await user.click(row);
+  await user.click(await screen.findByRole('button', { name: 'Acknowledge' }));
+  await waitFor(() => expect(alertRulesApi.acknowledgeAlert).toHaveBeenCalled());
+  expect(screen.getByRole('checkbox', { name: 'Select CPU above 90' })).not.toBeChecked();
 });

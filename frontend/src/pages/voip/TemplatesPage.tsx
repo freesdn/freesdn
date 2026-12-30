@@ -227,7 +227,7 @@ export default function TemplatesPage() {
       cell: (row) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button aria-label={t('common:moreActions')} title={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8">
+            <Button aria-label={t('VoipTemplatesPage.actions.menuFor', { name: row.name })} title={t('VoipTemplatesPage.actions.menuFor', { name: row.name })} variant="ghost" size="icon" className="h-8 w-8">
               <Settings className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -287,7 +287,7 @@ export default function TemplatesPage() {
       <ViewOnlyNote show={!mayWrite} />
 
       {isError && (
-        <Card className="border-destructive">
+        <Card role="alert" className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
             <span className="text-sm">{t('VoipTemplatesPage.errorBanner')}</span>

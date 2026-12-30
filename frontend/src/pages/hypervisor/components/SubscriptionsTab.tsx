@@ -20,6 +20,7 @@ import type { HypervisorNode } from '@/lib/api';
 import { pveSubscriptionLevel } from './helpers';
 import { NodesWithoutAnswer, nodeAnswers } from './NodesWithoutAnswer';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { formatDateTime } from '@/lib/formatLocale';
 
 interface SubscriptionsTabProps {
   controllerId: string;
@@ -35,6 +36,12 @@ interface SubscriptionInfo {
   productname?: string;
   regdate?: string;
   url?: string;
+}
+
+/** Proxmox sends the day alone ("2027-01-14"), which is that day in every time zone. */
+function dueDate(day: string | undefined): string {
+  const date = day ? new Date(`${day}T00:00:00`) : null;
+  return date && Number.isFinite(date.getTime()) ? formatDateTime(date, 'date') : day || '-';
 }
 
 function statusBadge(status: string | undefined, t: TFunction) {
@@ -152,7 +159,7 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
                   <TableCell className="text-sm">{s.productname || '-'}</TableCell>
                   <TableCell className="font-mono text-xs">{s.serverid || '-'}</TableCell>
                   <TableCell className="font-mono text-xs">{s.key ? `${s.key.slice(0, 8)}${'*'.repeat(Math.max(0, (s.key.length || 0) - 12))}${s.key.slice(-4)}` : '-'}</TableCell>
-                  <TableCell className="text-sm">{s.nextduedate || '-'}</TableCell>
+                  <TableCell className="text-sm whitespace-nowrap">{dueDate(s.nextduedate)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

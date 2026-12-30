@@ -41,6 +41,7 @@ from app.core.dependencies import (
     require_permissions,
 )
 from app.core.query import MAX_PAGE
+from app.core.required_fields import refuse_null
 from app.core.security_utils import escape_like
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.core.tenancy import tenant_filter
@@ -1612,6 +1613,7 @@ async def update_profile(
 
     site_limited = getattr(_user, "is_site_limited", False)
     fields = data.model_dump(exclude_unset=True)
+    refuse_null(fields, PortProfile)
     if "site_id" in fields and fields["site_id"]:
         await _assert_site_in_org(session, fields["site_id"], org_id)
         # Per-user site grant: can't re-target a profile onto a
@@ -4083,10 +4085,11 @@ async def get_running_config(
         result = adapter_read_data(result)
         # FSDN-M1: redact secret-bearing sections (dot1x/RADIUS, hotspot/captive-
         # portal, raw detail) before returning to a network:read caller — matching
-        # the gateway get_controller_config _scrub path.
-        from app.core.redaction import redact_secrets
+        # the gateway get_controller_config _scrub path. And, as in the stored
+        # configurations, any text that may hold a login (E1684).
+        from app.core.redaction import mask_shown_config
 
-        return redact_secrets(result or {})
+        return mask_shown_config(result or {})
     except (AdapterError, HTTPException):
         raise
     except Exception as e:

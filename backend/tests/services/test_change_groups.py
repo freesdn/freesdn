@@ -33,8 +33,9 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 
 import app.core.runtime_flags as rf
-from app.adapters.base import AdapterResult
-from app.adapters.exceptions import AdapterError
+from app.adapters.base import OUTCOME_UNKNOWN, AdapterResult
+from app.adapters.exceptions import AdapterError, AdapterRefusedError
+from app.core.url_secrets import REPLY_TEXT_HIDDEN, reply_text
 from app.db.models import Controller
 from app.models.core import Organization, Site
 from app.models.devices import Device
@@ -189,6 +190,60 @@ async def test_a_failure_stops_the_group_and_undoes_what_was_applied(
         ("direct.test.group.compensate", "applied"),
     ]
     assert len({r.group_id for r in rows}) == 1
+
+
+class _Coded(AdapterError):
+    refusal_words = "the console's answer: api.err.VlanUsed"
+
+
+@pytest.mark.parametrize(
+    ("raised", "says"),
+    [
+        (_Coded("POST /x said x_passphrase abc"), "the console's answer: api.err.VlanUsed"),
+        (AdapterRefusedError("Alias in use"), "Alias in use"),
+        (AdapterError("POST /x said x_passphrase abc"), "AdapterError"),
+    ],
+    ids=["its words", "a refusal", "no words"],
+)
+async def test_a_member_that_raised_says_why(db_session, world, mode, raised, says: str) -> None:
+    """E1692: a change of a group said only the name of the error's class."""
+    member = _member(world, 0, [])
+
+    async def _perform() -> AdapterResult:
+        raise raised
+
+    member.perform = _perform
+    outcome = await AdapterStagingService(db_session).apply_group_now(
+        [member], force=True, actor_id=None
+    )
+
+    assert outcome.members[0].status == "failed" and outcome.members[0].reason == says
+    (row,) = await _rows(db_session)
+    assert row.failure_reason == says
+
+
+async def test_a_member_whose_device_did_not_answer_says_so(db_session, world, mode) -> None:
+    """Review of 12-29: the row said "the device did not answer; nothing was sent", and the
+    group's answer for it the error's class name."""
+    from app.adapters.apply_context import count_device_read
+
+    member = _member(world, 0, [])
+
+    async def _silent() -> AdapterResult:
+        raise httpx.ReadTimeout("")
+
+    async def _perform() -> AdapterResult:
+        return await count_device_read(_silent())
+
+    member.perform = _perform
+    outcome = await AdapterStagingService(db_session).apply_group_now(
+        [member], force=True, actor_id=None
+    )
+    (row,) = await _rows(db_session)
+    assert outcome.members[0].status == "failed"
+    assert outcome.members[0].reason == row.failure_reason == (
+        "the device did not answer; nothing was sent"
+    )
 
 
 async def test_read_only_mode_refuses_the_whole_group(db_session, world, mode) -> None:
@@ -395,6 +450,45 @@ async def test_the_undo_puts_back_only_a_side_that_is_changed_in_place(
     # What the gateway says of the side it put back was in the change's record only.
     said = "undone because Side b failed (its key has to be entered again)"
     assert (said in tunnel.error_message) is undo.startswith("put back")
+
+
+@pytest.mark.parametrize("unknown", [True, False], ids=["not known", "failed"])
+@pytest.mark.parametrize(
+    ("refusal", "told"),
+    [
+        ("b refused the tunnel", "b refused the tunnel"),
+        ("no answer from https://admin:hunter2@192.0.2.2/", REPLY_TEXT_HIDDEN),
+    ],
+    ids=["a reason", "a login in it"],
+)
+async def test_both_sides_of_a_failed_push_are_told(
+    db_session, world, mode, unknown: bool, refusal: str, told: str
+) -> None:
+    """E1619: side a could not be undone and said so of a preshared key; the "Side b:" after
+    that had the whole text taken for a credential, and hidden. Each part is judged by itself,
+    so a login in one of them still is."""
+    lost = "its peer was made new, so a preshared key set on it by hand has to be entered again"
+
+    class _NotUndone(_ChangesInPlace):
+        async def undo_vpn_push(self, mac: str, tunnel_id: str) -> AdapterResult:
+            code = OUTCOME_UNKNOWN if unknown else "WIREGUARD_UNDO_FAILED"
+            said = f"pfSense did not take the side back as it was (ReadTimeout); {lost}"
+            return AdapterResult.fail(said, error_code=code)
+
+    class _Refuses(_Gateway):
+        async def push_vpn_config(self, mac: str, config: Any) -> AdapterResult:
+            return AdapterResult.fail(refusal)
+
+    a, b = world.gateways
+    svc = _service(db_session, {a.id: _NotUndone([], "a"), b.id: _Refuses([], "b")})
+    tunnel = _tunnel(world)
+    tunnel.config_a = {"peer_public_key": "k"}
+
+    assert await svc._push_to_gateways(tunnel) is False
+    said = reply_text(tunnel.error_message)  # as the page gets it
+    assert said.startswith("Side a: ") and f"; Side b: {told}" in said
+    assert lost in said and "hunter2" not in said
+    assert ("has an unknown outcome" if unknown else "still applied: undoing it failed") in said
 
 
 async def test_a_push_keeps_only_what_somebody_has_to_act_on(db_session, world, mode) -> None:

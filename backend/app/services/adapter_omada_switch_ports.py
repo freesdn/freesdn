@@ -16,10 +16,11 @@ from app.adapters.omada.utils import normalize_mac
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.site_access import assert_site_access_for_request, current_user_var
 from app.core.tenancy import tenant_filter
-from app.models.core import Site
+from app.models.core import Controller, Site
 from app.models.devices import Device, DevicePort, DeviceType, PortStatus
 from app.models.staging import AdapterPendingChange
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_factory import stays_in_its_site
 
 
 class PortStatePayload(BaseModel):
@@ -44,6 +45,18 @@ class GatewaySwitchPortsService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+    NO_TARGET = frozenset({"switch.port.enabled", "switch.port.poe"})
+
+    @classmethod
+    def _site_of_switch(cls, ctrl: Controller, site: Site | None, device: Device) -> str | None:
+        """The Omada site of the switch, where it is the one its FreeSDN site is mapped to.
+        One that a zero-touch rule keeps in its site is asked where it is: no sync moves it,
+        so its ports could never be switched (as ``enter_record_site``)."""
+        own = (device.device_metadata or {}).get("_omada_site_id")
+        if own and stays_in_its_site(device):
+            return str(own)
+        mapped = cls._resolve_omada_site_id(ctrl, site)
+        return mapped if not own or str(own) == mapped else None
 
     async def stage_state(
         self,
@@ -65,9 +78,8 @@ class GatewaySwitchPortsService(GatewayServiceBase):
         if site is None or site.organization_id != organization_id or site.deleted_at is not None:
             raise HTTPException(404, detail="site not found")
         assert_site_access_for_request(site.id, detail="site not found")
-        native_site = self._resolve_omada_site_id(ctrl, site)
-        device_site = (device.device_metadata or {}).get("_omada_site_id")
-        if not native_site or (device_site and str(device_site) != native_site):
+        native_site = self._site_of_switch(ctrl, site, device)
+        if not native_site:
             raise HTTPException(409, detail="Reconcile the controller/device site mapping first")
         if not device.mac_address:
             raise HTTPException(409, detail="The switch has no controller MAC address")
@@ -131,13 +143,8 @@ class GatewaySwitchPortsService(GatewayServiceBase):
             if str(ctrl.controller_type) != "omada":
                 raise HTTPException(409, detail="Staged controller type changed")
             site = await self.db.get(Site, c.site_id)
-            native_site = self._resolve_omada_site_id(ctrl, site)
-            device_site = (device.device_metadata or {}).get("_omada_site_id")
-            if (
-                not native_site
-                or native_site != c.omada_site_id
-                or (device_site and str(device_site) != native_site)
-            ):
+            native_site = self._site_of_switch(ctrl, site, device)
+            if not native_site or native_site != c.omada_site_id:
                 raise HTTPException(409, detail="Staged controller/device site mapping changed")
             port = (
                 await self.db.execute(

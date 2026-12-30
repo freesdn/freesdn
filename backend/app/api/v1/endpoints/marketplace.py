@@ -16,7 +16,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -250,12 +250,27 @@ class MarketplacePluginSummary(BaseModel):
     download_count: int
     rating: float
     rating_count: int
-    is_verified: bool
+    is_verified: bool = Field(
+        description="Somebody at FreeSDN reviewed this plugin. Nothing sets it so far."
+    )
     is_featured: bool
     status: str
+    catalog_identity: str | None = Field(None, exclude=True)
 
     class Config:
         from_attributes = True
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description="The plugin is listed in the catalog that the pinned publisher key signed. "
+        "An install checks the download against that. It says who published it, not that "
+        "anybody reviewed its code."
+    )
+    @property
+    def signed_catalog(self) -> bool:
+        """E862: every plugin read "NOT verified", one from the signed catalog too."""
+        return bool(MARKETPLACE_PUBLISHER_PUBLIC_KEY) and (
+            self.catalog_identity == _catalog_identity()
+        )
 
 
 class MarketplacePluginDetail(MarketplacePluginSummary):
@@ -654,8 +669,8 @@ async def upgrade_from_marketplace(
     from app.plugins.loader import (
         PluginBeingUpdated,
         PluginLoadError,
-        _version_tuple,
         plugin_loader,
+        version_order,
     )
 
     installed = (
@@ -685,7 +700,7 @@ async def upgrade_from_marketplace(
     # cases arrive here by pressing a button labelled "update", so silently
     # reinstalling or silently rolling back would be the wrong answer to what
     # the operator asked for.
-    current_t, target_t = _version_tuple(from_version or ""), _version_tuple(target or "")
+    current_t, target_t = version_order(from_version or ""), version_order(target or "")
     if current_t and target_t:
         # The same version is what repairs a broken one that the registry has no newer of.
         if current_t == target_t and not broken:

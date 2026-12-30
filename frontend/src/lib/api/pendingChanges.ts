@@ -343,6 +343,26 @@ async function _listChangesByDomainFanout(
 // ── Mutate ─────────────────────────────────────────────────────────────
 
 /**
+ * Deletes on a MikroTik router that the server judges by the router's own rows (backend adapter_mikrotik_reach.py,
+ * ``_DELETES``): its question then says what the delete may cut off. It only asks a request without ``confirmed``.
+ */
+const CHECKED_ON_THE_ROUTER: ReadonlySet<string> = new Set([
+  'mikrotik.firewall.filter_rule',
+  'mikrotik.firewall.nat_rule',
+  'mikrotik.firewall.address_list',
+  'mikrotik.routing.static_route',
+  'mikrotik.interfaces.bridge_vlan',
+]);
+
+/**
+ * Whether the first request for this change goes out without ``confirmed``: the server never carries out such a
+ * delete unconfirmed, it answers with its question (E1571).
+ */
+export function checkedOnTheRouter(change: Pick<PendingChangeResponse, 'feature' | 'operation'>): boolean {
+  return change.operation === 'delete' && CHECKED_ON_THE_ROUTER.has(change.feature);
+}
+
+/**
  * Push a staged change to the live device.
  *
  * Always sends ``{force: true}``: applying is the explicit act the flag
@@ -354,7 +374,8 @@ async function _listChangesByDomainFanout(
  * client forget). The vendor pre-flights refuse such ops unless the apply
  * carries it; the drawer surfaces a confirm dialog for those changes and
  * passes ``confirmed: true`` only after the operator acknowledges. A
- * non-destructive apply omits it and stays one-click.
+ * non-destructive apply omits it and stays one-click, and so does the first
+ * request for a delete of ``checkedOnTheRouter``.
  */
 export function applyChange(changeId: string, opts?: { confirmed?: boolean }) {
   return api.post<PendingChangeResponse>(

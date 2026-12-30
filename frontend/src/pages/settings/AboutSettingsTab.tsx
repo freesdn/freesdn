@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ExternalLink } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/lib/api';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
 
@@ -42,7 +43,7 @@ export function AboutSettingsTab() {
   const { t } = useTranslation('about');
 
   // Shares the System-tab query key so the cached app_version is reused.
-  const { data } = useQuery<PlatformInfo>({
+  const { data, isLoading } = useQuery<PlatformInfo>({
     queryKey: ['infra-health'],
     queryFn: () => api.get('/enterprise/health/infrastructure').then((r) => r.data),
     retry: 1,
@@ -64,7 +65,7 @@ export function AboutSettingsTab() {
         <CardContent className="space-y-3">
           <div className="flex items-center justify-between gap-4">
             <span className="text-sm text-muted-foreground">{t('AboutPage.platform.version')}</span>
-            <Badge variant="secondary">{version}</Badge>
+            {isLoading ? <Skeleton className="h-5 w-20" /> : <Badge variant="secondary">{version}</Badge>}
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-sm text-muted-foreground">{t('AboutPage.platform.license')}</span>

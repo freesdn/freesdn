@@ -26,7 +26,8 @@
       "restoreNow": "立即还原",
       "selectItem": "选择 {{name}}",
       "menuFor": "{{name}} 的操作",
-      "forgetRecord": "忘记记录"
+      "forgetRecord": "忘记记录",
+      "rowAction": "{{action}}：{{name}}"
     },
     "common": {
       "encrypted": "已加密"
@@ -149,6 +150,7 @@
       "fullBackupHelp": "包含已采集的凭据和密码哈希，并用您的口令封装。MFA/SSO 和完整的账户安全恢复尚未经过验证；灾难恢复请使用经过验证的数据库和主机备份。",
       "fullBackupWarnLabel": "此文件包含敏感凭据。",
       "fullBackupWarnText": "请分别保护 .fsdnvault 文件及其口令。配置快照（.fsdn）也包含敏感的资产和账户信息；分享前请检查并妥善保护。",
+      "fullBackupNotHeld": "完整备份并不包含所有内容：告警规则、通知目标、自定义角色、API 密钥、Webhook 和插件需要在恢复后重新设置。",
       "passphraseLabel": "备份口令",
       "passphrasePlaceholder": "至少 12 个字符，恢复时需要它"
     },

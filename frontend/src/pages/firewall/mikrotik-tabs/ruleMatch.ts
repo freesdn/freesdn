@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 
-/** RouterOS row keys that say nothing about what a rule matches or does: its id, counters and state flags. */
+/**
+ * RouterOS row keys that say nothing about what a rule matches or does: its id, counters and state flags. `invalid` is
+ * not one of them: RouterOS does not use such a rule (its interface is gone, say), so a true one is shown.
+ */
 const NOT_SHOWN = new Set([
-  'chain', 'action', 'comment', 'disabled', 'dynamic', 'invalid', 'bytes', 'packets', 'creation-time',
+  'chain', 'action', 'comment', 'disabled', 'dynamic', 'bytes', 'packets', 'creation-time',
 ]);
 
 /**

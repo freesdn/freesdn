@@ -10,7 +10,8 @@
       "saving": "正在保存…",
       "done": "完成",
       "copied": "已复制",
-      "clickToCopy": "点击复制"
+      "clickToCopy": "点击复制",
+      "actionOn": "{{action}}：{{name}}"
     },
     "actions": {
       "edit": "编辑",
@@ -125,7 +126,7 @@
     },
     "deleteDialog": {
       "title": "删除“{{name}}”？",
-      "description": "该站点将从 FreeSDN 中消失，且无法在此处恢复。请先删除其控制器和设备：仍在站点上的内容可能随之隐藏，而 FreeSDN 仍会继续联系这些控制器。",
+      "description": "该站点将从 FreeSDN 中消失，且无法在此处恢复。仍有控制器、设备或其他器材的站点不会被删除：请先移除它们。",
       "deleting": "正在删除…"
     },
     "network": {
@@ -248,7 +249,8 @@
         "hint": "支持内嵌证书（<ca>、<cert>、<key>）。出于安全考虑，脚本指令（up/down/plugin）会被拒绝。",
         "profileLabel": "现有的手动 OpenVPN 配置",
         "automaticProfile": "自动（使用唯一匹配的配置或创建新配置）",
-        "profileHint": "如果存在多个手动配置，请明确选择一个。其他 VPN 类型及控制器管理的配置将保持不变。"
+        "profileHint": "如果存在多个手动配置，请明确选择一个。其他 VPN 类型及控制器管理的配置将保持不变。",
+        "contentLabel": "OpenVPN 配置"
       },
       "methods": {
         "title": "连接方式",
@@ -272,7 +274,7 @@
         "notClearedDesc": "服务器保留了以下字段的旧值：{{fields}}。其他内容均已保存。",
         "saveFailed": "保存 VPN 配置失败",
         "testPassed": "VPN 测试通过",
-        "latency": "延迟：{{ms}}ms",
+        "latency": "延迟：{{ms}} ms",
         "testFailed": "VPN 测试失败",
         "siteNotReachable": "站点不可达",
         "testError": "测试错误",
@@ -468,13 +470,13 @@
       },
       "delete": {
         "title": "删除“{{name}}”？",
-        "description": "该站点将从 FreeSDN 中消失，且无法在此处恢复。请先删除其控制器和设备：仍在站点上的内容可能随之隐藏，而 FreeSDN 仍会继续联系这些控制器。",
+        "description": "该站点将从 FreeSDN 中消失，且无法在此处恢复。仍有控制器、设备或其他器材的站点不会被删除：请先移除它们。",
         "deleting": "正在删除…",
         "confirm": "删除站点"
       },
       "bulkDelete": {
         "title": "删除 {{count}} 个站点？",
-        "description": "所选站点将从 FreeSDN 中消失，且无法在此处恢复。请先删除其控制器和设备：仍在站点上的内容可能随之隐藏，而 FreeSDN 仍会继续联系这些控制器。"
+        "description": "所选站点将从 FreeSDN 中消失，且无法在此处恢复。仍有控制器、设备或其他器材的站点不会被删除：请先移除它们。"
       }
     },
     "onlineSplit": "{{online}} 台在线，{{notOnline}} 台不在线",
@@ -494,11 +496,18 @@
       "export": {
         "title": "导出",
         "description": "批量导出：尚未实现。"
+      },
+      "bulkDelete": {
+        "done": "已删除 {{count}} 个站点",
+        "failedTitle": "未删除任何站点",
+        "partialTitle": "部分站点未删除",
+        "counts": "已删除：{{succeeded}}。未删除：{{failed}}。"
       }
     },
     "errors": {
       "loadFailed": "加载站点失败"
     },
-    "tableItemName": "站点"
+    "tableItemName": "站点",
+    "bulkNotAll": "您的权限不允许删除所有选中的站点。"
   }
 }

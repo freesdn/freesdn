@@ -97,6 +97,17 @@ async def test_who_may_read_the_users_sees_every_grant_and_address(yard) -> None
     }
 
 
+async def test_who_was_deleted_is_not_shown(yard) -> None:  # noqa: F811
+    """E1757: the person was named with their camera rights after the account was gone."""
+    people = await _people(yard)
+    people["here"].deleted_at = datetime.now(UTC)
+    await yard.db.commit()
+
+    for caller in (yard.admin, yard.limited):
+        assert "here" not in await _grants(yard, caller)
+    assert "mixed" in await _grants(yard, yard.limited)
+
+
 async def test_without_a_site_limit_only_the_own_address_is_shown(yard) -> None:  # noqa: F811
     """E1125: the route asks for ``cameras.access``, which a site administrator holds; the
     list of users refuses them."""

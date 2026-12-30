@@ -74,7 +74,11 @@ async def make_fixture(db, *, mode="clean-success", action="reboot", actor="owne
 
     app.dependency_overrides[get_session] = session
     token = create_access_token(str(user.id), token_version=user.token_version)
-    suffix = {"reboot": "/reboot", "locate": "/locate", "poe": f"/ports/{port.id}/poe/cycle"}[action]
+    suffix = {
+        "reboot": "/reboot?confirm=true",
+        "locate": "/locate",
+        "poe": f"/ports/{port.id}/poe/cycle",
+    }[action]
     f = SimpleNamespace(
         db=db, app=app, device=device, site=site, org=org, marker=marker,
         mode=mode, action=action, calls=[], factories=[], exits=0, events=[],

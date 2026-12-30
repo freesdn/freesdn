@@ -87,8 +87,19 @@ describe('AdHocScansPanel', () => {
     expect(await screen.findByText('Quick (ARP + ICMP)')).toBeInTheDocument();
     expect(screen.getByText('10.0.0.0/24')).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /Cancel/i }),
+      screen.getByRole('button', { name: 'Cancel: Quick (ARP + ICMP), 10.0.0.0/24' }),
     ).toBeInTheDocument();
+    // How far it is was drawn only; and a scan that has not answered yet has found no "0" devices.
+    expect(screen.getByRole('progressbar', { name: 'Progress' })).toHaveAttribute('aria-valuenow', '60');
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
+  });
+
+  it('says why a scan failed in plain sight: a phone has no pointer to hover the icon with', async () => {
+    const why = 'Agent went offline while the scan ran';
+    (agentsApi.listAdHocScans as Mock).mockResolvedValue({ data: [makeTask({ status: 'failed', progress: 40, error_message: why })] });
+    renderWithProviders(<AdHocScansPanel agentId={AGENT_ID} />);
+    expect(await screen.findByText(why)).toBeInTheDocument();
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
   });
 
   it('completed tasks show total devices, no cancel button', async () => {

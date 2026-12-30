@@ -8,7 +8,8 @@
     "newDataset": "New dataset",
     "newPool": "New pool",
     "noFreeDisks": "No disk is free for a new pool",
-    "noPoolYet": "Create a pool first"
+    "noPoolYet": "Create a pool first",
+    "rowAction": "{{action}}: {{name}}"
   },
   "errors": {
     "loadAppliances": "Failed to load storage appliances.",
@@ -39,7 +40,7 @@
     "disksHottest": "hottest {{temp}}°C · {{raw}} raw",
     "disksRaw": "{{raw}} raw",
     "dataProtection": "Data protection",
-    "dataProtectionSummary": "{{snap}} snapshot · {{repl}} replication · {{cloud}} cloud",
+    "dataProtectionSummary": "Snapshots: {{snap}} · Replication: {{repl}} · Cloud: {{cloud}}",
     "dataProtectionNone": "no tasks reported",
     "alerts": "Alerts",
     "alertsCritical": "{{n}} critical",
@@ -80,16 +81,17 @@
     "notRead": "FreeSDN does not read services over the older REST API."
   },
   "disks": {
-    "inUse": "in use",
+    "inUse": "In use",
     "device": "Device",
     "type": "Type",
     "model": "Model",
     "size": "Size",
     "temp": "Temp",
     "status": "Status",
-    "unassigned": "unassigned",
+    "unassigned": "Unassigned",
     "poolVdev": "Pool / vdev",
-    "errors": "Errors"
+    "errors": "Errors",
+    "search": "Search disks…"
   },
   "datasets": {
     "empty": "No datasets.",
@@ -101,7 +103,8 @@
     "flags": "Flags",
     "encrypted": "Encrypted",
     "locked": "Locked",
-    "snapshotAction": "Snapshot"
+    "snapshotAction": "Snapshot",
+    "search": "Search datasets…"
   },
   "snapshots": {
     "truncated": "Showing {{shown}} of {{total}}. Search the appliance for the others.",
@@ -110,7 +113,8 @@
     "dataset": "Dataset",
     "created": "Created",
     "deleteAction": "Delete",
-    "used": "Used"
+    "used": "Used",
+    "search": "Search snapshots…"
   },
   "pool": {
     "noRedundancy": "No redundancy: one failed disk can lose the pool",

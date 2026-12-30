@@ -142,7 +142,7 @@ class OpenAIProvider(BaseLLMProvider):
 
         choice = data["choices"][0]
         msg = choice["message"]
-        usage_data = data.get("usage", {})
+        usage_data = data.get("usage") or {}
 
         tool_calls = None
         if msg.get("tool_calls"):
@@ -155,9 +155,9 @@ class OpenAIProvider(BaseLLMProvider):
             content=msg.get("content") or "",
             tool_calls=tool_calls,
             usage=TokenUsage(
-                prompt_tokens=usage_data.get("prompt_tokens", 0),
-                completion_tokens=usage_data.get("completion_tokens", 0),
-                total_tokens=usage_data.get("total_tokens", 0),
+                prompt_tokens=usage_data.get("prompt_tokens") or 0,
+                completion_tokens=usage_data.get("completion_tokens") or 0,
+                total_tokens=usage_data.get("total_tokens") or 0,
             ),
             model=data.get("model", model or ""),
             finish_reason=choice.get("finish_reason", "stop"),

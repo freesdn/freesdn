@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
+import { formatDateTime } from '@/lib/formatLocale';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
 import AgentsPage from '../AgentsPage';
@@ -48,6 +49,15 @@ const select = async (user: ReturnType<typeof userEvent.setup>, ...rows: number[
   await screen.findByText('branch-east');
   for (const row of rows) await user.click(screen.getAllByRole('checkbox')[row]);
 };
+
+it('the last run says how long ago in the card and the whole date below: the time was cut off', async () => {
+  const at = new Date(Date.now() - 3 * 3_600_000);
+  answers.unshift([/^\/agents\/fleet\/overview$/, { agents_total: 3, agents_online: 3, agents_offline: 0, schedules_total: 2, schedules_enabled: 1, runs_24h: 5, runs_24h_failed: 0, discovered_hosts_total: 12, discovered_hosts_unadopted: 3, last_run_at: at.toISOString() }]);
+  renderWithProviders(<AgentsPage />);
+  const card = within((await screen.findByText('Last run')).parentElement as HTMLElement);
+  expect(await card.findByText('3h ago')).toBeInTheDocument();
+  expect(card.getByText(formatDateTime(at))).toBeInTheDocument();
+});
 
 it('marks an agent that said something is wrong with it, although it is online (E1264)', async () => {
   answers.unshift([/^\/agents\/?$/, { items: [{ ...agent('a-1', 'branch-east'), needs_attention: true }, { ...agent('a-2', 'branch-west'), needs_attention: false }, agent('a-3', 'old-server')], total: 3, page: 1, per_page: 200, pages: 1 }]);

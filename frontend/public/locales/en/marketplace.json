@@ -7,6 +7,7 @@
     "actions": {
       "syncRegistry": "Sync registry"
     },
+    "signedCatalog": "Listed in the signed catalog. The download is checked against it.",
     "filters": {
       "searchPlaceholder": "Search plugins…"
     },
@@ -26,7 +27,7 @@
       "downloads": "Most installed here",
       "rating": "Highest rated",
       "newest": "Newest",
-      "name": "Name a-z"
+      "name": "Name A-Z"
     },
     "errors": {
       "loadFailed": "Failed to load marketplace plugins",
@@ -43,7 +44,10 @@
     },
     "empty": {
       "title": "No plugins found",
-      "description": "Try adjusting your search or category filter"
+      "description": "Try adjusting your search or category filter",
+      "catalogAsk": "A super admin reads the signed catalog on this page.",
+      "catalogSync": "Use \"Sync registry\" above to read the signed catalog.",
+      "catalogTitle": "No plugins in the catalog yet"
     },
     "card": {
       "reinstall": "Install v{{version}} again",
@@ -56,7 +60,8 @@
       "byAuthor": "by {{author}}",
       "installed": "Installed",
       "install": "Install",
-      "updateTo": "Update to v{{version}}"
+      "updateTo": "Update to v{{version}}",
+      "actionNamed": "{{action}}: {{name}}"
     },
     "restartRequired": {
       "title": "Installed. Restart the API to finish.",
@@ -76,6 +81,7 @@
   },
   "PluginDetailPage": {
     "reviewsLoadError": "The reviews could not be loaded.",
+    "reviewStars": "{{count}} of 5 stars",
     "disabledWithVersion": "Installed ({{version}}), disabled",
     "notRunningWithVersion": "Installed ({{version}}), not running",
     "loading": "Loading plugin…",

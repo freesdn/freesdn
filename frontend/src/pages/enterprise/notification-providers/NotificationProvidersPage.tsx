@@ -90,7 +90,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, ReadProblem } from '@/components/ui/empty-state';
 import { useAuthStore } from '@/stores/authStore';
 
 import {
@@ -135,7 +135,7 @@ import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { ObjectView } from '@/components/object-view/ObjectView';
 import { formatElapsedMs } from '@/lib/duration';
-import { summaryForDisplay } from './configSummary';
+import { MASK, summaryForDisplay } from './configSummary';
 import { providerTypeLabel } from '../components/providerType';
 
 // ═══════════════════════════════════════════════════════════════════
@@ -381,7 +381,7 @@ function ProviderRow({
         <Checkbox
           checked={selected}
           onCheckedChange={(v) => onSelectChange(!!v)}
-          aria-label={t('common:DataTable.selectRow')}
+          aria-label={t('common:DataTable.selectRowNamed', { name: provider.name })}
         />
       </td>
 
@@ -427,7 +427,7 @@ function ProviderRow({
           )}
           {provider.last_error && provider.is_enabled && (
             // In full on the Health tab.
-            <p title={provider.last_error} className="max-w-[14rem] text-xs text-destructive break-words line-clamp-2">
+            <p title={provider.last_error} className="min-w-40 max-w-[14rem] text-xs text-destructive break-words line-clamp-3">
               {provider.last_error}
             </p>
           )}
@@ -456,7 +456,7 @@ function ProviderRow({
       <td className="px-4 py-3">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button aria-label={t('common:moreActions')} variant="ghost" size="icon" className="h-8 w-8 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+            <Button aria-label={t('NotificationProvidersPage.row.moreActionsNamed', { name: provider.name })} variant="ghost" size="icon" className="h-8 w-8 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity">
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -500,7 +500,7 @@ function ProviderRow({
 // (module-level schema can't call the t() hook directly).
 const buildProviderFormSchema = (t: (key: string) => string) =>
   z.object({
-    name: z.string().min(1, t('NotificationProvidersPage.form.validation.nameRequired')),
+    name: z.string().trim().min(1, t('NotificationProvidersPage.form.validation.nameRequired')),
     provider_type: z.string().min(1, t('NotificationProvidersPage.form.validation.typeRequired')),
     config: z.record(z.string(), z.unknown()),
     is_enabled: z.boolean(),
@@ -509,6 +509,10 @@ const buildProviderFormSchema = (t: (key: string) => string) =>
     rate_limit_per_day: z.coerce.number().int().min(0, t('NotificationProvidersPage.form.validation.zeroOrGreater')),
   });
 type ProviderFormValues = z.infer<ReturnType<typeof buildProviderFormSchema>>;
+
+/** What a `json` field may hold: names and values, nothing, or the mask of a stored value (sent back, it is kept). */
+const isJsonObject = (v: unknown) =>
+  v === undefined || v === null || v === MASK || (typeof v === 'object' && !Array.isArray(v));
 
 // Build a refined schema closed over the live providerTypes list so
 // per-provider required fields surface as proper FormMessage errors.
@@ -521,8 +525,12 @@ function buildProviderSchema(
     if (!pt) return;
     const cs = (pt.config_schema || {}) as Record<string, ConfigField>;
     for (const [key, field] of Object.entries(cs)) {
-      if (!field.required) continue;
       const v = data.config?.[key];
+      if (field.type === 'json' && !isJsonObject(v)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', key], message: t('NotificationProvidersPage.form.invalidJson') });
+        continue;
+      }
+      if (!field.required) continue;
       const empty =
         v === undefined ||
         v === null ||
@@ -544,10 +552,9 @@ function buildProviderSchema(
 // custom headers map). The backend expects an object/dict for these, so a
 // plain text Input, which submits a *string*, makes the WebhookProvider
 // crash. This editor keeps a local raw-text buffer so the user can type
-// freely (including transiently-invalid JSON) without React Hook Form ever
-// receiving a malformed value: the parsed object is only committed to the
-// form when the text parses cleanly. While the text is invalid we surface an
-// inline hint and leave the last valid object in the form state.
+// freely (including transiently-invalid JSON). Text that does not parse goes
+// into the form as it is typed, and the schema refuses it: with the last valid
+// object left there instead, Save sent that one and closed the dialog.
 function JsonConfigField({
   value,
   onChange,
@@ -570,13 +577,14 @@ function JsonConfigField({
 }) {
   const { t } = useTranslation('enterprise');
   const [raw, setRaw] = useState(() => {
+    if (typeof value === 'string') return value;
     try {
       return JSON.stringify(value ?? fallback ?? {}, null, 2);
     } catch {
       return '{}';
     }
   });
-  const [invalid, setInvalid] = useState(false);
+  const [invalid, setInvalid] = useState(() => !isJsonObject(value));
 
   const handleChange = (text: string) => {
     setRaw(text);
@@ -588,12 +596,12 @@ function JsonConfigField({
       return;
     }
     try {
-      const parsed = JSON.parse(text);
-      setInvalid(false);
+      const parsed: unknown = JSON.parse(text);
+      setInvalid(!isJsonObject(parsed));
       onChange(parsed);
     } catch {
-      // Keep the raw text on screen; do not commit a malformed value.
       setInvalid(true);
+      onChange(text);
     }
   };
 
@@ -609,7 +617,8 @@ function JsonConfigField({
         {...a11y}
         spellCheck={false}
       />
-      {invalid && (
+      {/* After a refused save the form's own message says it. */}
+      {invalid && !a11y['aria-invalid'] && (
         <p className="text-xs text-destructive">
           {t('NotificationProvidersPage.form.invalidJson')}
         </p>
@@ -645,6 +654,7 @@ function ProviderFormDialog({
   isSubmitting: boolean;
 }) {
   const { t } = useTranslation('enterprise');
+  const typesRead = useProviderTypes();
   // Wizard step is local UI state · not part of the form values.
   const [step, setStep] = useState<'type' | 'config'>(existingProvider ? 'config' : 'type');
 
@@ -755,6 +765,10 @@ function ProviderFormDialog({
                 ? t('NotificationProvidersPage.form.description.selectType')
                 : t('NotificationProvidersPage.form.description.configure', { type: providerTypeLabel(selectedType, providerTypes, t) })}
             </p>
+
+            {/* Without the types there is nothing to choose, and no settings to show for a stored provider. */}
+            <ReadProblem read={typesRead} message={t('NotificationProvidersPage.form.typesFailed')} />
+            {typesRead.isPending && <Skeleton className="h-24 w-full" />}
 
             {/* Step 1: Type selection (create only) */}
             {step === 'type' && !existingProvider && (
@@ -2124,7 +2138,7 @@ function HealthTab() {
                     {p.last_error && (
                       <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2">
                         <XCircle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
-                        <p className="text-xs text-destructive break-all">{p.last_error}</p>
+                        <p className="text-xs text-destructive wrap-anywhere">{p.last_error}</p>
                       </div>
                     )}
 
@@ -2146,7 +2160,12 @@ function HealthTab() {
                       <button
                         type="button"
                         onClick={() => toggleConfig(p.id)}
-                        className="text-xs text-primary hover:underline flex items-center gap-1"
+                        aria-expanded={configExpanded}
+                        aria-label={t('NotificationProvidersPage.health.configNamed', {
+                          action: configExpanded ? t('NotificationProvidersPage.health.hideConfig') : t('NotificationProvidersPage.health.viewConfig'),
+                          name: p.name,
+                        })}
+                        className="-my-1 flex items-center gap-1 py-2 text-xs text-primary hover:underline"
                       >
                         {configExpanded ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                         {configExpanded ? t('NotificationProvidersPage.health.hideConfig') : t('NotificationProvidersPage.health.viewConfig')}
@@ -2221,7 +2240,7 @@ export function NotificationProvidersPage() {
       />
 
       {providersError && (
-        <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+        <div role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
           {t('NotificationProvidersPage.header.loadError')}
         </div>
       )}

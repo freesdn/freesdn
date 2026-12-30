@@ -189,6 +189,7 @@
         "title": "Caché y cola",
         "celeryWorkers": "Procesos de Celery",
         "workersActive": "{{workers}} activos",
+        "workersActive_one": "{{workers}} activo",
         "noWorkers": "Sin procesos",
         "celeryBeat": "Celery Beat",
         "running": "En ejecución"
@@ -348,7 +349,7 @@
       },
       "localOnly": {
         "label": "Solo local",
-        "description": "Solo Ollama · los datos permanecen en las instalaciones"
+        "description": "Solo Ollama · nada va a OpenAI ni a Anthropic"
       },
       "cloudApproved": {
         "label": "Nube aprobada",
@@ -386,13 +387,13 @@
     "info": {
       "title": "Acerca de los proveedores de IA",
       "encryption": "Las claves de API se cifran en reposo mediante cifrado simétrico Fernet",
-      "ollamaLocal": "Ollama se conecta a un servidor de modelos que se ejecuta localmente · ningún dato sale de tu red",
-      "readAccess": "El asistente de IA solo tiene acceso de lectura a los datos de tu red, a menos que otorgues explícitamente herramientas de escritura"
+      "ollamaLocal": "Con un servidor Ollama en tu propia red, las preguntas y las respuestas se quedan en ella",
+      "readAccess": "El asistente de IA consulta los datos con los permisos de quien pregunta. También puede proponer cambios: esperan en Cambios pendientes hasta que una persona los aplica"
     },
     "models": {
       "live": "{{count}} modelos listados por tu clave de API",
       "live_one": "{{count}} modelo listado por tu clave de API",
-      "fallbackHint": "Lista integrada. Añade una clave de API o revisa la conectividad para cargar los modelos que tu clave permite.",
+      "fallbackHint": "Lista integrada. Agrega una clave de API o revisa la conectividad para cargar los modelos que tu clave permite.",
       "refresh": "Actualizar",
       "loading": "Cargando modelos…",
       "liveLocal": "{{count}} modelos en este servidor de Ollama",
@@ -420,7 +421,8 @@
     },
     "scopeCount": {
       "one": "{{count}} ámbito",
-      "other": "{{count}} ámbitos"
+      "other": "{{count}} ámbitos",
+      "all": "Todos tus permisos"
     },
     "lastUsed": "Último uso {{date}}",
     "neverUsed": "Nunca usada",
@@ -734,6 +736,7 @@
       "registerApp": "Registrar aplicación",
       "rotate": "Rotar",
       "rotateTitle": "Rotar el secreto de cliente",
+      "rotateNamed": "Rotar el secreto de {{name}}",
       "cancel": "Cancelar",
       "deleting": "Eliminando…",
       "deleteApp": "Eliminar aplicación",
@@ -898,10 +901,10 @@
     "confirmBulkUninstall_one": "¿Desinstalar {{count}} complemento?",
     "confirmBulkUninstall_other": "¿Desinstalar {{count}} complementos?",
     "uninstallDialog": {
-      "title": "¿Desinstalar complemento?",
+      "title": "¿Desinstalar {{name}}?",
       "description": "Esto llama al hook de desinstalación del complemento y elimina sus archivos en todas partes. Sus ajustes guardados, incluidas las credenciales, se conservan para que una reinstalación retome donde lo dejaste.",
       "purgeLabel": "Eliminar también los ajustes y credenciales de este complemento",
-      "purgeHint": "Para todas las organizaciones, no solo la tuya. Elige esto cuando hayas terminado con el complemento, no cuando estes diagnosticando un problema."
+      "purgeHint": "Para todas las organizaciones, no solo la tuya. Elige esto cuando hayas terminado con el complemento, no cuando estés diagnosticando un problema."
     },
     "errors": {
       "installFailed": "Error al instalar",
@@ -988,6 +991,7 @@
       "addProvider": "Agregar proveedor",
       "refresh": "Actualizar",
       "testConnection": "Probar conexión",
+      "testNamed": "Probar la conexión con {{name}}",
       "edit": "Editar",
       "delete": "Eliminar",
       "cancel": "Cancelar",
@@ -1096,9 +1100,9 @@
         "ldap": "Los atributos con la dirección de correo, el nombre de usuario y el nombre completo. Active Directory: mail, sAMAccountName, displayName. OpenLDAP: mail, uid, cn."
       },
       "attributes": {
-        "email": "Correo electrónico de",
-        "username": "Nombre de usuario de",
-        "full_name": "Nombre completo de"
+        "email": "Campo del correo electrónico",
+        "username": "Campo del nombre de usuario",
+        "full_name": "Campo del nombre completo"
       }
     }
   }

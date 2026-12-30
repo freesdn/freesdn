@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import AdapterError, get_adapter
 from app.adapters.validation import validate_id, validate_mac
+from app.adapters.wireguard_link import KEY_WANTED, bad_wireguard_keys
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.device_address import Address, live_address, pinned_device_host
 from app.core.device_slot import controller_slot_key
@@ -148,6 +149,24 @@ class GatewayServiceBase:
     #: entry is refused when it is staged (400, nothing stored) instead of being stored
     #: and failing when applied.
     STAGED_WRITES: ClassVar[Mapping[tuple[str, str], str] | None] = None
+
+    #: Of those, the edits and deletes that take no ``target_id``: of a thing the device has
+    #: once (its DNS settings), or one the payload names. Any other is refused without it
+    #: when it is staged; it was stored, and failed when applied (E1726).
+    NO_TARGET: ClassVar[frozenset[str]] = frozenset()
+    #: And the actions, staged as ``create``, that are for the thing the target names.
+    ACTS_ON_TARGET: ClassVar[frozenset[str]] = frozenset()
+    #: What names the thing in the payload, for a feature that takes that as well.
+    TARGET_IN_PAYLOAD: ClassVar[Mapping[str, str]] = {}
+    #: What the payload of a change must have, by its feature. Without one its applier ended
+    #: in "KeyError" (E1729).
+    NEEDS_FIELDS: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+
+    #: The client's list that shows the keys a WireGuard object of the device has now, by
+    #: the feature that edits it (``_refuse_bad_wireguard_keys``).
+    WIREGUARD_ROWS: ClassVar[Mapping[str, str]] = {}
+    #: What a feature's device takes in place of a key: words, by the field.
+    WIREGUARD_WORDS: ClassVar[Mapping[str, Mapping[str, Collection[str]]]] = {}
 
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -976,18 +995,114 @@ class GatewayServiceBase:
         key (``adapter_pfsense_keys``). The default refuses a change its applier has
         no entry for, when the service declares ``STAGED_WRITES``.
         """
-        table = self.STAGED_WRITES
-        if table is not None and (feature, operation) not in table:
-            offered = sorted(op for name, op in table if name == feature)
+        if (problem := self.unknown_write(feature, operation)) is not None:
+            raise HTTPException(400, detail=f"{problem}; nothing was staged")
+        if self._lacks_target(feature, operation, payload, target_id):
             raise HTTPException(
                 400,
                 detail=(
-                    f"{feature} cannot be staged as {operation!r}: "
-                    + (f"it takes {', '.join(offered)}" if offered else "FreeSDN cannot apply it")
-                    + "; nothing was staged"
+                    f"{feature} {operation} requires target_id, the id of what it is for; "
+                    "nothing was staged"
                 ),
             )
+        self.refuse_missing_fields(feature, payload, "nothing was staged")
         return payload, target_id
+
+    def refuse_missing_fields(self, feature: str, payload: Any, outcome: str) -> None:
+        """400 for a payload without a field its applier needs (``NEEDS_FIELDS``)."""
+        sent = payload if isinstance(payload, dict) else {}
+        needed = self.NEEDS_FIELDS.get(feature, ())
+        missing = [name for name in needed if sent.get(name) in (None, "")]
+        if missing:
+            raise HTTPException(
+                400, detail=f"{feature} needs {', '.join(missing)} in its payload; {outcome}"
+            )
+
+    def unknown_write(self, feature: str, operation: str) -> str | None:
+        """Why this service has no such write, or None when it has it."""
+        table = self.STAGED_WRITES
+        if table is None or (feature, operation) in table:
+            return None
+        offered = sorted(op for name, op in table if name == feature)
+        return f"{feature} cannot be staged as {operation!r}: " + (
+            f"it takes {', '.join(offered)}" if offered else "FreeSDN cannot apply it"
+        )
+
+    def _lacks_target(
+        self, feature: str, operation: str, payload: Any, target_id: str | None
+    ) -> bool:
+        """Whether a write names nothing where its applier needs a name. A Proxmox or a
+        TrueNAS change names its object in the payload, which its own schema checks."""
+        if self.SUPPORTED_CONTROLLER_TYPE in ("proxmox", "truenas"):
+            return False
+        if operation in ("update", "delete"):
+            needed = self.STAGED_WRITES is not None and feature not in self.NO_TARGET
+        else:
+            needed = feature in self.ACTS_ON_TARGET
+        if not needed or str(target_id or "").strip():
+            return False
+        key = self.TARGET_IN_PAYLOAD.get(feature)
+        named = payload.get(key) if key and isinstance(payload, dict) else None
+        return not str(named or "").strip()
+
+    async def note_opened(
+        self,
+        ctrl: Any,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> dict[str, Any]:
+        """Vendor hook: ``payload`` with what the object an edit or a delete is for looks like
+        now, so that the apply can tell whether it changed since (pfSense:
+        ``adapter_pfsense_opened``). The default stores the change without."""
+        return payload
+
+    async def refuse_lockout(
+        self,
+        ctrl: Any,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> None:
+        """For a service that has to ask its controller whether a change would cut FreeSDN
+        off from it: what this raises, nothing is staged of (E1617)."""
+
+    async def _refuse_bad_wireguard_keys(
+        self, ctrl: Any, *, feature: str, operation: str, payload: dict[str, Any]
+    ) -> None:
+        """422 for a WireGuard key that is none (E1713). OPNsense took any text, and after
+        the next start of its WireGuard no peer worked, the good ones neither. An edit may
+        send back a key the device has already: the rest of that object can still be
+        changed."""
+        data = payload.get("data")  # where a UniFi change may have its fields
+        fields = data if isinstance(data, dict) else payload
+        if operation == "delete":
+            return
+        bad = bad_wireguard_keys(
+            fields,
+            all_wireguard="wireguard" in feature,
+            words=self.WIREGUARD_WORDS.get(feature),
+        )
+        if bad and operation == "update":
+            rows = await self._wireguard_rows(ctrl, feature, payload)
+            bad = [name for name in bad if all(row.get(name) != fields[name] for row in rows)]
+        if bad:
+            raise HTTPException(422, detail=f"{', '.join(bad)} {KEY_WANTED}. Nothing was staged")
+
+    async def _wireguard_rows(
+        self, ctrl: Any, feature: str, payload: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """The device's WireGuard objects of ``feature``, as it lists them."""
+        method = self.WIREGUARD_ROWS.get(feature)
+        if method is None:
+            return []
+        found = await getattr(await self._get_client(ctrl), method)()
+        rows = found.get("rows") if isinstance(found, dict) else found
+        return [row for row in rows or [] if isinstance(row, dict)]
 
     async def stage_change(
         self,
@@ -1024,6 +1139,12 @@ class GatewayServiceBase:
             organization_id,
         )
         self._require_supported(ctrl)
+        await self._refuse_bad_wireguard_keys(
+            ctrl, feature=feature, operation=operation, payload=payload
+        )
+        await self.refuse_lockout(
+            ctrl, feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
         # Gateway facades carry an attribute flag so we can tell them
         # apart from a real Controller row. Previously this raised 501,
         # which broke the entire stage-and-apply UX for newly-created
@@ -1044,6 +1165,9 @@ class GatewayServiceBase:
             if site is None or site.organization_id != organization_id:
                 raise HTTPException(404, detail="site not found")
             omada_site_id = self._resolve_omada_site_id(ctrl, site)
+        payload = await self.note_opened(
+            ctrl, feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
         return await self.staging.stage_change(
             organization_id=organization_id,
             controller_id=ctrl.id,
