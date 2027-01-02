@@ -250,7 +250,7 @@ async def test_a_change_that_ends_the_sessions_ends_them_in_the_list_too(world, 
 
 
 async def test_an_unscoped_super_admin_changes_and_deletes_another_super_admin(world):
-    """As for an MFA reset (owner decision D1): a super administrator may change anyone's
+    """As for an MFA reset (project decision D1): a super administrator may change anyone's
     account; the last-super-administrator guard still keeps one."""
     w = world
 

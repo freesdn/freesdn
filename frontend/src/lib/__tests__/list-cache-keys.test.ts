@@ -78,3 +78,13 @@ it('every refresh names a list that something reads', () => {
   expect(named.length).toBeGreaterThan(300);
   expect([...new Set(named.filter(([key]) => !read.has(key)).map(([key, file]) => `${key} (${file})`))]).toEqual([]);
 });
+
+// Every live event has the lists read again. The site menu and the page under it asked for all sites at the same moment,
+// each under a key of its own.
+it('reads the list of all sites under one key', () => {
+  const others = sources(SRC).flatMap((file) =>
+    queries(readFileSync(file, 'utf8'))
+      .filter((query) => /queryFn: everySite\b/.test(query) && !query.includes("queryKey: ['sites', 'selector']"))
+      .map(() => relative(SRC, file)));
+  expect(others).toEqual([]);
+});

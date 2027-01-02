@@ -106,7 +106,7 @@ export function HealthRing({
       role="img"
       aria-label={`${label ? label + ': ' : ''}${displayValue}`}
     >
-      <svg width={dim.px} height={dim.px} className="-rotate-90">
+      <svg aria-hidden="true" width={dim.px} height={dim.px} className="-rotate-90">
         {/* Track */}
         <circle
           cx={dim.px / 2}

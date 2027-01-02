@@ -106,10 +106,11 @@ import { adoptHosts } from '@/components/discovery/adoptHosts';
 import { isManagedUnderVoip, isPbxPair } from '@/lib/pbxPair';
 import { AgentDiscoveriesTab } from '@/components/discovery/AgentDiscoveriesTab';
 import { TopologyDiscoveryTab } from '@/components/discovery/TopologyDiscoveryTab';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { wholeList } from '@/lib/api/readAllPages';
 import { useViewPreference } from '@/hooks/useViewPreference';
+import { splitList } from '@/lib/listText';
 
 // ─────────────────────────────────────────────────────────────────────
 // Types
@@ -661,10 +662,7 @@ export default function DiscoveryPage() {
 
   // ── Handlers ──
   const handleQuickScan = useCallback(() => {
-    const targets = scanTargets
-      .split(/[,\n]+/)
-      .map((t: string) => t.trim())
-      .filter(Boolean);
+    const targets = splitList(scanTargets);
 
     if (targets.length === 0) {
       toast({
@@ -1243,7 +1241,7 @@ export default function DiscoveryPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-muted-foreground">{t('DiscoveryPage.controllerStats.totalFound')}</p>
-                      <p className="text-2xl font-bold">{controllerStats.totalDevices}</p>
+                      <p className="text-2xl font-bold">{formatCount(controllerStats.totalDevices)}</p>
                     </div>
                     <Server className="h-8 w-8 text-muted-foreground" />
                   </div>
@@ -1569,10 +1567,7 @@ export default function DiscoveryPage() {
                         !selectedAgentId
                       }
                       onClick={() => {
-                        const targets = agentScanTarget
-                          .split(/[,\n]+/)
-                          .map((t) => t.trim())
-                          .filter(Boolean);
+                        const targets = splitList(agentScanTarget);
                         agentScanMutation.mutate({ agentId: selectedAgentId, targets });
                       }}
                     >

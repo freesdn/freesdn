@@ -32,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_min_role, require_permissions
+from app.core.file_names import utc_stamp
 from app.core.site_access import assert_can_access_site
 from app.core.tenancy import tenant_filter
 from app.core.url_secrets import reply_text
@@ -371,7 +372,7 @@ async def download_config_version(
             status.HTTP_409_CONFLICT, "This config version can no longer be decrypted"
         ) from None
     extension = "tar.gz" if snapshot.format == OPENWRT_SYSUPGRADE else "xml"
-    stamp = snapshot.captured_at.strftime("%Y%m%d-%H%M%S")
+    stamp = utc_stamp(snapshot.captured_at)
     return Response(
         content=raw,
         media_type="application/octet-stream",

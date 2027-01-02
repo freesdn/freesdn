@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosHeaders } from 'axios';
 import { ClusterOperationDialog } from '../ClusterOperationDialog';
@@ -66,6 +66,37 @@ describe('cluster operation review', () => {
     await waitFor(() => expect(hypervisorApi.rebootNode).toHaveBeenCalledTimes(2));
     expect(vi.mocked(hypervisorApi.rebootNode).mock.calls[1]).toEqual(first);
     expect(hypervisorApi.reviewClusterOperation).toHaveBeenCalledTimes(1);
+  });
+  // When the server is back after a restart, all that is on screen is read again. The typed name stood, the button was
+  // active, and what went out was a review nobody had seen.
+  it('is not read again with the rest of the page', async () => {
+    const { queryClient } = setup();
+    await screen.findByText(/qemu 101 database/);
+    await act(async () => { await queryClient.invalidateQueries(); });
+    expect(hypervisorApi.reviewClusterOperation).toHaveBeenCalledTimes(1);
+  });
+  it('asks for the name again when the review has changed after all', async () => {
+    vi.mocked(hypervisorApi.rebootNode).mockResolvedValue(ok({ action: 'node.reboot', target: 'pve1', request_id: 'id', change_id: 'receipt', status: 'applied', message: 'Recorded', provider_task: null }));
+    const { user, queryClient } = setup();
+    await screen.findByText(/qemu 101 database/);
+    const name = screen.getByLabelText('Type the exact target to confirm: pve1');
+    const button = screen.getByRole('button', { name: 'Submit reviewed operation' });
+    await user.type(name, 'pve1');
+    expect(button).toBeEnabled();
+    const next = review();
+    next.expected_digest = 'b'.repeat(64);
+    next.snapshot.guests[0].name = 'payroll';
+    vi.mocked(hypervisorApi.reviewClusterOperation).mockResolvedValue(ok(next));
+    await act(async () => { await queryClient.getQueryCache().getAll()[0].fetch(); });
+    expect(await screen.findByText(/qemu 101 payroll/)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('The impact was read again and has changed.');
+    expect(name).toHaveValue('');
+    expect(button).toBeDisabled();
+    await user.type(name, 'pve1');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(hypervisorApi.rebootNode).toHaveBeenCalledTimes(1));
+    expect(hypervisorApi.rebootNode).toHaveBeenCalledWith('controller', 'pve1', expect.objectContaining({ expected_digest: 'b'.repeat(64) }));
   });
   it('blocks dispatch when the controller changes', async () => {
     const { user, rerender } = setup();

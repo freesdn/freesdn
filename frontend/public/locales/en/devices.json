@@ -165,7 +165,7 @@
       "avgMemory": "Avg memory"
     },
     "filters": {
-      "searchPlaceholder": "Search by name, IP, MAC, model, or vendor…",
+      "searchPlaceholder": "Name, IP, MAC, model…",
       "byTypeAria": "Filter by device type",
       "byStatusAria": "Filter by status",
       "byVendorAria": "Filter by vendor",

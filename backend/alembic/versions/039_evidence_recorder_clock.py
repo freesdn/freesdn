@@ -3,7 +3,7 @@
 """Record how a legal hold's window allowed for the recorder's clock.
 
 A recorder labels its footage with its own clock, and since 27.01 FreeSDN moves a
-recorded window by the clock's measured error (owner decision 2026-12-07: never
+recorded window by the clock's measured error (project decision 2026-12-07: never
 silently). ``cameras.evidence_archives.recorder_clock`` keeps what the archive task
 found: the requested window, the window on the recorder's clock, the error, how far
 the window moved and when it was measured. Holds archived before this revision have

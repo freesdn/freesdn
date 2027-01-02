@@ -278,3 +278,10 @@ describe('maintenance has a name', () => {
     await settle();
   });
 });
+
+// The reader's local time beside the recorder's own zone read like a clock that is hours wrong.
+it('shows the clock of the recorder with its own offset', async () => {
+  stub.answers[`/cameras/nvrs/${ID}/system-info`] = { data: { time: { device_time: '2026-12-08T09:30:00+08:00', time_mode: 'NTP', time_zone: 'CST-8:00:00', clock_offset_s: 0 } } };
+  page('overview');
+  expect(await screen.findByText('Dec 8, 2026, 9:30:00 AM (UTC+08:00)')).toBeInTheDocument();
+});

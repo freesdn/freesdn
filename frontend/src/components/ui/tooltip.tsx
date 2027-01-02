@@ -26,4 +26,23 @@ const TooltipContent = React.forwardRef<
 ));
 TooltipContent.displayName = TooltipPrimitive.Content.displayName;
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider };
+interface TooltipStopProps extends React.HTMLAttributes<HTMLElement> {
+  as?: 'span' | 'div';
+  /** False when there is no note after all: the text is no stop then. */
+  stop?: boolean;
+}
+
+/**
+ * A text (or a control that is switched off) that is a stop of the Tab key only because its note opens there. The
+ * browser gives a plain focusable element no name, so a screen reader heard the note and not what it belongs to: this
+ * one is named by its own content. Use it inside `<TooltipTrigger asChild>`.
+ */
+const TooltipStop = React.forwardRef<HTMLElement, TooltipStopProps>(({ as: As = 'span', stop = true, ...props }, ref) => {
+  const ownId = React.useId();
+  const id = props.id ?? ownId;
+  const named = stop ? { id, role: 'group', tabIndex: 0, 'aria-labelledby': id } : {};
+  return <As ref={ref as React.Ref<HTMLSpanElement & HTMLDivElement>} {...named} {...props} />;
+});
+TooltipStop.displayName = 'TooltipStop';
+
+export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, TooltipStop };

@@ -148,7 +148,7 @@ async def test_the_same_spelling_is_one_box_already(db_session, org, site, dns):
 
 @pytest.mark.parametrize("others", [0, 1])
 async def test_a_name_that_does_not_resolve_is_refused(db_session, org, site, dns, others):
-    """Owner decision 2026-12-19 (SORT row 46): a name that did not resolve at save was
+    """Project decision 2026-12-19 (SORT row 46): a name that did not resolve at save was
     taken as spelled and passed; the box it resolved to later could be another
     record's. It is refused, alone or beside other records, with what to do."""
     for _ in range(others):
@@ -168,7 +168,7 @@ async def test_a_name_that_does_not_resolve_is_refused(db_session, org, site, dn
 async def test_a_name_of_the_overlay_is_saved_when_its_proxy_looks_it_up(
     db_session, org, site, dns, monkeypatch: pytest.MonkeyPatch
 ):
-    """E1129 (owner decision 2026-12-25): with VPN_MODE=userspace only the overlay knows its
+    """E1129 (project decision 2026-12-25): with VPN_MODE=userspace only the overlay knows its
     names, so none resolves here. They are taken, no other name is."""
     await _controller(db_session, site, _address())
     names = ["nas.tailnet-example.ts.net", "NAS.tailnet-example.ts.net."]

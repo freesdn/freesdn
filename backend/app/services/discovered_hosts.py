@@ -64,6 +64,7 @@ from app.core.tenancy import tenant_filter
 from app.models.core import Controller, Site
 from app.models.devices import Device, DeviceStatus, DiscoveredHost, normalize_device_type
 from app.services.scan_sightings import UNSEEN_FOR, missed_since, note_found
+from app.services.site_contents import hold_live_site, hold_live_sites
 
 logger = logging.getLogger(__name__)
 
@@ -643,7 +644,7 @@ async def _lock_device(session: AsyncSession, device: Device) -> None:
     lost."""
     await session.flush()
     seen = ["discovery_data", "last_seen", "status"]
-    await session.refresh(device, seen, with_for_update=True)
+    await session.refresh(device, seen, with_for_update={"key_share": True})
 
 
 def _only_asked(row: DiscoveredHost) -> bool:
@@ -1236,6 +1237,7 @@ async def upsert_batch(
     # Hoist the site list query out of the per-host loop. Build a
     # (network, site_id) list once.
     site_cidrs: list[tuple[ipaddress._BaseNetwork, UUID]] = []
+    adopting: set[UUID] = set()
     if auto_route:
         _site_stmt = select(Site).where(
             Site.organization_id == organization_id,
@@ -1249,6 +1251,8 @@ async def upsert_batch(
             _site_stmt = _site_stmt.where(Site.id.in_(allowed_site_ids))
         site_rows = (await session.execute(_site_stmt)).scalars().all()
         for site in site_rows:
+            if (site.settings or {}).get("auto_adopt_known_vendors"):
+                adopting.add(site.id)
             for sub in site.subnets or []:
                 cidr = (sub or {}).get("cidr")
                 if not cidr:
@@ -1298,13 +1302,34 @@ async def upsert_batch(
     read.sort(key=lambda host: (host[0], host[1] is None))
     ips = list({ip for ip, _mac, _site, _host in read})
     macs = list({mac for _ip, mac, _site, _host in read if mac})
-    await lock_hosts(
-        session,
+    known = (
         DiscoveredHost.site_id.in_({site for _ip, _mac, site, _host in read}),
         or_(
             DiscoveredHost.ip_address == any_(literal(ips, ARRAY(String))),
             DiscoveredHost.mac_address == any_(literal(macs, ARRAY(String))),
         ),
+    )
+    # An automatic adoption needs its site, which the other jobs take before the devices.
+    await hold_live_sites(session, adopting & {site for _ip, _mac, site, _host in read})
+    await lock_hosts(session, *known)
+    # Then the devices that some of them are, in the order of their IDs like every job that
+    # writes devices. One by one in the order of the addresses, a restore or a status pass
+    # could hold one of them and wait for another (E1797).
+    # One with a controller is written only where its host has no MAC address yet: an adoption
+    # holds it for as long as its controller takes to answer.
+    linked = select(DiscoveredHost.adopted_device_id).where(
+        DiscoveredHost.deleted_at.is_(None), *known
+    )
+    unnamed = linked.where(DiscoveredHost.mac_address.is_(None))
+    await session.execute(
+        select(Device.id)
+        .where(
+            Device.id.in_(linked),
+            Device.deleted_at.is_(None),
+            or_(Device.controller_id.is_(None), Device.id.in_(unnamed)),
+        )
+        .order_by(Device.id)
+        .with_for_update(key_share=True)
     )
 
     now = seen_at or datetime.now(UTC)
@@ -1457,7 +1482,6 @@ async def _maybe_auto_adopt_for_site(
     from app.models.core import Site
     from app.models.devices import Device, DeviceStatus, DiscoveredHost
     from app.services.organization import OrganizationService
-    from app.services.site_contents import hold_live_site
 
     site_row = (
         await session.execute(

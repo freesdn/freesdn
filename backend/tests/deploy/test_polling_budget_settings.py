@@ -93,7 +93,7 @@ def test_beat_intervals_come_from_the_settings(entry, name) -> None:
 
 
 def test_the_defaults_are_the_owners_budgets() -> None:
-    """Owner decision 2026-11-13: firewalls full 15-30 min + light health 2-5
+    """Project decision 2026-11-13: firewalls full 15-30 min + light health 2-5
     min; controllers 5-15 min; NVRs and phones 5 min; Proxmox/TrueNAS 2-5 min;
     config backups daily."""
     d = {name: Settings.model_fields[name].default for name in BUDGETS}

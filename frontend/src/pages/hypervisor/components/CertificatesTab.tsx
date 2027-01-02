@@ -156,9 +156,9 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
                           onClick={() => setIntent({ node: c._node, action: 'renew' })}
                         >
                           {/* Icons only below xl: the pinned column hid the certificates on a tablet. */}
-                          <RefreshCw className="h-3 w-3 xl:mr-1" />
-                          <span className="hidden xl:inline">{t('CertificatesTab.actions.renew')}</span>
-                        </Button><Button disabled={!mayOperate} variant="ghost" size="sm" aria-label={named(t('CertificateOperationDialog.remove'), c)} title={t('CertificateOperationDialog.remove')} onClick={() => setIntent({ node: c._node, action: 'delete' })}><Trash2 className="h-3 w-3 xl:mr-1" /><span className="hidden xl:inline">{t('CertificateOperationDialog.remove')}</span></Button></>}
+                          <RefreshCw className="h-3 w-3 min-[120rem]:mr-1" />
+                          <span className="hidden min-[120rem]:inline">{t('CertificatesTab.actions.renew')}</span>
+                        </Button><Button disabled={!mayOperate} variant="ghost" size="sm" aria-label={named(t('CertificateOperationDialog.remove'), c)} title={t('CertificateOperationDialog.remove')} onClick={() => setIntent({ node: c._node, action: 'delete' })}><Trash2 className="h-3 w-3 min-[120rem]:mr-1" /><span className="hidden min-[120rem]:inline">{t('CertificateOperationDialog.remove')}</span></Button></>}
                         <Button
                           disabled={!mayOperate}
                           variant="ghost"
@@ -167,8 +167,8 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
                           title={t('CertificatesTab.actions.upload')}
                           onClick={() => setIntent({ node: c._node, action: 'upload' })}
                         >
-                          <Upload className="h-3 w-3 xl:mr-1" />
-                          <span className="hidden xl:inline">{t('CertificatesTab.actions.upload')}</span>
+                          <Upload className="h-3 w-3 min-[120rem]:mr-1" />
+                          <span className="hidden min-[120rem]:inline">{t('CertificatesTab.actions.upload')}</span>
                         </Button>
                       </div>
                     </TableCell>

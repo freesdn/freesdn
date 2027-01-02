@@ -75,6 +75,8 @@ import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatMeasure, formatPercent } from '@/lib/number';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { useKeptChoice } from '@/hooks/useKeptChoice';
+import { useStillShown } from '@/hooks/useStillShown';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
 import { everyController } from '@/lib/api/everyRow';
@@ -210,7 +212,8 @@ export default function StoragePage() {
   });
 
   const devices: ControllerListItem[] = useMemo(() => devicesResp?.items ?? [], [devicesResp]);
-  const activeId = selectedId && devices.some((d) => d.id === selectedId) ? selectedId : devices[0]?.id ?? null;
+  const activeId = useKeptChoice(devices.map((d) => d.id), selectedId) || null;
+  const stillShown = useStillShown(activeId);
   usePageSite(devices.find((d) => d.id === activeId)?.site_id);
 
   const {
@@ -317,7 +320,9 @@ export default function StoragePage() {
           ) : inv ? (
             <>
               <StaleReadBanner show={invIsError} updatedAt={invUpdatedAt} onRetry={() => void refetchInv()} />
-              <StorageDashboard inv={inv} controllerId={activeId!} onStaged={() => setPendingOpen(true)} />
+              {/* Keyed: a dialog that is open belongs to the appliance it was opened on. */}
+              <StorageDashboard key={activeId} inv={inv} controllerId={activeId!}
+                onStaged={() => { if (stillShown(activeId)) setPendingOpen(true); }} />
             </>
           ) : null}
         </>
@@ -326,6 +331,7 @@ export default function StoragePage() {
       <AddTrueNASDialog open={addOpen} onOpenChange={setAddOpen} />
       {activeId && (
         <PendingChangesDrawer
+          key={activeId}
           open={pendingOpen}
           onOpenChange={setPendingOpen}
           vendor="storage"
@@ -456,7 +462,7 @@ function StorageDashboard({
       {/* Hero: capacity ring + appliance identity + system facts */}
       <Card className="overflow-hidden">
         <CardContent className="p-5 sm:p-6">
-          <div className="flex flex-col gap-6 min-[1400px]:flex-row min-[1400px]:items-center min-[1400px]:justify-between">
+          <div className="flex flex-col gap-6 min-[87.5rem]:flex-row min-[87.5rem]:items-center min-[87.5rem]:justify-between">
             <div className="flex min-w-0 items-center gap-5">
               <HealthRing value={usedPct} tone={fillTone(usedPct)} size="lg" label={t('capacity.used')} />
               <div className="min-w-0 space-y-1.5">
@@ -487,7 +493,7 @@ function StorageDashboard({
               </div>
             </div>
 
-            <div className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-[repeat(4,minmax(0,auto))] sm:justify-between min-[1400px]:justify-normal">
+            <div className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-[repeat(4,minmax(0,auto))] sm:justify-between min-[87.5rem]:justify-normal">
               <Fact Icon={Cpu} label={t('facts.model')} value={inv.system.product || '-'} />
               <Fact Icon={MemoryStick} label={t('facts.memory')} value={formatBytes(inv.system.physmem)} />
               <Fact Icon={Clock} label={t('facts.uptime')} value={formatUptime(t, inv.system.uptime_seconds)} />

@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A hidden adapter is kept in the code and offered nowhere.
 
-UniFi Protect is off the list for 27.01 until there is real gear to record it on (owner
+UniFi Protect is off the list for 27.01 until there is real gear to record it on (project
 decision, 2026-12-15): discovery does not list, detail or match its driver, the setup
 wizard does not offer it, and the maturity list has no badge for it. The registry still
 loads it.

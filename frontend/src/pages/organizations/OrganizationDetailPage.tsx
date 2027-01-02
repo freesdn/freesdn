@@ -51,6 +51,7 @@ import { api } from '@/lib/api';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
+import { tooLong } from '@/lib/intake';
 
 /* ============================================================
    Types
@@ -408,6 +409,7 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
   // Only what is surely no address; the server has the last word.
   const emailWrong = contactEmail.trim() !== '' && !/^[^\s@]+@[^\s@]+$/.test(contactEmail.trim());
 
+  const descriptionProblem = tooLong(description, 2000);
   const handleSave = async () => {
     if (emailWrong) {
       setEmailChecked(true);
@@ -485,11 +487,13 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
         <div className="space-y-1.5">
           <label className="text-sm font-medium">{tc('organizations.fields.description')}</label>
           <Textarea aria-label={tc('organizations.fields.description')}
-            maxLength={2000}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={tc('organizations.placeholders.description')}
+            aria-invalid={descriptionProblem ? true : undefined}
+            aria-describedby={descriptionProblem ? 'org-description-problem' : undefined}
           />
+          {descriptionProblem && <p id="org-description-problem" className="text-xs text-destructive">{descriptionProblem}</p>}
         </div>
         <div className="flex items-center justify-between rounded-lg border p-3">
           <span className="text-sm font-medium">{t('OrganizationDetailPage.info.status')}</span>
@@ -514,7 +518,7 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
         <div className="flex justify-end">
           <Button
             onClick={() => void handleSave()}
-            disabled={mutation.isPending || nameMissing}
+            disabled={mutation.isPending || nameMissing || !!descriptionProblem}
           >
             {mutation.isPending ? tc('saving') : tc('save')}
           </Button>

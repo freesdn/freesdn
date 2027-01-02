@@ -29,6 +29,7 @@ from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import (
     adapter_read_data,
     controller_error,
+    controller_unread,
     raise_for_adapter_result,
 )
 from app.core.dependencies import (
@@ -281,7 +282,7 @@ async def _live_read(device: Device, read: Callable[[Any], Awaitable[Any]]) -> A
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     try:
         return adapter_read_data(answer)
     except HTTPException as e:
@@ -976,7 +977,7 @@ async def locate_ap(
         raise  # read-only mode's refusal is 403, as on /devices/{id}/locate
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("AP locate failed: %s", result.message)
@@ -1148,7 +1149,7 @@ async def get_ap_firmware_info(
         raise  # answered by its kind: a controller without this read is a 501
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
 
     return adapter_read_data(info)
 

@@ -28,10 +28,13 @@ import httpx
 
 from app.adapters import io_policy
 from app.adapters.apply_context import (
+    DeviceWriteLedger,
     answered_as_refused,
     count_device_read,
     count_device_write,
+    counting_device_writes,
     in_apply_window,
+    open_write_ledger,
     write_refused,
 )
 from app.adapters.circuit_breaker import CircuitBreaker, CircuitOpenError
@@ -97,6 +100,7 @@ from app.adapters.omada.exceptions import (
     OmadaOwnTimeoutError,
     OmadaPageAnswerError,
     OmadaPartialListError,
+    OmadaPortBounceError,
     OmadaPortUnknownError,
     OmadaProOnlyError,
     OmadaRateLimitError,
@@ -128,6 +132,7 @@ from app.core.metrics import (
     adapter_request_duration,
     adapter_requests_total,
 )
+from app.core.owned_async import complete_before_stop
 from app.core.redaction import (
     SETTINGS_MARK,
     key_is_sensitive,
@@ -1693,7 +1698,7 @@ _SITE_MESH_KEYS = ("meshEnable", "autoFailoverEnable", "defGatewayEnable", "full
 
 
 #: 6.3's reboot schedule, its web UI's schedule form (``setting/service/rebootSchedules``;
-#: lab 6.3.0.111, 2026-12-15): ``type`` 0 runs once at ``nextExecute``, 1 repeats by
+#: lab 6.3.0.111, 2026-12-15): ``type`` 0 runs once and 1 repeats, both by
 #: ``occurrence`` (``timingType`` 1 daily, 2 weekly, 3 monthly, 4 yearly, with ``hour``,
 #: ``minute``, ``dayOfWeek``, ``dayOfMonth``, ``monthOfYear``); ``status`` on or off;
 #: ``deviceMacs`` the devices it reboots. 6.3 answers "Success" to any ``type`` (2
@@ -1704,6 +1709,14 @@ _REBOOT_SCHEDULE_KEYS = ("name", "status", "type", "occurrence", "nextExecute", 
 _REBOOT_OCCURRENCE_KEYS = ("timingType", "hour", "minute", "dayOfWeek", "dayOfMonth", "monthOfYear")
 _REBOOT_TYPES = (0, 1)
 _OMADA_MAC = re.compile(r"[0-9A-F]{2}(?:-[0-9A-F]{2}){5}")
+
+
+#: 6.3 took a ``nextExecute``, went by ``occurrence`` all the same, and the schedule it had
+#: made was then told as a failure (E1815).
+_NEXT_RUN_IS_WORKED_OUT = (
+    "The controller works out a reboot schedule's next run from its occurrence, and does not "
+    "take nextExecute. Leave it out. Nothing was sent."
+)
 
 
 def _refuse_bad_reboot_schedule(config: dict[str, Any]) -> None:
@@ -2196,6 +2209,18 @@ _PORTS_A_READ = 5
 #: Nor is a port written from a read, of it or of its profile, that is older (seconds): a
 #: slow controller takes longer for five ports.
 _PORT_READ_AGE = 5.0
+#: How long a port that is switched off and on again stays off, and how long each further
+#: try to switch it on again waits (seconds).
+_PORT_OFF_SECONDS = 2.0
+_PORT_ON_RETRY_WAITS = (2.0, 3.0)
+#: What the whole of that may take, and of it to read the port and switch it off, and one
+#: try to switch it on. No further try is begun that would not end in time: a page has the
+#: answer after 60 seconds at the latest, or shows an error of its own. The switch-on never
+#: has less than the switch-off: a controller that took longer than a second to read a port
+#: was still told "off" and then never "on" (E1862).
+_BOUNCE_SECONDS = 40.0
+_BOUNCE_OFF_SECONDS = 11.0
+_BOUNCE_ON_SECONDS = 11.0
 #: What a port still has to have of a time limit to be begun, and what is kept of it to
 #: read the written ones back (seconds).
 _PORT_WRITE_SECONDS = 4.0
@@ -3182,8 +3207,10 @@ class OmadaApiClient:
             if "ssl" in err_str or "certificate" in err_str or "tls" in err_str:
                 logger_auth.error("SSL/TLS error connecting to %s: %s", self.base_url, exc)
                 raise OmadaConnectionError(
-                    f"SSL certificate verification failed for {self.base_url} — "
-                    "try setting verify_ssl to false (Omada controllers typically use self-signed certs)",
+                    f"The certificate of {self.base_url} could not be checked. A new Omada "
+                    "controller has one that it signed itself. Give it one that FreeSDN trusts, "
+                    "or switch the certificate check off (verify_ssl): then nothing shows whether "
+                    "another machine answers in its place and gets the login.",
                     adapter_id="omada",
                 ) from exc
             logger_auth.error("connection refused/unreachable %s: %s", self.base_url, exc)
@@ -3751,7 +3778,13 @@ class OmadaApiClient:
         # argument must not cost a login round-trip to the controller. It used
         # to sit after session establishment, which meant a malformed path
         # authenticated first and only then got refused.
-        if ".." in path or "\\" in path or re.search(r"%(?:2[eEfF]|5[cC])", path):
+        # A lone "." is taken out by the HTTP client, and "?" and "#" end the path: an id
+        # of one of them named the whole collection instead of one item (E1916).
+        if (
+            ".." in path
+            or "." in path.split("/")
+            or re.search(r"[\\?#]|%(?:2[eEfF3]|3[fF]|5[cC])", path)
+        ):
             _record_metric(method.upper(), "invalid_path")
             raise OmadaValidationError(
                 "Refusing Omada request with unsafe path segment (possible path traversal)",
@@ -4660,6 +4693,119 @@ class OmadaApiClient:
             raise after.__cause__  # of one port, what happened says more
         if isinstance(after, AdapterError):
             raise after
+        return after
+
+    @complete_before_stop
+    async def bounce_switch_port(self, site_id: str, mac: str, port_id: int) -> dict[str, Any]:
+        """Switch a port off and on again, and return the port read back.
+
+        A port that is off is refused: somebody switched it off, and it would be on after.
+        Once it was switched off, or may have been (its answer was lost), it is switched on
+        again, more than once if need be. The page did it with two requests, and a page closed
+        in between left the port off. A request that is cancelled, and a stop of FreeSDN,
+        wait for the end of it (E1866).
+        It ends within ``_BOUNCE_SECONDS``, and is not begun with less time than that."""
+        left = io_policy.time_left()
+        if left is not None and left < _BOUNCE_SECONDS:
+            raise OmadaNotSentError(
+                f"There is too little time left to restart port {port_id}. Nothing was sent."
+            )
+        with io_policy.time_limit(_BOUNCE_SECONDS):
+            return await self._bounce_in_time(site_id, mac, port_id)
+
+    async def _bounce_in_time(self, site_id: str, mac: str, port_id: int) -> dict[str, Any]:
+        """:meth:`bounce_switch_port` inside its time limit."""
+        begun = time.monotonic()
+        with io_policy.time_limit(_BOUNCE_OFF_SECONDS):
+            off = await self._port_is_off(site_id, mac, port_id)
+        if off is None:
+            _refuse_write(f"The controller does not say whether port {port_id} is switched on.")
+        if off:
+            _refuse_write(f"Port {port_id} is switched off, and a restart would switch it on.")
+        whole = open_write_ledger()
+        with counting_device_writes() as sent:
+            try:
+                off_by = _BOUNCE_OFF_SECONDS - (time.monotonic() - begun)
+                after = await self._port_off_and_on(site_id, mac, port_id, sent, off_by)
+            except BaseException:
+                if whole is not None:
+                    whole.accepted += sent.accepted
+                    whole.lost += sent.lost
+                    whole.refused += sent.refused
+                raise
+        if whole is not None:
+            # The port was read back on: a write whose answer was lost before is settled.
+            whole.accepted += sent.accepted + sent.lost
+        return after
+
+    async def _port_is_off(self, site_id: str, mac: str, port_id: int) -> bool | None:
+        """Whether a port is switched off, read now; None when its row does not say."""
+        row = (await self._list_ports(site_id, mac, [port_id])).rows[port_id]
+        off = row.get("disable") if isinstance(row, dict) else None
+        return off if isinstance(off, bool) else None
+
+    async def _port_off_and_on(
+        self, site_id: str, mac: str, port_id: int, sent: DeviceWriteLedger, off_by: float
+    ) -> dict[str, Any]:
+        """The two writes of :meth:`bounce_switch_port`; ``sent`` counts them, and the
+        first one has ``off_by`` seconds."""
+
+        waits = (_PORT_OFF_SECONDS, *_PORT_ON_RETRY_WAITS)
+
+        async def switch_on(last: bool) -> dict[str, Any]:
+            # The last try has all the time there is, but for the look at the port after it.
+            with (
+                io_policy.leaving_time(_PORTS_READ_BACK_SECONDS)
+                if last
+                else io_policy.time_limit(_BOUNCE_ON_SECONDS)
+            ):
+                return await self.change_switch_port(site_id, mac, port_id, {"enabled": True})
+
+        confirmed = True
+        still_to_come = ""
+        after: dict[str, Any] | None = None
+        try:
+            with io_policy.time_limit(off_by):
+                await self.change_switch_port(site_id, mac, port_id, {"enabled": False})
+        except Exception:
+            # Asked of what was sent: one whose answer was lost may be off.
+            if not sent.took_any():
+                raise
+            confirmed = False
+            if sent.lost:
+                still_to_come = " The controller may still switch it off: look at it again."
+        before = sent.accepted + sent.lost
+        for tries, wait in enumerate(waits):
+            if tries and (io_policy.time_left() or 0) < wait + _BOUNCE_ON_SECONDS:
+                break
+            await asyncio.sleep(wait)
+            try:
+                after = await switch_on(last=tries == len(waits) - 1)
+                break
+            except Exception as exc:  # whatever it is, the port is off: try again
+                logger_http.warning(
+                    "port %s is not switched on again yet: %s", port_id, type(exc).__name__
+                )
+        if after is None:
+            try:
+                off = await self._port_is_off(site_id, mac, port_id)
+            except Exception:
+                off = None
+            if off is not False:
+                raise OmadaPortBounceError(
+                    f"Port {port_id} was switched off and could not be switched on again. "
+                    f"It {'is' if off else 'may still be'} switched off: switch it on.",
+                    left_off=True,
+                )
+            after = {"disable": False}
+        if sent.accepted + sent.lost > before:
+            confirmed = True  # "on" is written only to a port that was read as off
+        if not confirmed:
+            raise OmadaPortBounceError(
+                f"Port {port_id} is switched on, but the controller did not confirm that it was "
+                f"switched off before: what is connected may not have restarted.{still_to_come}",
+                left_off=False,
+            )
         return after
 
     async def change_switch_ports(
@@ -11982,6 +12128,8 @@ class OmadaApiClient:
             if await self._reboot_schedules_now(site_id) is None:
                 return False
             _refuse_bad_reboot_schedule(config)
+            if config.get("nextExecute") is not None:
+                raise OmadaApiError(_NEXT_RUN_IS_WORKED_OUT)
             await self._refuse_devices_not_in_site(site_id, config.get("deviceMacs", []))
             return True
 
@@ -12171,6 +12319,9 @@ class OmadaApiClient:
         if not found:
             raise OmadaNotFoundError(f"Reboot schedule {schedule_id} not found", adapter_id="omada")
         stored = {key: found[0][key] for key in _REBOOT_SCHEDULE_KEYS if key in found[0]}
+        # As it was read it is no change, and may be another time after this one.
+        if change.pop("nextExecute", stored.get("nextExecute")) != stored.get("nextExecute"):
+            raise OmadaApiError(_NEXT_RUN_IS_WORKED_OUT)
         whole = _merged_settings(stored, change)
         # A schedule left on must reboot devices the site has, those it had included (one
         # may have left the site since); one turned off is checked for the MACs it names.

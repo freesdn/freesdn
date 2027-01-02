@@ -3,7 +3,7 @@
 """Omada write pre-flight safety: risk classification, the catastrophic-op
 confirmation gate, and the central controller-type-scoped enforcement helper.
 
-Owner rule (production network core): irreversible device/controller ops
+Project rule (production network core): irreversible device/controller ops
 (factory-reset, forget, firmware upgrade, backup restore) + ALL deletes are
 blocked unless the staged change carries ``confirmed=true``; bulk reboot/kick/
 SSID-disable warn but proceed.

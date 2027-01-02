@@ -269,7 +269,7 @@
       "useSsl": "Use SSL/TLS",
       "useSslHint": "Connect using HTTPS",
       "verifySsl": "Verify SSL certificate",
-      "verifySslHint": "Disable for self-signed certs (common with Proxmox)"
+      "verifySslHint": "Turn off only for a self-signed certificate, which is common with Proxmox. FreeSDN then cannot tell whether it really talks to that server."
     },
     "placeholders": {
       "name": "e.g. Production Proxmox cluster",
@@ -1046,6 +1046,7 @@
       "subtitle": "Proxmox VE cluster management"
     },
     "selectCluster": "Select cluster",
+    "windowCluster": "Cluster: {{name}}",
     "noController": {
       "title": "No Proxmox hypervisors found",
       "description": "Add a Proxmox VE hypervisor to manage virtual machines and containers."
@@ -1514,6 +1515,7 @@
       "powerTracked": "Operation {{id}} is saved. Check Pending Changes for completion.",
       "powerResponseLost": "Check Pending Changes before issuing another power request. The previous request may have reached Proxmox.",
       "operationAccepted": "Request accepted",
+      "aboutCluster": "This is about the cluster {{name}}, which is not shown now.",
       "operationTracked": "Operation {{id}} is tracked in Pending Changes. Acceptance does not confirm completion.",
       "operationResponseLost": "The outcome needs review. Check Pending Changes before starting another operation. Resubmitting this unchanged dialog reuses the same request ID.",
       "recoveryResponseLost": "The outcome needs review. Check Pending Changes before starting another recovery operation. A new request ID can submit another operation.",
@@ -1642,7 +1644,7 @@
       "none": "None",
       "emptyForNoGroup": "Leave empty for no group",
       "adding": "Adding…",
-      "rulesPlacement": "Proxmox VE 9 places HA resources by HA rules, not groups. To prefer or pin nodes for this resource, add it to a rule in Proxmox VE."
+      "rulesPlacement": "Proxmox VE 9 places HA resources by HA rules, not groups. To prefer or pin nodes for this resource, add it to a rule under \"HA rules\" on this page."
     },
     "haGroupDialog": {
       "title": "Create HA group",
@@ -1733,6 +1735,7 @@
     "confirm": "Type the exact target to confirm: {{target}}",
     "submit": "Submit reviewed operation",
     "changed": "The selected controller or action changed. Close and review again.",
+    "reviewChanged": "The impact was read again and has changed. Check it and type the target once more.",
     "receipt": "Request recorded. That does not mean that it is done: follow it in Pending Changes.",
     "guests": "Visible guests (cluster-wide)",
     "nodes": "Cluster members",
@@ -1786,10 +1789,13 @@
     "receipt": "Request recorded. Acceptance does not prove activation. Follow the operation in Pending Changes; unresolved results require independent verification.",
     "submit": "Submit reviewed certificate change",
     "remove": "Remove custom certificate",
-    "offEndpoint": "{{node}} is not the node FreeSDN connects to ({{endpoint}}), so FreeSDN cannot check the result itself. The change will end as \"Outcome unverified\", and later Proxmox writes wait until you check {{node}} and mark it resolved in Pending changes.",
+    "offEndpoint": "{{node}} is not the node FreeSDN connects to ({{endpoint}}), so FreeSDN cannot check the result itself. The change will end as \"Result not known\", and later Proxmox writes wait until you check {{node}} and mark it resolved in Pending changes.",
     "afterOffEndpoint": "For up to a minute after the change, Proxmox may refuse reads of {{node}} while it learns the new certificate. Check {{node}}, then mark the change resolved in Pending changes."
   },
   "StorageOperationDialog": {
+    "badName": "Rename “{{name}}” first: letters A to Z, digits, dots, hyphens and underscores only, and the ending in small letters.",
+    "iso": "an ISO image (.iso)",
+    "template": "a container template (.tar.gz, .tar.xz or .tar.zst)",
     "upload": "Review storage upload",
     "delete": "Review volume deletion",
     "warning": "Deletion is irreversible. Uploads must use a new filename. A recorded request is not proof of completion.",

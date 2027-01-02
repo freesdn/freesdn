@@ -1,4 +1,54 @@
 {
+  "intake": {
+    "file": {
+      "type": "“{{name}}” no es lo que va aquí. Elige {{takes}}.",
+      "empty": "“{{name}}” está vacío. Elige otro archivo.",
+      "tooBig": "“{{name}}” tiene {{size}}. El servidor acepta aquí hasta {{max}}.",
+      "encoding": "“{{name}}” no está guardado como texto UTF-8. Guárdalo de nuevo como UTF-8 o expórtalo otra vez.",
+      "zip": "un archivo ZIP (.zip)",
+      "vault": "una copia completa (.fsdnvault)",
+      "config": "una instantánea de configuración (.fsdn) o el archivo JSON de Exportar (.json, .json.gz)"
+    },
+    "json": {
+      "at": "Línea {{line}}, carácter {{column}}: {{why}}",
+      "empty": "Todavía no hay texto.",
+      "cut": "el texto termina a la mitad. Falta el final.",
+      "quotes": "aquí solo valen comillas dobles rectas (\"). Un editor ha puesto otras.",
+      "name": "aquí va un nombre entre comillas dobles.",
+      "colon": "faltan dos puntos después del nombre.",
+      "comma": "falta una coma antes de esto.",
+      "extraComma": "no hay nada después de esta coma. Quítala.",
+      "value": "esto no es un valor. Un texto necesita comillas dobles; sin ellas solo van números, true, false y null.",
+      "lineBreak": "este texto no tiene comillas de cierre en su línea.",
+      "backslash": "una barra invertida dentro de un texto se escribe dos veces (\\\\).",
+      "number": "este número es demasiado largo y se redondearía. Ponlo entre comillas dobles.",
+      "huge": "este número es demasiado grande para enviarlo.",
+      "comment": "no se permiten comentarios.",
+      "hidden": "hay un carácter invisible, como un espacio especial de una página web. Escribe el espacio de nuevo.",
+      "after": "el texto ya está completo antes de esto. Quita el resto.",
+      "twice": "este nombre aparece por segunda vez. Solo se conservaría uno de los dos.",
+      "deep": "demasiados niveles, uno dentro de otro.",
+      "notObject": "El texto tiene que empezar con { y terminar con }.",
+      "notList": "El texto tiene que empezar con [ y terminar con ]."
+    },
+    "pem": {
+      "privateHere": "Este texto contiene una clave privada. No va aquí: quítala.",
+      "publicHere": "Esta es la clave pública. Aquí va la clave privada.",
+      "certificateHere": "Esto es un certificado. Aquí va la clave privada.",
+      "putty": "Esta es una clave de PuTTY (.ppk). Expórtala desde PuTTYgen como clave OpenSSH y pega esa.",
+      "noBegin": "Esto no es un certificado. Tiene que empezar con -----BEGIN CERTIFICATE-----.",
+      "noKeyBegin": "Esto no es una clave privada. Su primera línea tiene que terminar en PRIVATE KEY-----.",
+      "cut": "El texto está cortado: falta su última línea, -----END …-----.",
+      "notPublic": "Esto no es una lista de claves públicas. Cada línea contiene una, como ssh-ed25519 AAAA…"
+    },
+    "tooLong": "El texto tiene {{length}} caracteres. Como máximo son posibles {{max}}.",
+    "missing": "Rellena este campo.",
+    "changed": "“{{name}}” se modificó o se movió después de que lo eligieras. Elígelo de nuevo.",
+    "lost": "La conexión terminó antes de que el servidor respondiera. Puede que el archivo haya llegado: mira la lista antes de enviarlo de nuevo.",
+    "firmware": "una imagen de firmware",
+    "stopped": "Carga detenida",
+    "stoppedHint": "Si el archivo ya había llegado, está en la lista."
+  },
   "LostAuthorBadge": {
     "badge": "El autor perdió el acceso",
     "explain": "Quien lo creó o lo guardó por última vez ya no puede modificarlo. Sigue funcionando igual. El aviso desaparece al guardarlo de nuevo, o al desactivarlo y activarlo."
@@ -26,6 +76,8 @@
   "nameCreated": "\"{{name}}\" se creó",
   "nameDeleted": "\"{{name}}\" se eliminó",
   "exportDone": "Exportación descargada",
+  "exportFailed": "No se pudo exportar",
+  "exportEmpty": "Ninguna fila cumple los filtros, así que no se guardó ningún archivo.",
   "reviewSent": "Reseña enviada",
   "delete": "Eliminar",
   "edit": "Editar",
@@ -463,8 +515,8 @@
         "importError": "La importación falló. Si este NVR ya se agregó, usa la opción Sincronizar canales desde la lista de NVR.",
         "importCount_one": "Importar {{count}} cámara",
         "importCount_other": "Importar {{count}} cámaras",
-        "filterOnline": "Filtrar a canales en línea",
-        "filterOffline": "Filtrar a canales fuera de línea"
+        "filterOnline": "Mostrar solo los canales en línea",
+        "filterOffline": "Mostrar solo los canales sin conexión"
       },
       "cameraConfirm": {
         "standaloneCamera": "Cámara independiente",
@@ -717,7 +769,7 @@
       "noStatusData": "No hay datos de estado disponibles."
     },
     "errors": {
-      "loadHealth": "No se pudieron cargar los datos de estado de esta cámara.",
+      "loadHealth": "No se pudieron cargar los datos de salud de esta cámara.",
       "loadHistory": "No se pudieron cargar los datos del historial."
     }
   },
@@ -744,7 +796,7 @@
     }
   },
   "VPNDashboardWidget": {
-    "title": "Estado de VPN",
+    "title": "Salud de VPN",
     "error": {
       "failedToLoad": "Error al cargar los datos de VPN"
     },
@@ -903,7 +955,7 @@
     },
     "description": {
       "omada": "Conecta un controlador Omada y asigna sus sitios a los sitios de FreeSDN.",
-      "default": "Conecta un controlador de red o un gateway. Las cámaras, PBX, hipervisores y almacenamiento tienen sus propias páginas."
+      "default": "Conecta un controlador de red o una puerta de enlace. Las cámaras, las PBX, los hipervisores y el almacenamiento tienen sus propias páginas."
     },
     "submitLabel": "Agregar controlador",
     "steps": {
@@ -974,7 +1026,7 @@
       "useLabel": "Usar SSL/TLS",
       "useHelper": "Conectar mediante HTTPS",
       "verifyLabel": "Verificar certificado SSL",
-      "verifyHelper": "Desactiva para certificados autofirmados"
+      "verifyHelper": "Desactívalo solo si el dispositivo tiene un certificado autofirmado. Si lo desactivas, FreeSDN no puede saber si de verdad habla con ese dispositivo."
     },
     "test": {
       "title": "Prueba de conexión",
@@ -1269,7 +1321,7 @@
       "onWall": "en el muro"
     },
     "footer": {
-      "dragHint": "Arrastra las cámaras a las celdas del muro"
+      "dragHint": "Arrastra una cámara a una celda del muro o elígela en el menú de la celda"
     }
   },
   "QuickActions": {
@@ -1315,7 +1367,7 @@
   "DeviceStatusWidget": {
     "status": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "warning": "Advertencia",
       "unknown": "Desconocido"
     },
@@ -1334,6 +1386,14 @@
       "message": "El modo de solo lectura está activado: este cambio será rechazado.",
       "link": "Desactívalo en Configuración"
     }
+  },
+  "ServerBand": {
+    "away": "Sin conexión con el servidor (desde {{time}}). Lo que ves es de antes. Se volverá a leer en cuanto el servidor responda.",
+    "tryNow": "Probar ahora",
+    "updated": "FreeSDN se ha actualizado. Vuelve a cargar la página para usar la versión nueva.",
+    "reload": "Volver a cargar",
+    "otherPerson": "Otra persona ha iniciado sesión en este navegador, así que esta página se ha vuelto a cargar. El texto que no se guardó se ha perdido.",
+    "understood": "Aceptar"
   },
   "UnsavedEdits": {
     "title": "¿Salir de esta página?",
@@ -1592,7 +1652,7 @@
       "nodeRebootAwaitingReturn": "El nodo no responde: está apagado o volviendo. FreeSDN lo comprueba cada 30 segundos durante un máximo de 15 minutos. Hasta entonces este cambio no se puede descartar y las demás escrituras en este clúster esperan.",
       "nodeShutdownAwaitingReport": "El clúster aún indica que el nodo está en línea, o no se le pudo consultar. FreeSDN lo comprueba cada 30 segundos durante un máximo de 15 minutos. Hasta entonces este cambio no se puede descartar y las demás escrituras en este clúster esperan.",
       "nodeRebootVerified": "El nodo respondió con una hora de arranque posterior a la solicitud, así que se reinició. Sus invitados no se comprobaron.",
-      "nodeShutdownVerified": "El clúster con el que habla FreeSDN indica que el nodo está fuera de línea. Es la vista del clúster; no demuestra que la alimentación esté apagada.",
+      "nodeShutdownVerified": "El clúster con el que habla FreeSDN indica que el nodo está sin conexión. Es la vista del clúster; no demuestra que la alimentación esté apagada.",
       "nodeShutdownSingleManual": "Ningún otro nodo puede informar del apagado de un nodo único. Compruébalo de otra forma, por ejemplo en su consola, antes de marcarlo como resuelto. Hasta que se resuelva, FreeSDN rechaza más cambios en este controlador Proxmox.",
       "nodeShutdownConnectedManual": "Este es el nodo con el que habla FreeSDN, así que no queda ningún nodo que informe de su apagado. Compruébalo de otra forma, por ejemplo en su consola, antes de marcarlo como resuelto. Hasta que se resuelva, FreeSDN rechaza más cambios en este controlador Proxmox."
     }
@@ -1800,10 +1860,11 @@
       "err": "ERROR",
       "live": "EN VIVO",
       "rec": "GRAB",
+      "pictureFrom": "Imagen de {{time}}",
       "snapshotUnavailable": "Instantánea no disponible",
       "liveLimit": "Límite de video en vivo alcanzado ({{count}})",
-      "liveLimitHint": "Solo {{count}} mosaicos muestran video en vivo a la vez. Cambia a capturas para ver esta cámara.",
-      "liveLimitHint_one": "Solo {{count}} mosaico muestra video en vivo a la vez. Cambia a capturas para ver esta cámara."
+      "liveLimitHint": "Solo {{count}} celdas del muro muestran video en vivo a la vez. Cambia a instantáneas para ver esta cámara.",
+      "liveLimitHint_one": "Solo {{count}} celda del muro muestra video en vivo a la vez. Cambia a instantáneas para ver esta cámara."
     },
     "actions": {
       "enlarge": "Ampliar",
@@ -1811,7 +1872,7 @@
     },
     "menu": {
       "replayLast30s": "Reproducir últimos 30 s",
-      "replayLast1min": "Reproducir último 1 min",
+      "replayLast1min": "Reproducir último minuto",
       "replayLast5min": "Reproducir últimos 5 min",
       "openLiveView": "Abrir vista en vivo",
       "openDetailPage": "Abrir página de detalles",
@@ -1926,6 +1987,18 @@
   "DetailSheet": {
     "srTitle": "Detalles"
   },
+  "timeZone": "Zona horaria",
+  "TimeZoneNote": {
+    "yours": "Las horas están en tu zona horaria, {{zone}}.",
+    "utc": "Las horas están en UTC. Las {{utc}} UTC son las {{time}} en tu zona horaria, {{zone}}."
+  },
+  "LocalTimeInput": {
+    "twice": "Esa noche se atrasa el reloj, así que esta hora se repite.",
+    "which": "Cuál de las dos horas",
+    "first": "La primera, {{time}}",
+    "second": "La segunda, {{time}}",
+    "never": "Esa noche se adelanta el reloj, así que esta hora no existe. Se usa {{time}}."
+  },
   "AgentSchedulesPanel": {
     "title": "Escaneos programados",
     "selectSite": "Selecciona un sitio para gestionar los escaneos programados.",
@@ -1948,8 +2021,8 @@
       "hourly": "Cada hora",
       "every4h": "Cada 4 horas",
       "every6h": "Cada 6 horas",
-      "daily0200": "Diario a las 02:00",
-      "weeklySun0200": "Semanal (dom. 02:00)"
+      "daily0200": "Diario a las 02:00 UTC",
+      "weeklySun0200": "Semanal (dom. 02:00 UTC)"
     },
     "relative": {
       "never": "nunca",
@@ -1989,7 +2062,7 @@
       "name": "Nombre",
       "namePlaceholder": "p. ej. nightly-quick",
       "scanType": "Tipo de escaneo",
-      "cron": "Cron (preestablecido o personalizado)",
+      "cron": "Cron (preestablecido o personalizado, en UTC)",
       "cronPlaceholder": "O cron personalizado de 5 campos…",
       "targets": "Objetivos (CIDR/IP, uno por línea)"
     },
@@ -2002,7 +2075,7 @@
     },
     "columns": {
       "name": "Nombre",
-      "cron": "Cron",
+      "cron": "Cron (UTC)",
       "type": "Tipo",
       "targets": "Objetivos",
       "lastFired": "Última ejecución"
@@ -2036,6 +2109,7 @@
       "gotoPreset1Named": "Ir al preajuste 1 ({{name}})",
       "noPreset1": "Esta cámara no tiene preajuste 1, así que no hay adónde ir.",
       "failed": "La cámara no se movió: {{reason}}",
+      "none": "Esta cámara informa de que no tiene controles PTZ, así que aquí no hay nada que mover.",
       "stopFailed": "La cámara no confirmó la detención, así que puede seguir en movimiento. Presiona Detener de nuevo."
     },
     "presets": {
@@ -2043,7 +2117,7 @@
       "none": "No hay preajustes guardados en FreeSDN.",
       "presetName": "Preajuste {{id}}",
       "loading": "Cargando preajustes…",
-      "offline": "Los preajustes no se pueden usar mientras la cámara está desconectada."
+      "offline": "Los preajustes no se pueden usar mientras la cámara está sin conexión."
     },
     "stream": {
       "connecting": "Conectando al flujo…",
@@ -2057,7 +2131,7 @@
       "localTime": "local"
     },
     "offline": {
-      "title": "Cámara desconectada",
+      "title": "Cámara sin conexión",
       "description": "No se puede conectar al flujo"
     },
     "controls": {
@@ -2067,7 +2141,7 @@
       "mute": "Silenciar",
       "unmute": "Activar sonido",
       "volume": "Volumen",
-      "takeSnapshot": "Tomar captura",
+      "takeSnapshot": "Tomar instantánea",
       "recordingManaged": "Grabación gestionada por la programación del NVR",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa"
@@ -2083,7 +2157,7 @@
       "ptz": "PTZ",
       "audio": "Audio"
     },
-    "snapshotFailed": "No se pudo guardar la captura"
+    "snapshotFailed": "No se pudo guardar la instantánea"
   },
   "LoginPageComponent": {
     "tagline": "Gestión de redes independiente del proveedor",
@@ -2115,6 +2189,8 @@
       "requestAccess": "Solicitar acceso"
     },
     "notices": {
+      "serverNotTold": "El servidor no respondió, así que tu sesión solo se ha cerrado en este navegador. En un equipo compartido, inicia sesión y ciérrala de nuevo cuando el servidor vuelva a responder.",
+      "sessionEnded": "Tu sesión ha terminado y el texto que no se guardó se ha perdido. Inicia sesión de nuevo.",
       "tooManyWrong": "Demasiadas contraseñas o códigos incorrectos. Se cerró tu sesión en todos los dispositivos y se revocaron tus claves API. Vuelve a iniciar sesión.",
       "passwordChanged": "Se cambió tu contraseña y se revocaron tus claves API. Inicia sesión con la nueva contraseña.",
       "mfaEnabled": "La autenticación de dos factores está activada. Vuelve a iniciar sesión; se te pedirá un código.",
@@ -2189,10 +2265,11 @@
       "upload": "Subida"
     },
     "uptime": {
-      "title": "Tiempo activo"
+      "title": "Disponibilidad"
     }
   },
   "RecordingSchedulePanel": {
+    "ownClock": "Las horas son las del reloj propio del dispositivo de grabación.",
     "title": "Programación de grabación",
     "managedByNvr": "La grabación en este NVR la gestiona el propio dispositivo: la programación por canal no está disponible a través de la API. Configura las programaciones de grabación directamente en el NVR.",
     "status": {
@@ -2219,24 +2296,24 @@
   "CameraEventAlerts": {
     "badge": {
       "cameraEvents": "Eventos de cámara",
-      "unacknowledgedTooltip_one": "{{count}} evento sin confirmar",
-      "unacknowledgedTooltip_other": "{{count}} eventos sin confirmar",
-      "unacknowledgedAria": "Eventos de cámara ({{n}} sin confirmar)"
+      "unacknowledgedTooltip_one": "{{count}} evento sin reconocer",
+      "unacknowledgedTooltip_other": "{{count}} eventos sin reconocer",
+      "unacknowledgedAria": "Eventos de cámara ({{n}} sin reconocer)"
     },
     "feed": {
       "title": "Eventos de cámara",
       "ackAll": "Confirmar todo",
       "leftOut_one": "Se dejó fuera {{count}}: no puedes cambiarlo o ya no existe.",
       "leftOut_other": "Se dejaron fuera {{count}}: no puedes cambiarlos o ya no existen.",
-      "hideAcknowledged": "Ocultar confirmados",
-      "hideAcknowledgedAria": "Ocultar eventos confirmados",
+      "hideAcknowledged": "Ocultar reconocidos",
+      "hideAcknowledgedAria": "Ocultar eventos reconocidos",
       "showAllEvents": "Mostrar todos los eventos",
       "loadError": "No se pudieron cargar los eventos",
       "noEvents": "No se encontraron eventos",
-      "noUnacknowledged": "No hay eventos sin confirmar",
+      "noUnacknowledged": "No hay eventos sin reconocer",
       "channel": "Canal {{channel}}",
-      "acknowledge": "Confirmar",
-      "acknowledgeAria": "Confirmar evento"
+      "acknowledge": "Reconocer",
+      "acknowledgeAria": "Reconocer evento"
     },
     "toast": {
       "dismissAria": "Descartar alerta"
@@ -2603,9 +2680,17 @@
     "refusedCode": "La cámara respondió, pero no aceptó la solicitud (HTTP {{code}}).",
     "startAccepted": "La cámara aceptó el inicio. No informa si el recorrido está en marcha.",
     "stopAccepted": "La cámara aceptó la detención.",
-    "offline": "La cámara está desconectada, así que no se pueden leer sus recorridos."
+    "offline": "La cámara está sin conexión, así que no se pueden leer sus recorridos."
   },
   "ErrorBoundary": {
+    "waiting": {
+      "title": "Esperando al servidor",
+      "description": "No se ha podido cargar esta página. Se abrirá sola en cuanto el servidor responda."
+    },
+    "missing": {
+      "title": "No se ha podido cargar esta página",
+      "description": "El servidor no ha entregado un archivo que esta página necesita. Vuelve a cargar la página para probar otra vez."
+    },
     "root": {
       "badge": "Error",
       "title": "Algo salió mal",
@@ -2842,7 +2927,7 @@
       "version": "Versión"
     },
     "health": {
-      "title": "Estado del controlador",
+      "title": "Salud del controlador",
       "cpu": "CPU",
       "memory": "Memoria",
       "disk": "Disco",
@@ -2933,8 +3018,8 @@
     }
   },
   "CommandPalette": {
-    "searchPlaceholder": "Escribe un comando o busca…",
-    "noResults": "No se encontraron resultados.",
+    "searchPlaceholder": "Buscar páginas y comandos…",
+    "noResults": "No hay ninguna página ni ningún comando con este nombre. Para encontrar un dispositivo, busca en la página Dispositivos.",
     "groups": {
       "recent": "Recientes",
       "actions": "Acciones",
@@ -3002,7 +3087,7 @@
     "descriptions": {
       "siteImmutable": "El sitio no se puede cambiar después de la creación",
       "useSsl": "Conectar mediante HTTPS",
-      "verifySsl": "Desactivar para certificados autofirmados",
+      "verifySsl": "Desactívalo solo si el dispositivo tiene un certificado autofirmado. Si lo desactivas, FreeSDN no puede saber si de verdad habla con ese dispositivo.",
       "syncEnabled": "Sincronizar dispositivos automáticamente",
       "isActive": "Desactivar para pausar todas las operaciones"
     },
@@ -3195,7 +3280,7 @@
     "items": {
       "Dashboard": "Panel",
       "Sites": "Sitios",
-      "Health": "Estado",
+      "Health": "Salud",
       "Topology": "Topología",
       "Network Overview": "Resumen de red",
       "Devices": "Dispositivos",
@@ -3626,7 +3711,8 @@
     "decimal": "Usa un número."
   },
   "ListCapNote": {
-    "partial": "Se muestran {{shown}} de {{total}}. La búsqueda y los recuentos de aquí solo abarcan las filas mostradas."
+    "partial": "Se muestran {{shown}} de {{total}}. La búsqueda y los recuentos de aquí solo abarcan las filas mostradas.",
+    "first": "Se muestran las primeras {{shown}}. Puede haber más. La búsqueda y los recuentos de aquí solo abarcan las filas mostradas."
   },
   "moduleNames": {
     "access_control": "Control de acceso",

@@ -77,6 +77,7 @@ import { AgentSettingsPanel } from '@/components/agent/AgentSettingsPanel';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
+import { splitMails } from '@/lib/listText';
 import { AgentTroubles } from './AgentTroubles';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
@@ -163,7 +164,7 @@ export function AgentDetailPage() {
       const channels: Record<string, unknown> = { ...agent?.notification_channels };
       delete channels.email;
       delete channels.slack;
-      const emails = alertEmails.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+      const emails = splitMails(alertEmails);
       if (emails.length > 0) channels.email = { to: emails };
       if (alertSlack.trim()) channels.slack = { channel: alertSlack.trim() };
       return agentsApi.update(agentId!, {

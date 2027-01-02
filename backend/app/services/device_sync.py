@@ -35,7 +35,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -380,6 +380,24 @@ def apply_source_name(device: Any, name: str | None) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def _take_devices(session: AsyncSession, prefixes: Iterable[str]) -> None:
+    """Lock the devices of all these sources at once, in the order of their IDs.
+
+    The status pass writes them in that order. Written one by one in the order of a source
+    (E1788), or source by source (E1792), two jobs waited for each other's rows, and the
+    database ended one of them.
+    """
+    patterns = [f"{prefix}:%" for prefix in prefixes]
+    if patterns:
+        await session.execute(
+            # freesdn:include-deleted: a deleted one is the row that comes back
+            select(Device.id)
+            .where(or_(*(Device.external_id.like(pattern) for pattern in patterns)))
+            .order_by(Device.id)
+            .with_for_update(key_share=True)
+        )
+
+
 class DeviceSyncService:
     """Centralized device sync engine — batch-optimized + security-hardened."""
 
@@ -435,24 +453,45 @@ class DeviceSyncService:
         valid_site_ids: set[UUID] = set(site_org_map)
         fallback_site_id = next(iter(site_org_map), None)
 
+        def failed(module_id: str, exc: Exception) -> None:
+            errors[module_id] = exception_text(exc)
+            logger.exception("Device sync failed for module %s", module_id)
+            _failure_counts[module_id] = _failure_counts.get(module_id, 0) + 1
+            if _failure_counts[module_id] >= MAX_CONSECUTIVE_FAILURES:
+                _cooldown_until[module_id] = now + timedelta(seconds=COOLDOWN_SECONDS)
+                logger.warning(
+                    "Module %s: %d failures, entering %ds cooldown",
+                    module_id,
+                    MAX_CONSECUTIVE_FAILURES,
+                    COOLDOWN_SECONDS,
+                )
+
         try:
+            ready = []
+            prefixes: list[str] = []
             for module in module_registry.modules.values():
                 module_id = module.id
 
                 # Circuit breaker
                 if module_id in _cooldown_until and now < _cooldown_until[module_id]:
-                    logger.info("Module %s in cooldown — skipping", module_id)
+                    logger.info("Module %s in cooldown, skipping", module_id)
                     results[module_id] = 0
                     continue
-
-                is_plugin = isinstance(module, FreeSDNPlugin)
-
                 try:
                     # Allow modules to refresh their data from external
                     # systems (e.g. Proxmox API) before we read the tables.
                     await module.pre_device_sync(session)
+                    sources = list(module.get_device_sources())
+                    prefixes += [source.external_id_prefix for source in sources]
+                    ready.append((module, sources))
+                except Exception as exc:
+                    failed(module_id, exc)
 
-                    sources = module.get_device_sources()
+            await _take_devices(session, prefixes)
+            for module, sources in ready:
+                module_id = module.id
+                is_plugin = isinstance(module, FreeSDNPlugin)
+                try:
                     for source in sources:
                         # Validate model class
                         if not isinstance(source.model, type) or not hasattr(
@@ -506,17 +545,7 @@ class DeviceSyncService:
                     _cooldown_until.pop(module_id, None)
 
                 except Exception as exc:
-                    errors[module_id] = exception_text(exc)
-                    logger.exception("Device sync failed for module %s", module_id)
-                    _failure_counts[module_id] = _failure_counts.get(module_id, 0) + 1
-                    if _failure_counts[module_id] >= MAX_CONSECUTIVE_FAILURES:
-                        _cooldown_until[module_id] = now + timedelta(seconds=COOLDOWN_SECONDS)
-                        logger.warning(
-                            "Module %s: %d failures, entering %ds cooldown",
-                            module_id,
-                            MAX_CONSECUTIVE_FAILURES,
-                            COOLDOWN_SECONDS,
-                        )
+                    failed(module_id, exc)
 
             await session.flush()
         finally:
@@ -603,17 +632,13 @@ class DeviceSyncService:
 
         # 3. Load existing shadow devices for this prefix (batch, not N+1)
         # A deleted one is not there, but it is the row that comes back: its site counts.
-        # Taken here, all of them and in the order of their IDs, as the status pass
-        # writes them: written one by one in the order of the source, two jobs waited
-        # for each other's rows, and the database ended one (E1788).
+        # Locked already (_take_devices), in the order of their IDs.
         prefix_pattern = f"{source.external_id_prefix}:%"
         existing_rows = (
             await session.execute(
                 select(Device.external_id, Device.site_id, Site.organization_id, Device.deleted_at)
                 .join(Site, Device.site_id == Site.id)
                 .where(Device.external_id.like(prefix_pattern))
-                .order_by(Device.id)
-                .with_for_update(of=Device, key_share=True)
             )
         ).all()
         existing_sites: dict[str, tuple[UUID, UUID]] = {
@@ -863,7 +888,8 @@ class DeviceSyncService:
         # Allow module to refresh from external systems first
         await module.pre_device_sync(session)
 
-        sources = module.get_device_sources()
+        sources = list(module.get_device_sources())
+        await _take_devices(session, [source.external_id_prefix for source in sources])
         for source in sources:
             if not isinstance(source.model, type) or not hasattr(source.model, "__tablename__"):
                 continue
@@ -932,27 +958,44 @@ class DeviceSyncService:
 DEBOUNCE_SECONDS = 5  # Coalesce rapid CRUD ops into one sync
 
 
+#: As long as the periodic sync of all modules takes to come round.
+START_SYNC_SECONDS = 15 * 60
+
+
+def request_sync_after_start() -> None:
+    """Ask a worker for a sync of all modules, once in the time of a periodic one, however
+    many processes start. Blocking.
+
+    An API process did it itself when it started. It is replaced every 1,000 requests, so with
+    1,000 devices everybody waited seconds for it, again and again (E1898).
+    """
+    _dispatch_once("after_start", START_SYNC_SECONDS, "sync.sync_module_devices")
+
+
 def _dispatch_device_registry_sync(module_id: str) -> None:
     """Debounce in Redis and publish the Celery task. Blocking."""
+    _dispatch_once(
+        module_id,
+        DEBOUNCE_SECONDS,
+        "sync.sync_module_incremental",
+        args=[module_id],
+        countdown=DEBOUNCE_SECONDS,
+    )
+
+
+def _dispatch_once(name: str, seconds: int, task: str, **options: Any) -> None:
     from app.core.redis_client import get_sync_redis
 
     r = get_sync_redis()
-    key = f"freesdn:device_sync_pending:{module_id}"
+    key = f"freesdn:device_sync_pending:{name}"
 
     try:
-        # SET NX — only one task per module within the debounce window
-        if r.set(key, "1", nx=True, ex=DEBOUNCE_SECONDS):
+        # SET NX: only one task per name within the window
+        if r.set(key, "1", nx=True, ex=seconds):
             from app.core.celery_app import celery_app
 
-            celery_app.send_task(
-                "sync.sync_module_incremental",
-                args=[module_id],
-                countdown=DEBOUNCE_SECONDS,
-                queue="sync",
-            )
-            logger.debug(
-                "Queued incremental sync for module %s (debounce %ds)", module_id, DEBOUNCE_SECONDS
-            )
+            celery_app.send_task(task, queue="sync", **options)
+            logger.debug("Queued %s for %s (once in %ds)", task, name, seconds)
     finally:
         # ``get_sync_redis`` hands back a fresh client (and pool) per call, so a
         # raise before this ran leaked a connection on every failed dispatch.

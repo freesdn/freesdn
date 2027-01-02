@@ -22,7 +22,7 @@ from sqlalchemy.orm import selectinload
 
 from app.adapters.exceptions import AdapterError
 from app.api.v1.endpoints.unifi_deps import session_at_turn
-from app.core.adapter_result import raise_for_adapter_result
+from app.core.adapter_result import controller_unread, raise_for_adapter_result
 from app.core.dependencies import (
     CurrentUser,
     is_unscoped_superuser,
@@ -949,7 +949,7 @@ async def reboot_device(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("Device reboot failed: %s", result.message)
@@ -992,7 +992,7 @@ async def locate_device(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("Device locate failed: %s", result.message)
@@ -1029,7 +1029,7 @@ async def set_device_led(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("Device LED update failed: %s", result.message)
@@ -1069,7 +1069,7 @@ async def adopt_device(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("Device adoption failed: %s", result.message)
@@ -1124,7 +1124,7 @@ async def forget_device(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("Device forget failed: %s", result.message)
@@ -1178,7 +1178,7 @@ async def upgrade_device_firmware(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
 
     if not result.success:
         logger.error("Device firmware upgrade failed: %s", result.message)
@@ -1236,7 +1236,7 @@ async def get_device_firmware_info(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
     return _device_read_reply(info)
 
 
@@ -1259,7 +1259,7 @@ async def get_device_metrics(
         raise  # middleware maps AdapterReadOnlyError->403, ConfirmationRequired->409, conn/auth->502/503
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Controller error")
+        raise controller_unread(e) from e
     return _device_read_reply(metrics)
 
 

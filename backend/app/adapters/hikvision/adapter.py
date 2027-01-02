@@ -153,12 +153,12 @@ def _enforce_read_only(*, force: bool, action: str) -> None:
 
     Centralised so the message + behaviour stay in sync across the write methods on
     this adapter. Every device action is refused, live ones too (PTZ moves and
-    presets, patrols, two-way audio: owner, 2026-12-12); they used to pass with
+    presets, patrols, two-way audio: decided 2026-12-12); they used to pass with
     ``force=True``, which never lifts read-only mode.
     """
     if action in ("PTZ stop", "stop patrol"):
-        # The live actions read-only mode lets through: a stop ends a move (owner,
-        # 2026-12-17 night) or a patrol (owner, 2026-12-18) started before the switch,
+        # The live actions read-only mode lets through: a stop ends a move (decided
+        # 2026-12-17 night) or a patrol (decided 2026-12-18) started before the switch,
         # and changes nothing lasting. Starting a patrol stays refused.
         return
     read_only = _is_adapter_read_only()
@@ -2604,7 +2604,7 @@ class HikvisionAdapter(BaseAdapter):
         LOCAL clock+offset, not UTC: sending ``Z`` times silently returns
         NO MATCHES (verified live on both lab NVRs). The same read measures the
         clock's error (recorder minus FreeSDN), which every recorded window here
-        allows for (:mod:`app.adapters.recorder_clock`; owner decision 2026-12-07).
+        allows for (:mod:`app.adapters.recorder_clock`; project decision 2026-12-07).
         It is read when a window is asked for; a reading under
         ``RECORDER_CLOCK_MAX_AGE_S`` old is reused, so the windows of one request
         move by the same amount. Unreadable: offset ``+00:00``, error not measured.
@@ -5543,7 +5543,7 @@ class HikvisionAdapter(BaseAdapter):
         """Stop a PTZ patrol.
 
         Ends the camera's motion: let through in read-only mode, as a PTZ stop is
-        (owner, 2026-12-18); starting one is refused there.
+        (decided 2026-12-18); starting one is refused there.
         """
         _enforce_read_only(force=force, action="stop patrol")
         if not self._connected or not self._client:

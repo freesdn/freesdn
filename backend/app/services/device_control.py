@@ -359,7 +359,7 @@ class DeviceControlService:
                 if request.action_type == ActionType.CAMERA_PTZ:
                     # Read-only mode refuses a PTZ move before the camera is connected to
                     # (the dispatcher checks again, for a switch during the session); a
-                    # stop alone goes through (owner, 2026-12-17 night).
+                    # stop alone goes through (decided 2026-12-17 night).
                     from app.adapters.apply_context import is_ptz_stop, refuse_live_action_now
 
                     if not is_ptz_stop((request.parameters or {}).get("command")):

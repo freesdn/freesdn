@@ -1450,6 +1450,7 @@ class AuditService:
                     "action",
                     "resource_type",
                     "resource_id",
+                    "resource_name",
                     "actor_id",
                     "actor_name",
                     "status",
@@ -1471,6 +1472,7 @@ class AuditService:
                         "resource_id": csv_safe(
                             str(entry.resource_id) if entry.resource_id is not None else ""
                         ),
+                        "resource_name": csv_safe(entry.resource_name or ""),
                         "actor_id": csv_safe(
                             str(entry.actor_id) if entry.actor_id is not None else ""
                         ),

@@ -30,6 +30,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
@@ -143,6 +144,8 @@ function ModuleRow({
     (m) => m.dependencies?.some((d) => d.module_id === module.id && !d.optional) && enabledModules.includes(m.id)
   ).length;
 
+  const missingNote = t('ModulesSettingsTab.row.missingDeps', { deps: missingDeps.map(d => d.module_id).join(', ') });
+
   // Badges rendered next to the module name (shared between the mobile card
   // and the desktop grid row).
   const nameBadges = (
@@ -151,7 +154,9 @@ function ModuleRow({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Shield className="h-3.5 w-3.5 text-info shrink-0" />
+              <TooltipStop role="img" aria-label={t('ModulesSettingsTab.row.coreModule')} className="shrink-0 rounded">
+                <Shield className="h-3.5 w-3.5 text-info" aria-hidden="true" />
+              </TooltipStop>
             </TooltipTrigger>
             <TooltipContent side="right"><p className="text-xs">{t('ModulesSettingsTab.row.coreModule')}</p></TooltipContent>
           </Tooltip>
@@ -170,10 +175,12 @@ function ModuleRow({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <AlertTriangle className="h-3.5 w-3.5 text-warning shrink-0" />
+              <TooltipStop role="img" aria-label={missingNote} className="shrink-0 rounded">
+                <AlertTriangle className="h-3.5 w-3.5 text-warning" aria-hidden="true" />
+              </TooltipStop>
             </TooltipTrigger>
             <TooltipContent side="right">
-              <p className="text-xs">{t('ModulesSettingsTab.row.missingDeps', { deps: missingDeps.map(d => d.module_id).join(', ') })}</p>
+              <p className="text-xs">{missingNote}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -187,14 +194,14 @@ function ModuleRow({
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0} className="inline-flex">
+          <TooltipStop className="inline-flex">
             <Switch
               checked={false}
               disabled
               aria-label={t('ModulesSettingsTab.row.comingSoonAria', 'Coming soon, not yet available')}
               className="scale-90"
             />
-          </span>
+          </TooltipStop>
         </TooltipTrigger>
         <TooltipContent side="left">
           <p className="text-xs">{t('ModulesSettingsTab.row.comingSoonTooltip', 'This module is a preview and cannot be enabled yet.')}</p>
@@ -218,7 +225,7 @@ function ModuleRow({
   return (
     <div
       className={cn('group border-b text-sm transition-colors cursor-pointer hover:bg-muted/50', PRESSABLE_FOCUS)}
-      {...opensPage(`/settings/modules/${module.id}`, () => onNavigate(module.id), { role: null })}
+      {...opensPage(`/settings/modules/${module.id}`, () => onNavigate(module.id), { role: 'group', label: module.name })}
     >
       {/* ── Card layout (narrow columns) ── */}
       <div className="@4xl:hidden flex items-start gap-3 p-4">

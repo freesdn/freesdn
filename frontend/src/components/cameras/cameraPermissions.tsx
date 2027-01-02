@@ -10,8 +10,8 @@
  * user cannot use is shown disabled with the reason, rather than left to fail
  * with a 403 (the shared DisabledReason wrapper carries the reason).
  *
- * Read-only mode (owner 2026-12-12, S6) refuses live camera control too: a PTZ move, going to a preset, starting a
- * patrol and two-way audio answer 403 adapter_read_only. Stopping a move or a patrol still goes through (owner
+ * Read-only mode (decided 2026-12-12, S6) refuses live camera control too: a PTZ move, going to a preset, starting a
+ * patrol and two-way audio answer 403 adapter_read_only. Stopping a move or a patrol still goes through (decided
  * 2026-12-17/18), so a camera is never left turning. `liveBlocked` is that state; Stop and Stop tour ignore it.
  */
 import { useMayRead, useMayWriteAt, useSiteAllows } from '@/components/auth/writeAccess';

@@ -3,7 +3,7 @@
 /**
  * The SNMP settings dialog edits what the router has. Until 2026-12-08 it opened blank and sent only non-empty
  * fields: a save switched SNMP off unless "Enable" was ticked again, and an emptied contact or location was left out,
- * so the router kept it while the dialog said saved (the main agent's lab recording on RouterOS 7.25). It now reads
+ * so the router kept it while the dialog said saved (our lab recording on RouterOS 7.25). It now reads
  * /snmp when it opens, fills the form from it, and sends an emptied contact or location as "" (which clears it).
  */
 import { beforeEach, expect, it, vi, type Mock } from 'vitest';

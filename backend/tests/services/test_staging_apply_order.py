@@ -157,6 +157,7 @@ _WITHIN = [
     ("proxmox.snapshot.rollback", "create", "before-update", "vmid", 100, 101),
     ("switch.port.enabled", "update", "aa:bb:cc:00:00:01", "port_index", 1, 2),
     ("switch.port.poe", "update", "aa:bb:cc:00:00:01", "port_index", 1, 2),
+    ("switch.port.bounce", "update", "aa:bb:cc:00:00:01", "port_index", 1, 2),
     ("unifi.clients.block", "update", "aa:bb:cc:00:00:02", "site", "default", "branch"),
     ("unifi.devices.set_port_poe", "update", "aa:bb:cc:00:00:01", "port_idx", 1, 2),
     ("unifi.radios.update", "update", "aa:bb:cc:00:00:03", "radio", "ng", "na"),

@@ -10,7 +10,8 @@ import pytest
 from sqlalchemy import select, text, update
 
 from app.adapters.unifi.client import UniFiClient
-from app.adapters.unifi.exceptions import UniFiAPIError
+from app.adapters.unifi.exceptions import UniFiAPIError, UniFiRateLimitError
+from app.core.login_backoff import LOGIN_LIMIT_WORDS
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller
 from app.models.devices import Device
@@ -98,13 +99,44 @@ async def test_a_console_that_takes_no_more_logins_is_named(inventory, monkeypat
         raise limited.value
 
     monkeypatch.setattr(discovery, "build_adapter_for_controller", failed_adapter)
+    event = AsyncMock()
+    monkeypatch.setattr(discovery, "publish_controller_event", event)
+    async with CelerySessionLocal() as db:
+        before = (await db.get(Controller, f.controller)).status
     outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert outcome["success"] is False
     async with CelerySessionLocal() as db:
-        shown = (await db.get(Controller, f.controller)).last_error
+        controller = await db.get(Controller, f.controller)
+        shown = controller.last_error
+        assert controller.status == before  # it says nothing about the connection (E1880)
+    assert "sync.failed" not in str(event.call_args_list).lower().replace("_", ".")
     assert "allows only a few logins per minute" in shown
     assert "The credentials are not the cause" in shown
     assert "192.0.2.35" not in shown
+
+
+@pytest.mark.parametrize("known", ["error", "unreachable"])
+async def test_a_login_limit_leaves_a_known_error_in_place(inventory, monkeypatch, known):
+    """The limit's words were stored over the reason, the next good check took them away,
+    and "Error" stood there without one (E1885)."""
+    f = inventory
+
+    def failed_adapter(*_args, **_kwargs):
+        raise UniFiRateLimitError(LOGIN_LIMIT_WORDS)
+
+    monkeypatch.setattr(discovery, "build_adapter_for_controller", failed_adapter)
+    async with CelerySessionLocal() as db:
+        await db.execute(
+            update(Controller)
+            .where(Controller.id == f.controller)
+            .values(status=known, last_error="The reason")
+        )
+        await db.commit()
+    outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert LOGIN_LIMIT_WORDS in outcome["error"]
+    async with CelerySessionLocal() as db:
+        controller = await db.get(Controller, f.controller)
+        assert (controller.status, controller.last_error) == (known, "The reason")
 
 
 @pytest.mark.asyncio

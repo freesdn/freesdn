@@ -79,6 +79,8 @@ beforeEach(() => {
   };
   document.cookie = 'freesdn_csrf=synthetic-csrf; path=/';
   api.defaults.adapter = async (config) => {
+    // Before the first request the page asks whose cookies these are.
+    if (config.url === '/auth/me') return { config, data: useAuthStore.getState().user, status: 200, statusText: 'OK', headers: {} } as AxiosResponse;
     const key = `${config.method?.toUpperCase()} ${config.url}`;
     requests.push(key);
     const handler = routes[key];
@@ -232,7 +234,7 @@ describe('Live view PTZ side panel', () => {
   });
 });
 
-describe('read-only mode (owner 2026-12-12 / 12-18): live control refused, Stop allowed', () => {
+describe('read-only mode (decided 2026-12-12 / 12-18): live control refused, Stop allowed', () => {
   afterEach(() => useUIStore.setState({ readOnlyMode: false }));
 
   it('blocks starting a patrol and says why, but Stop tour stays usable', async () => {

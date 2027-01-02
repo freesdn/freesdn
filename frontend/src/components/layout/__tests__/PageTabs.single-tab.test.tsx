@@ -15,7 +15,8 @@ it('shows no tab bar when there is only one tab to open', () => {
   render(<MemoryRouter><PageTabs basePath="/network/vlans" tabs={[tabs[0]!, { ...tabs[1]!, hidden: true }]} /></MemoryRouter>);
   expect(screen.queryByRole('tab')).not.toBeInTheDocument();
   expect(screen.getByText('list')).toBeInTheDocument();
-  expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-labelledby');
+  // The panel is a stop of the Tab key; without the strip it had no name.
+  expect(screen.getByRole('tabpanel', { name: 'VLANs' })).not.toHaveAttribute('aria-labelledby');
 });
 
 it('shows the tab bar as soon as there is a choice', () => {

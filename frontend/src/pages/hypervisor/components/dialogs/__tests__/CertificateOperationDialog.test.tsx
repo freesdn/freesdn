@@ -11,6 +11,9 @@ import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
 // Typing into the form takes more than the default 5 s on a loaded machine.
 vi.setConfig({ testTimeout: 20_000 });
+// Put together here, so that no scan takes the fixture for a real key.
+const pem = (name: string, body: string) => `-----BEGIN ${name}-----\n${body}\n-----END ${name}-----`;
+const CERT = pem('CERTIFICATE', 'public-certificate'), KEY = pem('PRIVATE KEY', 'private-key-fixture');
 vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewCertificate: vi.fn(), uploadCustomCertificate: vi.fn(), deleteCustomCertificate: vi.fn(), renewAcmeCertificate: vi.fn() } }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 type Action = 'upload' | 'delete' | 'renew';
@@ -25,8 +28,8 @@ function setup(action: Action = 'upload') {
   return { user: userEvent.setup(), ...renderWithProviders(<CertificateOperationDialog controllerId="controller" node="pve1" action={action} onClose={vi.fn()} onTracked={vi.fn()} />, { queryClient }) };
 }
 async function uploadReview(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(screen.getByLabelText('Certificate (PEM)'), 'public-certificate');
-  await user.type(screen.getByLabelText('Private key (PEM)'), 'private-key-fixture');
+  await user.click(screen.getByLabelText('Certificate (PEM)')); await user.paste(CERT);
+  await user.click(screen.getByLabelText('Private key (PEM)')); await user.paste(KEY);
   await user.click(screen.getByRole('button', { name: 'Validate and review' }));
   await screen.findByText('Validated candidate certificate');
 }
@@ -38,7 +41,7 @@ describe('certificate operation review', () => {
     expect(screen.getByText('Upload certificate · pve1')).toBeInTheDocument();
     await uploadReview(user);
     expect(screen.getByText(/^Overwrite: (Yes|No) · Restart: (Yes|No) · Early renewal: (Yes|No)$/)).toBeInTheDocument();
-    expect(screen.queryByDisplayValue('private-key-fixture')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue(/private-key-fixture/)).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain('private-key-fixture');
     expect(JSON.stringify(queryClient.getQueryCache().getAll())).not.toContain('private-key-fixture');
     const button = screen.getByRole('button', { name: 'Submit reviewed certificate change' });
@@ -47,7 +50,7 @@ describe('certificate operation review', () => {
     await user.click(button);
     expect((await screen.findByText(/^receipt$/)).parentElement).toHaveTextContent('Applied · receipt · Pending');
     expect(screen.getByText(/Acceptance does not prove activation/)).toBeInTheDocument();
-    expect(hypervisorApi.uploadCustomCertificate).toHaveBeenCalledWith('controller', 'pve1', expect.objectContaining({ key: 'private-key-fixture', certificates: 'public-certificate', expected_digest: 'a'.repeat(64), force: true, confirmed: true, request_id: expect.any(String) }));
+    expect(hypervisorApi.uploadCustomCertificate).toHaveBeenCalledWith('controller', 'pve1', expect.objectContaining({ key: KEY, certificates: CERT, expected_digest: 'a'.repeat(64), force: true, confirmed: true, request_id: expect.any(String) }));
     expect(button).toBeDisabled();
   });
   it('says the review failed on an answer that holds no review, instead of taking the page down', async () => {

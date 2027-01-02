@@ -132,6 +132,22 @@ async def test_the_reason_reaches_both_routes() -> None:
     assert (page.error_code, page.error) == ("CONFLICT", str(exc.value))
 
 
+async def test_an_address_of_the_other_ip_version_is_refused_with_its_reason() -> None:
+    """Lab 26.7 on 2027-01-01, an IPv6 source in an IPv4 rule: the new rule, the edit and
+    the block from Fabric were each answered like this, and nothing was written. What
+    pfSense does with it: test_pfsense_one_ip_version_a_rule.py."""
+    client = _client()
+    why = "Source address type should match selected TCP/IP protocol version."
+    _responds(client, {"result": "failed", "validations": {"rule.source_net": why}})
+
+    with pytest.raises(OPNsenseValidationError) as exc:
+        await client._request("POST", "/api/firewall/filter/addRule", force=True)
+
+    assert str(exc.value) == (
+        f"OPNsense refused: It did not accept the change. rule.source_net: {why}"
+    )
+
+
 async def test_a_refusal_without_a_reason_stays_a_plain_api_error() -> None:
     client = _client()
     _responds(client, {"result": "failed"})

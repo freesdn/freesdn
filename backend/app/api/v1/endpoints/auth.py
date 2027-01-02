@@ -1729,8 +1729,20 @@ async def refresh_token(
             detail="No refresh token provided",
         )
 
-    payload = await verify_token(raw_refresh, token_type="refresh")
+    from app.core.token_blacklist import claim_token_jti, noting_storage_failures
+
+    # A lookup that fails refuses the token like a revoked one. Said as 401, a restart of
+    # the database signed out every open page, with what was typed there (E1888).
+    not_now = HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="The sign-in cannot be checked right now. Try again in a moment.",
+        headers={"Retry-After": "5"},
+    )
+    with noting_storage_failures() as away:
+        payload = await verify_token(raw_refresh, token_type="refresh")
     if payload is None:
+        if away:
+            raise not_now
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",
@@ -1741,13 +1753,14 @@ async def refresh_token(
     # requests presenting the SAME refresh token can't both pass and both mint
     # a fresh pair (which would orphan a per-device session row and defeat
     # targeted revocation). Exactly one caller wins the claim; the loser 401s.
-    from app.core.token_blacklist import claim_token_jti
-
     old_jti = payload.get("jti")
     old_exp = payload.get("exp")
     if old_jti and old_exp:
-        claimed = await claim_token_jti(old_jti, old_exp)
+        with noting_storage_failures() as away:
+            claimed = await claim_token_jti(old_jti, old_exp)
         if not claimed:
+            if away:
+                raise not_now
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Refresh token has already been used",

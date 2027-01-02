@@ -8,7 +8,7 @@ Nothing recorded whose they were, so they cannot be told from a real platform
 provider. This revision marks every provider with no organization that exists at the
 upgrade, in the column ``core.notification_providers.owner_check_pending``. A marked
 provider keeps working; a super administrator confirms it as a platform provider or
-removes it (owner decision 2026-12-20, SORT row 50). Providers added later are not
+removes it (project decision 2026-12-20, SORT row 50). Providers added later are not
 marked.
 
 Downgrade drops the column; the code before this revision never reads it.

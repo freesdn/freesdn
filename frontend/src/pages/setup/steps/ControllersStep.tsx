@@ -22,6 +22,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { vendorLabel } from '@/components/ui/type-badge';
+import { useInlineFormFocus } from '@/hooks/useInlineFormFocus';
 import { 
   Loader2, 
   Network,
@@ -119,6 +120,10 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
       void loadTypes();
     }
   }, [availableControllerTypes, loadTypes]);
+
+  // Opening the form took its button away, and the keyboard focus with it; the same for its second step.
+  const addRef = useRef<HTMLButtonElement>(null);
+  const formRef = useInlineFormFocus<HTMLDivElement>(showForm && formStep, addRef);
 
   const openForm = () => {
     setShowForm(true);
@@ -396,7 +401,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
 
       {/* Add Controller Form */}
       {showForm ? (
-        <Card>
+        <Card ref={formRef}>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               {formStep === 'connection' ? (
@@ -771,7 +776,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                 ? t('ControllersStep.empty.addAnother')
                 : t('ControllersStep.empty.none')}
             </p>
-            <Button onClick={openForm}>
+            <Button ref={addRef} onClick={openForm}>
               <Plus className="mr-2 h-4 w-4" />
               {t('ControllersStep.actions.addController')}
             </Button>

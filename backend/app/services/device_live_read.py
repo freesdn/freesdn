@@ -19,6 +19,10 @@ whatever a scheduled sync or another user was doing to the box. Now each read:
    ``DEVICE_UI_READ_MAX_WAIT_SECONDS`` in all, then answers 503 with
    ``Retry-After`` instead of piling a request onto the busy device.
 
+An answer that was read before FreeSDN last sent something to the device is never
+served: the page would show the state before the change that was just made. It
+waits like one with nothing remembered.
+
 Responses only GAIN fields (``as_of``, ``cached``, ``cache_reason``); nothing
 is renamed or removed. A non-dict answer is passed through unchanged.
 
@@ -38,6 +42,8 @@ handful of shared helpers that build the device's client. Those helpers call
 request: the turn is held until the endpoint has produced its response, the
 response is remembered (redacted, at most 1 MB, 200 JSON only), and a busy
 device is answered with the last response for that same URL and caller scope.
+These pages do not say how old it is, so one older than
+``SHOWN_AT_ONCE_SECONDS`` comes only when the whole wait was in vain.
 Besides the three body fields (added to a JSON object response that does not
 already use those names), every such response carries ``X-FreeSDN-As-Of``,
 ``X-FreeSDN-Cached`` and, when cached, ``X-FreeSDN-Cache-Reason``, so list
@@ -51,7 +57,7 @@ import contextvars
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -59,7 +65,7 @@ from urllib.parse import parse_qsl
 
 from fastapi import HTTPException
 
-from app.core.device_slot import API_TTL_SECONDS, SHARED, SlotLease, device_slots
+from app.core.device_slot import API_TTL_SECONDS, SHARED, SlotLease, changed_at, device_slots
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -69,6 +75,8 @@ logger = logging.getLogger(__name__)
 _CACHE_PREFIX = "freesdn:liveread:"
 #: Answers larger than this are not remembered (a firewall log, a huge rule set).
 _MAX_CACHED_BYTES = 1_000_000
+#: One round of the device sync: up to this age an answer is served after the short wait.
+SHOWN_AT_ONCE_SECONDS = 15 * 60
 
 #: Response headers stating when the answer was read from the device.
 AS_OF_HEADER = "X-FreeSDN-As-Of"
@@ -159,12 +167,13 @@ def _redis() -> Any:
 #: diagnostic output. That text is free form (a log line can carry a password
 #: in a sentence no redactor recognises), so it is never remembered: a busy
 #: device answers 503 instead of an old copy.
-_RAW_BODY_SEGMENTS = frozenset({"log", "logs", "diagnostics"})
+_RAW_BODY_SEGMENTS = frozenset({"log", "logs", "syslog", "diagnostics"})
 
 
 def is_raw_body_path(path: str) -> bool:
     """True for a GET path whose answer is a raw log or diagnostic body."""
-    return any(segment in _RAW_BODY_SEGMENTS for segment in path.lower().split("/"))
+    # Without the blanks at its ends: the router takes "log" with a line break after it.
+    return any(segment.strip() in _RAW_BODY_SEGMENTS for segment in path.lower().split("/"))
 
 
 def _for_cache(data: Any) -> Any:
@@ -188,14 +197,23 @@ def _store_sync(key: str, data: dict[str, Any], as_of: str) -> None:
     _redis().set(key, body, ex=int(_settings().DEVICE_UI_READ_CACHE_SECONDS))
 
 
-def _load_sync(key: str) -> dict[str, Any] | None:
+def _age(as_of: str) -> float:
+    """Seconds since an answer was read."""
+    return (datetime.now(UTC) - datetime.fromisoformat(as_of)).total_seconds()
+
+
+def _before_a_change(as_of: str, devices: Iterable[str]) -> bool:
+    return datetime.fromisoformat(as_of).timestamp() <= changed_at(devices)
+
+
+def _load_sync(key: str, slot_key: str) -> dict[str, Any] | None:
     raw = _redis().get(key)
     if not raw:
         return None
     data = json.loads(raw)
     if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
         return None
-    return data
+    return None if _before_a_change(str(data.get("as_of")), [slot_key]) else data
 
 
 async def _store(key: str, data: Any, as_of: str) -> None:
@@ -207,9 +225,9 @@ async def _store(key: str, data: Any, as_of: str) -> None:
         logger.debug("live-read cache store failed for %s", key, exc_info=True)
 
 
-async def _load(key: str) -> dict[str, Any] | None:
+async def _load(key: str, slot_key: str) -> dict[str, Any] | None:
     try:
-        return await asyncio.to_thread(_load_sync, key)
+        return await asyncio.to_thread(_load_sync, key, slot_key)
     except Exception:  # noqa: BLE001
         logger.debug("live-read cache load failed for %s", key, exc_info=True)
         return None
@@ -280,7 +298,7 @@ async def take_turn(slot_key: str, cache_key: str | None) -> None:
         slot_key, turn.holder, mode=SHARED, wait=wait, ttl=API_TTL_SECONDS
     )
     if lease is None:
-        remembered = await _load(cache_key) if cache_key is not None else None
+        remembered = await _load(cache_key, slot_key) if cache_key is not None else None
         if remembered is not None:
             raise _ServeRemembered(remembered["data"], str(remembered.get("as_of")))
         rest = max(0.0, float(conf.DEVICE_UI_READ_MAX_WAIT_SECONDS) - wait)
@@ -299,6 +317,7 @@ async def run_read(holder: str, read: Callable[[], Awaitable[Any]]) -> Any:
     try:
         try:
             data = await read()
+            as_of = _now_iso()  # while the turn is held: no change is older than the answer
         except _ServeRemembered as hit:
             _observe(hit.as_of, cached=True, reason="device_busy")
             return stamp(hit.data, hit.as_of, cached=True, reason="device_busy")
@@ -312,7 +331,6 @@ async def run_read(holder: str, read: Callable[[], Awaitable[Any]]) -> Any:
         # The read never reached the device (it answered from its own short
         # cache, or failed before connecting): there is no read time to state.
         return data
-    as_of = _now_iso()
     if turn.cache_key is not None:
         await _store(turn.cache_key, data, as_of)
     _observe(as_of, cached=False)
@@ -361,6 +379,9 @@ class _RequestRead:
     query: str
     #: Device slots this request holds, by slot key.
     leases: dict[str, SlotLease] = field(default_factory=dict)
+    #: Every device this request took a turn at, and when the last turn ended.
+    devices: list[str] = field(default_factory=list)
+    read_at: str = ""
     #: ``take_device_turn`` ran (the response is a live read of a device).
     taken: bool = False
     #: A helper asked for this request's answer never to be served later.
@@ -443,18 +464,22 @@ async def take_device_turn(slot_key: str) -> None:
         slot_key, holder, mode=SHARED, wait=wait, ttl=API_TTL_SECONDS
     )
     if lease is None:
-        if request.cacheable:
-            remembered = await _load_response(key)
-            if remembered is not None:
-                raise _ServeRememberedResponse(
-                    remembered["body"], str(remembered["as_of"]), remembered.get("site")
-                )
+        remembered = await _load_response(key, slot_key) if request.cacheable else None
+        last = (
+            _ServeRememberedResponse(
+                remembered["body"], str(remembered["as_of"]), remembered.get("site")
+            )
+            if remembered is not None
+            else None
+        )
+        if last is not None and _age(last.as_of) <= SHOWN_AT_ONCE_SECONDS:
+            raise last
         rest = max(0.0, float(conf.DEVICE_UI_READ_MAX_WAIT_SECONDS) - wait)
         lease = await device_slots.acquire(
             slot_key, holder, mode=SHARED, wait=rest, ttl=API_TTL_SECONDS
         )
         if lease is None:
-            raise _StillBusy(await device_slots.abusy_reason(slot_key))
+            raise last or _StillBusy(await device_slots.abusy_reason(slot_key))
     if request.finished or slot_key in request.leases:
         # The response went out while this turn was being waited for (a
         # background step of the request), or a concurrent read in this request
@@ -462,36 +487,44 @@ async def take_device_turn(slot_key: str) -> None:
         await device_slots.arelease(lease)
         return
     request.leases[slot_key] = lease
+    request.devices.append(slot_key)
     request.taken = True
 
 
-def _store_response_sync(key: str, body: Any, as_of: str, site: str | None) -> None:
-    raw = json.dumps({"as_of": as_of, "site": site, "body": _for_cache(body)}, default=str)
+def _store_response_sync(
+    key: str, body: Any, as_of: str, site: str | None, devices: list[str]
+) -> None:
+    raw = json.dumps(
+        {"as_of": as_of, "site": site, "devices": devices, "body": _for_cache(body)}, default=str
+    )
     if len(raw) > _MAX_CACHED_BYTES:
         return
     _redis().set(key, raw, ex=int(_settings().DEVICE_UI_READ_CACHE_SECONDS))
 
 
-def _load_response_sync(key: str) -> dict[str, Any] | None:
+def _load_response_sync(key: str, slot_key: str) -> dict[str, Any] | None:
     raw = _redis().get(key)
     if not raw:
         return None
     data = json.loads(raw)
     if not isinstance(data, dict) or "body" not in data or not data.get("as_of"):
         return None
-    return data
+    devices = {slot_key, *(data.get("devices") or ())}
+    return None if _before_a_change(str(data["as_of"]), devices) else data
 
 
-async def _store_response(key: str, body: Any, as_of: str, site: str | None) -> None:
+async def _store_response(
+    key: str, body: Any, as_of: str, site: str | None, devices: list[str]
+) -> None:
     try:
-        await asyncio.to_thread(_store_response_sync, key, body, as_of, site)
+        await asyncio.to_thread(_store_response_sync, key, body, as_of, site, devices)
     except Exception:  # noqa: BLE001 - a lost entry only costs a later live read
         logger.debug("live-read response store failed for %s", key, exc_info=True)
 
 
-async def _load_response(key: str) -> dict[str, Any] | None:
+async def _load_response(key: str, slot_key: str) -> dict[str, Any] | None:
     try:
-        return await asyncio.to_thread(_load_response_sync, key)
+        return await asyncio.to_thread(_load_response_sync, key, slot_key)
     except Exception:  # noqa: BLE001
         logger.debug("live-read response load failed for %s", key, exc_info=True)
         return None
@@ -578,7 +611,7 @@ class DeviceReadTurnMiddleware:
         async def send_wrapper(message: Message) -> None:
             nonlocal held_start
             if message["type"] == "http.response.start":
-                request.finished = True
+                request.finished, request.read_at = True, _now_iso()
                 await _release_all(request)
                 headers = list(message.get("headers", []))
                 content_type = _header(headers, b"content-type") or b""
@@ -631,7 +664,7 @@ class DeviceReadTurnMiddleware:
 
     @staticmethod
     async def _send_live(request: _RequestRead, start: Message, raw: bytes, send: Send) -> None:
-        as_of = _now_iso()
+        as_of = request.read_at
         # A gateway read inside this request may have answered from its cache:
         # then this response is not a fresh read and is not remembered as one.
         fresh = not any(o[1] for o in request.observations)
@@ -645,7 +678,11 @@ class DeviceReadTurnMiddleware:
             if request.cacheable and fresh:
                 site = _header(headers, SITE_HEADER.lower().encode())
                 await _store_response(
-                    request.cache_key(), body, as_of, site.decode() if site else None
+                    request.cache_key(),
+                    body,
+                    as_of,
+                    site.decode() if site else None,
+                    request.devices,
                 )
             stamped = _stamp_body(body, as_of, cached=False, reason=None)
             if stamped is not body:

@@ -84,6 +84,7 @@ import { formatLocale } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { changedDescription } from '@/lib/changedDescription';
+import { jsonProblem } from '@/lib/jsonText';
 import { storageFieldLabel, storageFieldPlaceholder, storageTypeDescription, storageTypeName } from './storageText';
 
 // ─── Icon map for storage types ─────────────────────────────────────────────
@@ -217,6 +218,10 @@ function needsLoginAgain(config: Record<string, string | undefined>, fields: Sto
 /** Build the schema with mode-aware required-field validation, for the type that is selected at submit time. */
 function storageSchemaForMode(mode: 'create' | 'edit', fieldsOf: (type: string) => StorageTypeField[], t: TFunction) {
   return buildStorageFormSchema(t).superRefine((data, ctx) => {
+    // The key file of a Google service account. The server says "not valid JSON" at most, not where.
+    const pasted = data.config.credentials_json;
+    const problem = pasted?.trim() && fieldsOf(data.storage_type).some((f) => f.name === 'credentials_json') ? jsonProblem(pasted, 'object') : undefined;
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', 'credentials_json'], message: problem });
     if (mode === 'edit') return; // edit: required fields can be left blank to keep existing
     for (const field of fieldsOf(data.storage_type)) {
       if (!field.required) continue;
@@ -885,7 +890,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
           <div className="space-y-3 py-2">
             <div className="flex items-center justify-between text-sm">
               <span className="text-muted-foreground">{t('StorageLocationsPage.testResult.status')}</span>
-              <Badge variant={testResult?.success ? 'default' : 'destructive'}>
+              <Badge variant={testResult?.success ? 'success' : 'destructive'}>
                 {testResult?.success
                   ? t('StorageLocationsPage.testResult.success')
                   : t('StorageLocationsPage.testResult.failed')}

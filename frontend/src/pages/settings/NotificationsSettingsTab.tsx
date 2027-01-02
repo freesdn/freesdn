@@ -44,6 +44,8 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useAuthStore } from '@/stores/authStore';
+import { formatDateTime } from '@/lib/formatLocale';
+import { browserZone } from '@/lib/timezones';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
@@ -146,6 +148,9 @@ function SettingRow({
 }
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+
+/** An hour in UTC as today's time on the reader's clock. */
+const utcHourHere = (hour: number) => formatDateTime(new Date(new Date().setUTCHours(hour, 0, 0, 0)), 'timeShort');
 
 function HourSelect({ label, value, onChange }: { label: string; value: number; onChange: (hour: number) => void }) {
   return (
@@ -406,6 +411,11 @@ function PreferencesSection() {
             <HourSelect label={t('NotificationsSettingsTab.quietHours.endTime')} value={draft.end} onChange={(end) => change({ end })} />
             {draft.start === draft.end && (
               <p role="status" className="text-xs text-warning sm:col-span-2">{t('NotificationsSettingsTab.quietHours.sameHour')}</p>
+            )}
+            {draft.start !== draft.end && (
+              <p className="text-xs text-muted-foreground sm:col-span-2">
+                {t('NotificationsSettingsTab.quietHours.yours', { start: utcHourHere(draft.start), end: utcHourHere(draft.end), zone: browserZone() })}
+              </p>
             )}
           </div>
         )}

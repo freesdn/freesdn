@@ -242,7 +242,7 @@ export function RecordedHlsPlayer({
     />
   );
   if (!clockNote) return player;
-  // The recorder's clock correction stays on the video, never silent (owner decision 2026-12-07).
+  // The recorder's clock correction stays on the video, never silent (project decision 2026-12-07).
   return (
     <div className={cn('relative', className)}>
       {player}

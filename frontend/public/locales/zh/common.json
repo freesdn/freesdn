@@ -1,4 +1,54 @@
 {
+  "intake": {
+    "file": {
+      "type": "“{{name}}”不适用于此处。请选择{{takes}}。",
+      "empty": "“{{name}}”是空文件。请选择其他文件。",
+      "tooBig": "“{{name}}”的大小为 {{size}}。服务器在此处最多接受 {{max}}。",
+      "encoding": "“{{name}}”不是以 UTF-8 文本保存的。请重新保存为 UTF-8，或重新导出。",
+      "zip": "ZIP 文件 (.zip)",
+      "vault": "完整备份 (.fsdnvault)",
+      "config": "配置快照 (.fsdn) 或“导出”生成的 JSON 文件 (.json、.json.gz)"
+    },
+    "json": {
+      "at": "第 {{line}} 行，第 {{column}} 个字符：{{why}}",
+      "empty": "还没有文本。",
+      "cut": "文本在中间就结束了，缺少结尾。",
+      "quotes": "此处只能使用英文直双引号 (\")。编辑器换成了其他引号。",
+      "name": "此处应为双引号中的名称。",
+      "colon": "名称后缺少冒号。",
+      "comma": "此处之前缺少逗号。",
+      "extraComma": "这个逗号后面没有内容。请将其删除。",
+      "value": "这不是有效的值。文本需要双引号；不带引号的只能是数字、true、false 和 null。",
+      "lineBreak": "这段文本在本行没有结束的引号。",
+      "backslash": "文本中的反斜杠要写两次 (\\\\)。",
+      "number": "这个数字太长，会被四舍五入。请将其放在双引号中。",
+      "huge": "这个数字太大，无法发送。",
+      "comment": "不允许使用注释。",
+      "hidden": "有一个不可见字符，例如来自网页的特殊空格。请重新输入空格。",
+      "after": "文本在此处之前已经完整。请删除其余部分。",
+      "twice": "这个名称第二次出现。两者只会保留一个。",
+      "deep": "嵌套层数太多。",
+      "notObject": "文本必须以 { 开头，以 } 结尾。",
+      "notList": "文本必须以 [ 开头，以 ] 结尾。"
+    },
+    "pem": {
+      "privateHere": "这段文本包含私钥。私钥不应放在这里：请将其删除。",
+      "publicHere": "这是公钥。此处需要私钥。",
+      "certificateHere": "这是证书。此处需要私钥。",
+      "putty": "这是 PuTTY 密钥 (.ppk)。请在 PuTTYgen 中将其导出为 OpenSSH 密钥，然后粘贴。",
+      "noBegin": "这不是证书。证书必须以 -----BEGIN CERTIFICATE----- 开头。",
+      "noKeyBegin": "这不是私钥。其第一行必须以 PRIVATE KEY----- 结尾。",
+      "cut": "文本被截断：缺少最后一行 -----END …-----。",
+      "notPublic": "这不是公钥列表。每行一个公钥，例如 ssh-ed25519 AAAA…"
+    },
+    "tooLong": "文本有 {{length}} 个字符。最多允许 {{max}} 个。",
+    "missing": "请填写此字段。",
+    "changed": "您选择“{{name}}”之后，它被修改或移动了。请重新选择。",
+    "lost": "服务器回复之前连接已断开。文件可能已经到达：再次发送之前，请先查看列表。",
+    "firmware": "固件映像",
+    "stopped": "上传已停止",
+    "stoppedHint": "如果文件已经到达，它会在列表中。"
+  },
   "LostAuthorBadge": {
     "badge": "作者已失去权限",
     "explain": "创建或最后保存它的人已无权更改它，但它仍照常运行。重新保存，或关闭后再打开，此提示即消失。"
@@ -26,6 +76,8 @@
   "nameCreated": "已创建“{{name}}”",
   "nameDeleted": "已删除“{{name}}”",
   "exportDone": "导出文件已下载",
+  "exportFailed": "导出失败",
+  "exportEmpty": "没有符合筛选条件的行，因此未保存文件。",
   "reviewSent": "评价已提交",
   "delete": "删除",
   "edit": "编辑",
@@ -299,8 +351,8 @@
   "expandRow": "展开行",
   "collapseRow": "折叠行",
   "displayOptions": "显示选项",
-  "muteAlertSound": "静音警报声",
-  "unmuteAlertSound": "开启警报声",
+  "muteAlertSound": "静音告警声",
+  "unmuteAlertSound": "开启告警声",
   "hangUp": "挂断",
   "details": "详情",
   "settings": "设置",
@@ -535,7 +587,7 @@
     },
     "lineCrossing": {
       "enableLabel": "启用越线侦测",
-      "enableDescription": "当物体越过虚拟边界线时发出警报。",
+      "enableDescription": "当物体越过虚拟边界线时发出告警。",
       "noRules": "此摄像头未配置任何规则。",
       "rule": "规则 {{id}}",
       "addRule": "添加绊线",
@@ -851,7 +903,7 @@
     },
     "port": {
       "omada": "端口：Omada 软件控制器为 8043，OC200 等硬件控制器为 443",
-      "unifi": "端口：自行部署的 UniFi Network Application 为 8443，UDM 或 Cloud Key 等 UniFi 主机为 443"
+      "unifi": "端口：自行部署的 UniFi Network Application 为 8443，UDM 或 Cloud Key 等 UniFi 控制台为 443"
     }
   },
   "ConnectionReason": {
@@ -876,7 +928,7 @@
     "proxmox": "Proxmox 返回了错误。",
     "proxmoxStatus": "Proxmox 返回了错误（HTTP {{status}}）。",
     "loginLimit": "该控制台每分钟只允许少量登录，因此 FreeSDN 会等待一段时间再登录。这与您的登录信息无关。",
-    "defaultUser": "未输入用户名，因此测试以 \"{{user}}\" 登录。如果 AMI 和网页使用其他用户，请输入该用户。",
+    "defaultUser": "未输入用户名，因此测试以“{{user}}”登录。如果 AMI 和网页使用其他用户，请输入该用户。",
     "certificate": "设备的证书未被接受：{{reason}}。请在设备上安装受信任的证书，或为该设备关闭证书验证。",
     "certificateReason": {
       "issuer": "颁发者未知",
@@ -968,7 +1020,7 @@
       "useLabel": "使用 SSL/TLS",
       "useHelper": "通过 HTTPS 连接",
       "verifyLabel": "验证 SSL 证书",
-      "verifyHelper": "对于自签名证书请禁用"
+      "verifyHelper": "仅当设备使用自签名证书时才关闭。关闭后，FreeSDN 无法确认连接的确实是该设备。"
     },
     "test": {
       "title": "连接测试",
@@ -1263,7 +1315,7 @@
       "onWall": "已在墙上"
     },
     "footer": {
-      "dragHint": "将摄像头拖到电视墙单元格"
+      "dragHint": "将摄像头拖到画面上，或在画面的菜单中选择"
     }
   },
   "QuickActions": {
@@ -1326,6 +1378,14 @@
       "message": "只读模式已开启，此更改将被拒绝。",
       "link": "在设置中关闭"
     }
+  },
+  "ServerBand": {
+    "away": "自 {{time}} 起无法连接服务器。您看到的是之前的内容。服务器响应后会立即重新读取。",
+    "tryNow": "立即重试",
+    "updated": "FreeSDN 已更新。请重新加载页面以使用新版本。",
+    "reload": "重新加载页面",
+    "otherPerson": "另一个人已在此浏览器中登录，因此本页面已重新加载。未保存的文字已丢失。",
+    "understood": "知道了"
   },
   "UnsavedEdits": {
     "title": "离开此页面？",
@@ -1790,6 +1850,7 @@
       "err": "错误",
       "live": "实时",
       "rec": "录制",
+      "pictureFrom": "{{time}} 的画面",
       "snapshotUnavailable": "快照不可用",
       "liveLimit": "已达到实时上限（{{count}}）",
       "liveLimitHint": "最多同时实时播放 {{count}} 个画面。请切换到快照查看此摄像头。"
@@ -1804,7 +1865,7 @@
       "replayLast5min": "回放最近 5 分钟",
       "openLiveView": "打开实时视图",
       "openDetailPage": "打开详情页",
-      "removeFromWall": "从墙面移除"
+      "removeFromWall": "从摄像头墙移除"
     }
   },
   "DeleteControllerDialog": {
@@ -1913,6 +1974,18 @@
   "DetailSheet": {
     "srTitle": "详情"
   },
+  "timeZone": "时区",
+  "TimeZoneNote": {
+    "yours": "时间按您的时区 {{zone}} 显示。",
+    "utc": "时间为 UTC。UTC {{utc}} 在您的时区 {{zone}} 是 {{time}}。"
+  },
+  "LocalTimeInput": {
+    "twice": "当晚时钟回拨，因此这个时间会出现两次。",
+    "which": "选择哪一次",
+    "first": "第一次，{{time}}",
+    "second": "第二次，{{time}}",
+    "never": "当晚时钟拨快，因此这个时间不存在，将使用 {{time}}。"
+  },
   "AgentSchedulesPanel": {
     "title": "计划扫描",
     "selectSite": "选择一个站点以管理扫描计划。",
@@ -1935,8 +2008,8 @@
       "hourly": "每小时",
       "every4h": "每 4 小时",
       "every6h": "每 6 小时",
-      "daily0200": "每天 02:00",
-      "weeklySun0200": "每周 (周日 02:00)"
+      "daily0200": "每天 02:00 UTC",
+      "weeklySun0200": "每周 (周日 02:00 UTC)"
     },
     "relative": {
       "never": "从未",
@@ -1976,7 +2049,7 @@
       "name": "名称",
       "namePlaceholder": "例如 nightly-quick",
       "scanType": "扫描类型",
-      "cron": "Cron (预设或自定义)",
+      "cron": "Cron (预设或自定义，UTC)",
       "cronPlaceholder": "或自定义 5 字段 cron…",
       "targets": "目标 (CIDR/IP，每行一个)"
     },
@@ -1989,7 +2062,7 @@
     },
     "columns": {
       "name": "名称",
-      "cron": "Cron",
+      "cron": "Cron (UTC)",
       "type": "类型",
       "targets": "目标",
       "lastFired": "上次触发"
@@ -2023,6 +2096,7 @@
       "gotoPreset1Named": "转到预置位 1（{{name}}）",
       "noPreset1": "此摄像头没有预置位 1，无处可转。",
       "failed": "摄像头未移动：{{reason}}",
+      "none": "此摄像头报告没有 PTZ 控制，因此无法在此处移动摄像头。",
       "stopFailed": "摄像头未确认停止命令，可能仍在移动。请再次点击“停止”。"
     },
     "presets": {
@@ -2102,6 +2176,8 @@
       "requestAccess": "申请访问"
     },
     "notices": {
+      "serverNotTold": "服务器没有响应，因此您仅在此浏览器中退出了登录。如果是共用的计算机，请在服务器恢复后重新登录并再次退出。",
+      "sessionEnded": "您的登录已结束，未保存的文字已丢失。请重新登录。",
       "tooManyWrong": "错误的密码或验证码次数过多。您已在所有设备上退出登录，API 密钥已吊销。请重新登录。",
       "passwordChanged": "您的密码已更改，API 密钥已吊销。请使用新密码登录。",
       "mfaEnabled": "双因素认证已启用。请重新登录，届时会要求您输入验证码。",
@@ -2129,7 +2205,7 @@
       "webhookLabel": "Webhook URL"
     },
     "lastAlert": {
-      "title": "上次已发送告警",
+      "title": "上次发送的告警",
       "detail": "{{timestamp}}。代理重新连接后将重置。"
     },
     "actions": {
@@ -2165,7 +2241,7 @@
     }
   },
   "NetworkHealthWidget": {
-    "notMeasured": "延迟、丢包率、吞吐量和可用性需要主动测量，此视图尚未采集。FreeSDN 宁可不显示，也不给出估算值。",
+    "notMeasured": "延迟、丢包率、吞吐量和可用率需要主动测量，此视图尚未采集。FreeSDN 宁可不显示，也不给出估算值。",
     "metrics": {
       "latency": "延迟",
       "packetLoss": "丢包率"
@@ -2176,10 +2252,11 @@
       "upload": "上传"
     },
     "uptime": {
-      "title": "运行时间"
+      "title": "可用率"
     }
   },
   "RecordingSchedulePanel": {
+    "ownClock": "时间以录像设备自身的时钟为准。",
     "title": "录像计划",
     "managedByNvr": "此 NVR 的录像由设备自行管理，无法通过 API 获取按通道的录像计划。请直接在 NVR 上配置录像计划。",
     "status": {
@@ -2462,15 +2539,15 @@
       "mainStream": "主码流（HD）"
     },
     "alertSound": {
-      "mute": "静音警报声",
-      "enable": "启用警报声"
+      "mute": "静音告警声",
+      "enable": "启用告警声"
     },
     "refresh": {
       "title": "立即刷新快照",
       "ariaLabel": "刷新快照"
     },
     "popOut": {
-      "title": "弹出视频墙",
+      "title": "弹出摄像头墙",
       "tooltip": "在新窗口中弹出"
     },
     "fullscreen": {
@@ -2586,6 +2663,14 @@
     "offline": "摄像头离线，无法读取其巡航。"
   },
   "ErrorBoundary": {
+    "waiting": {
+      "title": "正在等待服务器",
+      "description": "无法加载此页面。服务器响应后会自动打开。"
+    },
+    "missing": {
+      "title": "无法加载此页面",
+      "description": "服务器没有提供此页面需要的文件。请刷新页面重试。"
+    },
     "root": {
       "badge": "错误",
       "title": "出错了",
@@ -2753,7 +2838,7 @@
     "create_backup": "创建备份",
     "restart_service": "重启服务",
     "block_client": "阻止客户端",
-    "unblock_client": "取消阻止客户端",
+    "unblock_client": "解除阻止客户端",
     "forget_client": "忘记客户端",
     "set_port_poe": "设置端口 PoE",
     "update_port_override": "更改端口",
@@ -2905,8 +2990,8 @@
     }
   },
   "CommandPalette": {
-    "searchPlaceholder": "输入命令或搜索…",
-    "noResults": "未找到结果。",
+    "searchPlaceholder": "搜索页面和命令…",
+    "noResults": "没有匹配的页面或命令。要查找设备，请在“设备”页面上搜索。",
     "groups": {
       "recent": "最近",
       "actions": "操作",
@@ -2972,7 +3057,7 @@
     "descriptions": {
       "siteImmutable": "创建后无法更改站点",
       "useSsl": "使用 HTTPS 连接",
-      "verifySsl": "对自签名证书禁用此项",
+      "verifySsl": "仅当设备使用自签名证书时才关闭。关闭后，FreeSDN 无法确认连接的确实是该设备。",
       "syncEnabled": "自动同步设备",
       "isActive": "禁用以暂停所有操作"
     },
@@ -3566,7 +3651,7 @@
     "notMeasured": "尚未测量录像机的时钟；显示的是录像机自己的时间。",
     "holdWindow": "按录像机时钟：{{window}}（偏移 {{amount}}）",
     "daylightUnread": "无法读取录像机的夏令时设置。上次调整时钟之前的录像可能相差一小时：请核对画面中的时钟。",
-    "shownTwice": "录像机的时钟在当晚被拨慢。该片段可能还包含前后同一小时的录像。"
+    "shownTwice": "录像机的时钟在当晚被往回拨，同一时段出现了两次。该片段可能还包含另一次的录像。"
   },
   "IntegerInput": {
     "range": "请输入 {{min}} 到 {{max}} 之间的整数。",
@@ -3579,7 +3664,8 @@
     "decimal": "请输入数字。"
   },
   "ListCapNote": {
-    "partial": "显示 {{total}} 条中的 {{shown}} 条。此处的搜索和计数仅涵盖显示的行。"
+    "partial": "显示 {{total}} 条中的 {{shown}} 条。此处的搜索和计数仅涵盖显示的行。",
+    "first": "显示前 {{shown}} 条，可能还有更多。此处的搜索和计数仅涵盖显示的行。"
   },
   "moduleNames": {
     "access_control": "门禁控制",

@@ -104,7 +104,7 @@ import { relativeTime } from '@/lib/relativeTime';
 import { securityEventText, humanizeValue } from '@/lib/statusText';
 import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { ObjectView } from '@/components/object-view/ObjectView';
@@ -325,7 +325,11 @@ export default function AlertsPage() {
         alertRulesApi.listAlerts({ limit: LIST_LIMIT, status: 'firing', ...site }),
       ]);
       const seen = new Set(newest.data.alerts.map((a) => a.id));
-      return { alerts: [...newest.data.alerts, ...firing.data.alerts.filter((a) => !seen.has(a.id))], total: newest.data.total };
+      return {
+        alerts: [...newest.data.alerts, ...firing.data.alerts.filter((a) => !seen.has(a.id))],
+        total: newest.data.total,
+        firingCut: firing.data.total > firing.data.alerts.length,
+      };
     },
     staleTime: 15_000,
     refetchInterval: 30_000,
@@ -523,8 +527,6 @@ export default function AlertsPage() {
 
   // ── Stats ──
 
-  const totalActive = unifiedAlerts.filter((a) => isActiveStatus(a.status)).length;
-  const totalCritical = unifiedAlerts.filter((a) => a.severity === 'critical' && isActiveStatus(a.status)).length;
   const firingRuleAlerts = ruleStats?.firing_alerts || 0;
   const openIncidents = correlationStats?.open_incidents || 0;
   const failedSecurity = ((Array.isArray(securityQuery.data) ? securityQuery.data : securityQuery.data?.items ?? []) as SecurityEvent[]).filter((e) => !e.success).length;
@@ -538,6 +540,18 @@ export default function AlertsPage() {
       total: Number(securityQuery.data?.total ?? 0),
     },
   };
+  // The rows read are not all: 200 of 5,001 firing alerts were counted as "209 active". The server has the count of
+  // the firing ones; what no list and no count covers makes the figure an "at least".
+  const active = unifiedAlerts.filter((a) => isActiveStatus(a.status));
+  const countActive = (rows: UnifiedAlert[], firing: number | undefined) => {
+    const read = rows.filter((a) => a.source === 'rule' && a.status === 'firing').length;
+    return rows.length + (alertInstancesQuery.data?.firingCut ? Math.max(0, (firing ?? 0) - read) : 0);
+  };
+  const totalActive = countActive(active, ruleStats?.firing_alerts);
+  const totalCritical = countActive(active.filter((a) => a.severity === 'critical'), ruleStats?.critical_firing);
+  const securityCut = listed.security.total > listed.security.shown;
+  const moreActive = securityCut || listed.incidents.total > listed.incidents.shown || (!!alertInstancesQuery.data?.firingCut && !ruleStats);
+  const atLeast = (cut: boolean, n: number) => (cut ? `${n.toLocaleString(formatLocale())}+` : n);
   const coverage = (tab: AlertTab) =>
     tab !== 'all'
       ? listed[tab]
@@ -556,7 +570,7 @@ export default function AlertsPage() {
   const hasQueryError = alertRuleStatsQuery.isError || alertInstancesQuery.isError || correlationStatsQuery.isError || incidentsQuery.isError || securityQuery.isError;
 
   // A count whose source failed is unknown, not zero.
-  const unknown = (failed: boolean, n: number): number | string => (failed ? '-' : n);
+  const unknown = (failed: boolean, n: number | string): number | string => (failed ? '-' : n);
   const anyListFailed = alertInstancesQuery.isError || incidentsQuery.isError || securityQuery.isError;
   const tabFailed: Record<AlertTab, boolean> = {
     all: anyListFailed,
@@ -795,12 +809,12 @@ export default function AlertsPage() {
         columns={maySeeSecurity ? 5 : 4}
         isLoading={statsPending}
         stats={[
-          { title: t('AlertsPage.stats.activeAlerts'), value: unknown(anyListFailed, totalActive), icon: Siren, variant: 'destructive' },
-          { title: t('AlertsPage.stats.critical'), value: unknown(anyListFailed, totalCritical), icon: AlertCircle, variant: 'destructive' },
+          { title: t('AlertsPage.stats.activeAlerts'), value: unknown(anyListFailed, atLeast(moreActive, totalActive)), icon: Siren, variant: 'destructive' },
+          { title: t('AlertsPage.stats.critical'), value: unknown(anyListFailed, atLeast(moreActive, totalCritical)), icon: AlertCircle, variant: 'destructive' },
           { title: t('AlertsPage.stats.firingAlerts'), value: unknown(alertRuleStatsQuery.isError, firingRuleAlerts), icon: ShieldAlert, variant: 'primary', linkTo: '/alert-rules' },
           { title: t('AlertsPage.stats.openIncidents'), value: unknown(correlationStatsQuery.isError, openIncidents), icon: Layers, variant: 'info', linkTo: '/alerts/incidents' },
           ...(maySeeSecurity
-            ? [{ title: t('AlertsPage.stats.failedSecurity'), value: unknown(securityQuery.isError, failedSecurity), icon: Shield, variant: 'destructive' as const, linkTo: '/alerts/security' }]
+            ? [{ title: t('AlertsPage.stats.failedSecurity'), value: unknown(securityQuery.isError, atLeast(securityCut, failedSecurity)), icon: Shield, variant: 'destructive' as const, linkTo: '/alerts/security' }]
             : []),
         ]}
       />

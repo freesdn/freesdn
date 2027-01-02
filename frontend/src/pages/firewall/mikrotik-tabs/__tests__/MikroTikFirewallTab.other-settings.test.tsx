@@ -79,3 +79,17 @@ it('gives the drag instructions in the language of the page', async () => {
   const help = document.getElementById(grip.getAttribute('aria-describedby') ?? '');
   expect(help?.textContent).toMatch(/barra espaciadora/);
 });
+
+it.each([
+  ['filter', 'Edit firewall rule drop invalid'],
+  ['NAT', 'Edit NAT rule web'],
+])('says that nothing was changed when a %s rule is saved as it was', async (_kind, edit) => {
+  // The window closed without a word, and an edit that already waited for the rule still applied.
+  renderWithProviders(<MikroTikFirewallTab controllerId="c1" isActive />);
+  fireEvent.click(await screen.findByRole('button', { name: edit }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', { name: /^Stage/ }));
+  expect(await screen.findByText('Nothing was changed')).toBeInTheDocument();
+  expect(screen.getByText(/already waits for this rule, it is under Pending changes and still applies/)).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

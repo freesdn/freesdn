@@ -301,7 +301,7 @@ export function PBXOverviewTab({
                 </thead>
                 <tbody className="divide-y divide-border">
                   {extensions.slice(0, 10).map((ext) => (
-                    <tr key={ext.id} className={cn('hover:bg-muted/50 cursor-pointer', PRESSABLE_ROW_FOCUS)} onClick={onNavigateToExtensions} {...pressable(onNavigateToExtensions, { role: null })}>
+                    <tr key={ext.id} className={cn('hover:bg-muted/50 cursor-pointer', PRESSABLE_ROW_FOCUS)} onClick={onNavigateToExtensions} {...pressable(onNavigateToExtensions, { role: null, label: [ext.extension_number, ext.display_name].filter(Boolean).join(' ') })}>
                       <td className="px-4 py-2">
                         <span className="font-mono font-medium text-primary">{ext.extension_number}</span>
                       </td>

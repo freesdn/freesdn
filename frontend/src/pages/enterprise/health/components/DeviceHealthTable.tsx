@@ -208,7 +208,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                       key={device.device_id}
                       className={cn('border-b last:border-0 hover:bg-muted/50 cursor-pointer', PRESSABLE_ROW_FOCUS)}
                       onClick={() => setSelectedDeviceId(device.device_id)}
-                      {...pressable(() => setSelectedDeviceId(device.device_id), { role: null })}
+                      {...pressable(() => setSelectedDeviceId(device.device_id), { role: null, label: device.device_name })}
                     >
                       <td className="py-2 pr-3 max-sm:min-w-32">
                         <Link
@@ -266,7 +266,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                     : t('DeviceHealthTable.pagination.totalOther', { count: data.total })}
                 </span>
                 <div className="flex items-center gap-2">
-                  <Button
+                  <Button turnsPage
                     variant="outline"
                     size="sm"
                     disabled={page === 0}
@@ -277,7 +277,7 @@ export function DeviceHealthTable({ siteId }: DeviceHealthTableProps) {
                   <span className="whitespace-nowrap text-sm text-muted-foreground">
                     {t('DeviceHealthTable.pagination.pageOf', { page: page + 1, total: totalPages })}
                   </span>
-                  <Button
+                  <Button turnsPage
                     variant="outline"
                     size="sm"
                     disabled={page + 1 >= totalPages}

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""Read-only mode stops every device action, live ones too (owner, 2026-12-12).
+"""Read-only mode stops every device action, live ones too (decided 2026-12-12).
 
 PTZ moves and presets, patrols and two-way audio (Hikvision, ONVIF) and FreePBX
 call control (originate, hang up, transfer, queue members) used to keep working in
@@ -554,7 +554,7 @@ async def test_an_ap_locate_reads_the_switch_now_and_answers_a_refusal_as_one(
     assert order == ["switch read", "controller reached"]
 
 
-# Owner, 2026-12-17 night (SORT row 74): read-only mode lets a PTZ stop through, and only
+# Decided 2026-12-17 night (SORT row 74): read-only mode lets a PTZ stop through, and only
 # a stop. A move started before the switch was turned on could not be stopped from
 # FreeSDN until it was turned off again; a stop changes nothing lasting.
 
@@ -774,7 +774,7 @@ def test_only_stop_counts_as_a_stop() -> None:
         assert not is_ptz_stop(other), other
 
 
-# Owner, 2026-12-18: a patrol stop works in read-only mode too, as a PTZ stop does;
+# Decided 2026-12-18: a patrol stop works in read-only mode too, as a PTZ stop does;
 # starting a patrol stays refused.
 
 

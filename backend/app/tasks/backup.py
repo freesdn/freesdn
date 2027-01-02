@@ -13,6 +13,7 @@ Background tasks for the backup system:
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -150,11 +151,15 @@ def run_scheduled_backups(self) -> dict[str, Any]:
 
         async with AsyncSessionLocal() as picker:
             now = datetime.now(UTC)
-            q = select(BackupSchedule.id).where(
-                BackupSchedule.is_enabled.is_(True),
-                BackupSchedule.deleted_at.is_(None),
-                BackupSchedule.next_run_at.isnot(None),
-                BackupSchedule.next_run_at <= now,
+            q = (
+                select(BackupSchedule.id)
+                .where(
+                    BackupSchedule.is_enabled.is_(True),
+                    BackupSchedule.deleted_at.is_(None),
+                    BackupSchedule.next_run_at.isnot(None),
+                    BackupSchedule.next_run_at <= now,
+                )
+                .order_by(BackupSchedule.next_run_at, BackupSchedule.id)  # longest due first
             )
             result = await picker.execute(q)
             ids = [row[0] for row in result.all()]
@@ -410,7 +415,11 @@ def run_scheduled_backups(self) -> dict[str, Any]:
         triggered = 0
         errors = 0
         skipped = 0
-        for sid in ids:
+        started = time.monotonic()
+        for position, sid in enumerate(ids):
+            if time.monotonic() - started > _START_SCHEDULES_FOR_SECONDS:
+                logger.info("%d due schedules are left to the next run", len(ids) - position)
+                break
             ok = await _run_one(sid)
             if ok is True:
                 triggered += 1
@@ -482,9 +491,15 @@ def cleanup_expired_backups(self) -> dict[str, Any]:
 # single hung org (corrupt .fsdn, stalled
 # storage backend, plugin deadlock) burns the whole Celery task's 30-min
 # soft_time_limit and every subsequent org goes unvalidated that month.
-# 60 seconds is generous for a dry-run restore but tight enough that one
-# bad backup costs at most one minute of the budget.
-_PER_ORG_VALIDATE_TIMEOUT_SECONDS = 60.0
+# Generous for a dry-run restore, and longer than the wait for a TrueNAS that takes no
+# more logins this minute (75 seconds): cut off in it, a good backup was reported as one
+# that cannot be restored.
+_PER_ORG_VALIDATE_TIMEOUT_SECONDS = 150.0
+
+# No further schedule is started after this many seconds of a run, which has 300: one cut
+# off in its upload was already counted as done for this time. What is left stays due, and
+# the next run, a minute later, takes it.
+_START_SCHEDULES_FOR_SECONDS = 150.0
 
 
 async def _validate_restore_async() -> dict[str, Any]:

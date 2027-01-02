@@ -23,7 +23,14 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -34,6 +41,7 @@ from app.api.v1.endpoints.unifi_deps import session_at_turn
 from app.core.adapter_result import (
     adapter_read_data,
     controller_error,
+    controller_unread,
     raise_for_adapter_result,
 )
 from app.core.dependencies import (
@@ -442,7 +450,33 @@ _PortField = Literal[
     "stp_config",
     "security_config",
     "loopback_detection",
+    "port_isolation",
+    "rate_limit",
+    "storm_control",
 ]
+
+
+class BandwidthControlIn(BaseModel):
+    """Per-port bandwidth/rate limiting."""
+
+    bandwidth_ctrl_type: int = Field(0, description="0=off, 1=rate_limit")
+    ingress_rate: int | None = Field(None, description="Ingress limit in kbps, 0 for none")
+    egress_rate: int | None = Field(None, description="Egress limit in kbps, 0 for none")
+    confirm_switch_off: bool = Field(False, description="Needed with type 0, else 409")
+
+
+class StormControlIn(BaseModel):
+    """Per-port storm control thresholds."""
+
+    broadcast_enabled: bool = False
+    broadcast_rate: int | None = Field(None, description="Broadcast rate threshold (pps)")
+    multicast_enabled: bool = False
+    multicast_rate: int | None = Field(None, description="Multicast rate threshold (pps)")
+    unknown_unicast_enabled: bool = False
+    unknown_unicast_rate: int | None = Field(
+        None, description="Unknown unicast rate threshold (pps)"
+    )
+    confirm_switch_off: bool = Field(False, description="Needed with all three off, else 409")
 
 
 class PortUpdateIn(BaseModel):
@@ -459,11 +493,17 @@ class PortUpdateIn(BaseModel):
     #: A switch does not take spanning tree beside loopback detection: one goes off in the
     #: request that puts the other on.
     loopback_detection: bool | None = None
+    port_isolation: bool | None = None
+    #: These two are in no answer: a switch-off says that it is meant (``confirm_switch_off``).
+    rate_limit: BandwidthControlIn | None = None
+    storm_control: StormControlIn | None = None
     #: The fields of this body that the caller changed: exactly these are written. Without
     #: it, those the body carries are, unless it is a whole form (``_WHOLE_FORM``).
-    changed_fields: list[_PortField] | None = Field(default=None, max_length=11)
+    changed_fields: list[_PortField] | None = Field(default=None, max_length=14)
 
-    @field_validator("vlan_config", "poe_config", "stp_config", mode="before")
+    @field_validator(
+        "vlan_config", "poe_config", "stp_config", "rate_limit", "storm_control", mode="before"
+    )
     @classmethod
     def _unknown_is_unchanged(cls, sent: Any) -> Any:
         """A page can send back the null it was shown for a value that is not known: like
@@ -511,6 +551,14 @@ class PortToggleIn(ToggleIn):
     force: StrictBool = False
 
 
+class PortBounceIn(BaseModel):
+    """The same intent for a port that is switched off and on again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    force: StrictBool = False
+
+
 # =====================================================================
 # Helpers
 # =====================================================================
@@ -553,6 +601,26 @@ async def _online_clients(session: AsyncSession, device_ids: list[UUID]) -> dict
         .group_by(DeviceClient.device_id)
     )
     return dict(counts.tuples().all())
+
+
+async def _listed_ports(session: AsyncSession, device_ids: list[UUID]) -> dict[UUID, list[Any]]:
+    """What the switch list counts of the ports of each switch. Whole ports took a second for
+    200 switches, most of it for JSON that the list does not show (E1896)."""
+    rows = await session.execute(
+        select(
+            DevicePort.device_id,
+            DevicePort.port_type,
+            DevicePort.status,
+            DevicePort.vlan_id,
+            DevicePort.is_poe_enabled,
+            DevicePort.poe_power_watts,
+            DevicePort.port_metadata,
+        ).where(DevicePort.device_id.in_(device_ids))
+    )
+    ports: dict[UUID, list[Any]] = {}
+    for port in rows:
+        ports.setdefault(port.device_id, []).append(port)
+    return ports
 
 
 def _reported_clients(meta: dict[str, Any]) -> int:
@@ -917,7 +985,8 @@ def _refuse_unwritable_settings(port: DevicePort, data: PortUpdateIn) -> None:
 
 
 def _port_change(port: DevicePort, data: PortUpdateIn) -> dict[str, Any]:
-    """What a request changes of a port, its VLANs aside, as ``change_switch_port`` takes it.
+    """What a request changes of a port, its VLANs and limits aside, as ``change_switch_port``
+    takes it.
 
     A setting the request does not carry is never written (E376): the defaults of the
     models are not what the port has, so each one looks at what was sent.
@@ -942,15 +1011,20 @@ def _port_change(port: DevicePort, data: PortUpdateIn) -> dict[str, Any]:
         refuse_unwritable_poe(
             port, mode=data.poe_config.mode, power_limit=data.poe_config.power_limit
         )
-        # The dialog sends "off" for a port without PoE too, which has no such setting.
+        # A whole form has "off" for a port without PoE too, which has no such setting. One
+        # that names the field means it, also where FreeSDN does not know the port's PoE.
         if "enabled" in data.poe_config.model_fields_set and (
-            data.poe_config.enabled or is_poe_port(port)
+            data.poe_config.enabled
+            or is_poe_port(port)
+            or "poe_config" in (data.changed_fields or ())
         ):
             change["poe_enabled"] = data.poe_config.enabled
     if data.stp_config is not None and "enabled" in data.stp_config.model_fields_set:
         change["spanning_tree"] = data.stp_config.enabled
     if data.loopback_detection is not None:
         change["loopback_detection"] = data.loopback_detection
+    if data.port_isolation is not None:
+        change["port_isolation"] = data.port_isolation
     # 802.1X is written only while the dialog's "Port Security" is on, and only when the
     # caller says something about it: the dialog has no control for it, and with a default
     # sent along, a new name for a port switched off what someone had set on the switch.
@@ -972,6 +1046,63 @@ def _refuse_unconfirmed_off(what: str) -> None:
             "Nothing was sent. Reload the page, or send confirm_switch_off."
         ),
     )
+
+
+def _bandwidth_config(data: BandwidthControlIn) -> dict[str, Any]:
+    """A rate limit as the adapter's ``port_rate_limit`` takes it; empty when none is given."""
+    # The type's default is "off": sent only when the caller gave it (E376).
+    config: dict[str, Any] = {}
+    if "bandwidth_ctrl_type" in data.model_fields_set:
+        config["bandWidthCtrlType"] = data.bandwidth_ctrl_type
+    if data.ingress_rate is not None or data.egress_rate is not None:
+        config["bandCtrl"] = {}
+        if data.ingress_rate is not None:
+            config["bandCtrl"]["ingressRate"] = data.ingress_rate
+        if data.egress_rate is not None:
+            config["bandCtrl"]["egressRate"] = data.egress_rate
+    if config.get("bandWidthCtrlType") == 0 and not data.confirm_switch_off:
+        _refuse_unconfirmed_off("the rate limit")
+    return config
+
+
+def _storm_config(data: StormControlIn) -> dict[str, Any]:
+    """Storm control as the adapter's ``port_storm_control`` takes it; empty when none is given."""
+    # The switches default to "off": sent only when the caller gave them (E376).
+    config: dict[str, Any] = {}
+    if "broadcast_enabled" in data.model_fields_set:
+        config["broadcastEnable"] = data.broadcast_enabled
+    if "multicast_enabled" in data.model_fields_set:
+        config["multicastEnable"] = data.multicast_enabled
+    if "unknown_unicast_enabled" in data.model_fields_set:
+        config["unknownUnicastEnable"] = data.unknown_unicast_enabled
+    if data.broadcast_rate is not None:
+        config["broadcastRate"] = data.broadcast_rate
+    if data.multicast_rate is not None:
+        config["multicastRate"] = data.multicast_rate
+    if data.unknown_unicast_rate is not None:
+        config["unknownUnicastRate"] = data.unknown_unicast_rate
+    switches = ("broadcastEnable", "multicastEnable", "unknownUnicastEnable")
+    if config and not any(config.get(key, True) for key in switches):
+        if not data.confirm_switch_off:
+            _refuse_unconfirmed_off("storm control")
+    return config
+
+
+def _port_limits(adapter: Any, data: PortUpdateIn) -> dict[str, Any]:
+    """The limits of a port request as ``change_switch_port`` takes them, by the conversion
+    of the routes that write one of them alone."""
+    change: dict[str, Any] = {}
+    if data.rate_limit is not None and (config := _bandwidth_config(data.rate_limit)):
+        refuse_without_port_writes(adapter, "a rate limit", "port_rate_limit")
+        limit = adapter.port_rate_limit(config)
+        raise_for_adapter_result(limit)
+        change |= limit.data
+    if data.storm_control is not None and (config := _storm_config(data.storm_control)):
+        refuse_without_port_writes(adapter, "storm control", "port_storm_control")
+        storm = adapter.port_storm_control(config)
+        raise_for_adapter_result(storm)
+        change |= storm.data
+    return change
 
 
 def _refuse_short_list(port: DevicePort, tagged_vlans: _Tagged | None) -> None:
@@ -1236,8 +1367,7 @@ async def list_switches(
     # anything past int64, so an unbounded page reached the driver and
     # relied on the shared DBAPIError->400 floor in app/core/middleware.py
     # to avoid a 500. Bounding it here rejects at the edge with a 422 that
-    # names the field, and costs no round-trip. See docs/agents/
-    # PAGINATION-BOUNDS.md for the rest of the migration.
+    # names the field, and costs no round-trip.
     page: int = Query(1, ge=1, le=MAX_PAGE),
     per_page: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
@@ -1267,7 +1397,7 @@ async def list_switches(
 
     # Paginated query with eager loading
     q = (
-        base.options(selectinload(Device.site), selectinload(Device.ports))
+        base.options(selectinload(Device.site))
         .order_by(Device.name, Device.id)
         .offset((page - 1) * per_page)
         .limit(per_page)
@@ -1277,6 +1407,7 @@ async def list_switches(
 
     # Batch: count clients per device (single query, avoids N+1)
     clients_counts = await _online_clients(session, [d.id for d in devices])
+    ports_of = await _listed_ports(session, [d.id for d in devices])
 
     # Batch: count VLANs per controller (single query, avoids N+1)
     ctrl_ids = list({d.controller_id for d in devices if d.controller_id})
@@ -1291,7 +1422,7 @@ async def list_switches(
 
     out: list[SwitchSummaryOut] = []
     for d in devices:
-        ports = d.ports or []
+        ports = ports_of.get(d.id, [])
         poe_ports = [p for p in ports if is_poe_port(p)]
         sfp_ports = [p for p in ports if p.port_type in ("sfp", "sfp+", "qsfp")]
         meta = d.device_metadata or {}
@@ -2049,14 +2180,17 @@ async def update_switch_port(
         raise HTTPException(404, detail="Port not found")
 
     if data.changed_fields is not None:
-        data = PortUpdateIn(**data.model_dump(include={*data.changed_fields}, exclude_unset=True))
+        named = {*data.changed_fields}
+        data = PortUpdateIn(
+            **data.model_dump(include=named, exclude_unset=True), changed_fields=[*named]
+        )
     elif data.model_fields_set >= _WHOLE_FORM:
         raise HTTPException(409, detail=_OLD_PAGE)
     # Push to controller
     adapter = await _get_adapter_for_device(device)
-    if data.model_fields_set:
+    if data.model_fields_set - {"changed_fields"}:
         refuse_without_port_writes(adapter, "the settings of a port")
-    change = _port_change(port, data)
+    change = _port_change(port, data) | _port_limits(adapter, data)
     native: int | None = None
     tagged: _Tagged | None = None
     if data.vlan_config:
@@ -2067,6 +2201,21 @@ async def update_switch_port(
     ids = await _network_ids(session, device, _numbers(native, tagged))
     # One write with all of it: the controller replaces the whole port each time (E571).
     change |= _port_vlans(ids, native, tagged)
+    ask_poe = (
+        change.get("poe_enabled") is False
+        and "poe_config" in (data.changed_fields or ())
+        and adapter_implements(adapter, "port_without_poe")
+    )
+
+    async def write() -> AdapterResult:
+        async def write_port() -> AdapterResult:
+            # FreeSDN's record of the port's PoE can be old: the port itself is asked, before
+            # anything is sent.
+            if ask_poe and (none := await adapter.port_without_poe(device.mac_address, port_index)):
+                return none
+            return await adapter.change_switch_port(device.mac_address, port_index, change)
+
+        return await within(adapter, write_port)
 
     try:
         cfg_result = await write_device_config(
@@ -2076,10 +2225,7 @@ async def update_switch_port(
             feature="switch.port.config",
             operation="update",
             payload={"port_index": port_index, "config": change},
-            perform=lambda: within(
-                adapter,
-                lambda: adapter.change_switch_port(device.mac_address, port_index, change),
-            ),
+            perform=write,
         )
     except HTTPException:
         raise
@@ -2095,7 +2241,10 @@ async def update_switch_port(
         await session.commit()
     raise_for_adapter_result(cfg_result)
     port.name = change.get("name", port.name)
-    port.is_enabled = change.get("enabled", port.is_enabled)
+    if "enabled" in change:
+        port.is_enabled = change["enabled"]
+        # That a port is on does not say that it has a link.
+        port.status = PortStatus.UNKNOWN if port.is_enabled else PortStatus.DISABLED
     port.is_poe_enabled = change.get("poe_enabled", port.is_poe_enabled)
     _record_port(
         port,
@@ -2128,7 +2277,10 @@ async def bulk_update_ports(
     if hardware_fields:
         raise HTTPException(
             422,
-            detail="Bulk port updates support name only; use controller-backed port operations",
+            detail=(
+                f"Bulk port updates support name only, not {', '.join(sorted(hardware_fields))}; "
+                "use controller-backed port operations"
+            ),
         )
     result = await session.execute(
         select(DevicePort).where(
@@ -2154,10 +2306,10 @@ async def bulk_update_ports(
 async def _apply_port_state(
     switch_id: str,
     port_index: int,
-    data: PortToggleIn,
+    data: PortToggleIn | PortBounceIn,
     session: AsyncSession,
     user: Any,
-    kind: Literal["enabled", "poe"],
+    kind: Literal["enabled", "poe", "bounce"],
 ) -> AdapterActionResponse:
     from app.services.adapter_omada_switch_ports import GatewaySwitchPortsService
 
@@ -2167,7 +2319,8 @@ async def _apply_port_state(
         raise HTTPException(403, detail="ADAPTER_READ_ONLY is enabled; port changes are blocked")
     if data.force is not True:
         raise HTTPException(403, detail="force=true is required to apply a port state change")
-    change = await svc.stage_state(device, port_index, data.enabled, kind, _org_id(user), user.id)
+    enabled = data.enabled if isinstance(data, PortToggleIn) else None
+    change = await svc.stage_state(device, port_index, enabled, kind, _org_id(user), user.id)
     try:
         applied = await svc.staging.apply_change(
             change.id,
@@ -2181,10 +2334,13 @@ async def _apply_port_state(
                 502, detail=reply_text(f"{exc.detail} (staged change {change.id})")
             ) from exc
         raise
-    label = "Port" if kind == "enabled" else "PoE"
+    label = "PoE" if kind == "poe" else "Port"
+    done = "enabled" if enabled else "disabled"
+    if kind == "bounce":
+        done = "switched off and on again"
     return AdapterActionResponse(
         success=True,
-        message=f"{label} {port_index} {'enabled' if data.enabled else 'disabled'} (readback verified)",
+        message=f"{label} {port_index} {done} (readback verified)",
         data={**(applied.applied_response or {}), "change_id": str(applied.id)},
     )
 
@@ -2202,6 +2358,22 @@ async def toggle_port(
 ) -> AdapterActionResponse:
     """Stage and apply an explicit port-state request; succeed only after readback."""
     return await _apply_port_state(switch_id, port_index, data, session, _user, "enabled")
+
+
+@router.post(
+    "/{switch_id}/ports/{port_index}/bounce",
+    response_model=AdapterActionResponse,
+    dependencies=[Depends(limit_page_writes)],
+)
+async def bounce_port(
+    switch_id: str,
+    port_index: int = Path(..., ge=0, le=127),
+    data: PortBounceIn = ...,
+    session: AsyncSession = Depends(get_session),
+    _user: Any = Depends(require_permissions("network:write")),
+) -> AdapterActionResponse:
+    """Switch a port off and on again as one staged change; a port that is off is refused."""
+    return await _apply_port_state(switch_id, port_index, data, session, _user, "bounce")
 
 
 @router.post(
@@ -2374,7 +2546,7 @@ async def apply_profile(
         await session.commit()
         if isinstance(e, (AdapterError, HTTPException)):
             raise
-        raise HTTPException(502, detail="Controller error") from e
+        raise controller_unread(e) from e
     done: list[int] = []
     for port in ports:
         if port.port_number in results and results[port.port_number].success:
@@ -2477,7 +2649,7 @@ async def create_lag(
         raise
     except Exception as e:
         logger.error("LAG create error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     if not result.success:
         raise_for_adapter_result(result)
     return {
@@ -2514,7 +2686,7 @@ async def update_lag(
         raise
     except Exception as e:
         logger.error("LAG update error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     if not result.success:
         raise_for_adapter_result(result)
     return {
@@ -2552,7 +2724,7 @@ async def delete_lag(
         raise
     except Exception as e:
         logger.error("LAG delete error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     if not result.success:
         raise_for_adapter_result(result)
     await session.execute(
@@ -2768,7 +2940,7 @@ async def get_stp_config(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("STP config fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return adapter_read_data(data)
 
 
@@ -2938,7 +3110,7 @@ async def get_igmp_config(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("IGMP config fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return adapter_read_data(data)
 
 
@@ -3035,7 +3207,7 @@ async def get_static_routes(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Static routes fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return adapter_read_data(routes)
 
 
@@ -3076,7 +3248,7 @@ async def get_dhcp_snooping_config(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("DHCP snooping config fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return adapter_read_data(data)
 
 
@@ -3129,7 +3301,7 @@ async def get_qos_config(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("QoS config fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return adapter_read_data(data)
 
 
@@ -3422,7 +3594,7 @@ async def get_device_events(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Events fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return _of_this_switch(adapter_read_data(all_events) or [], device, limit)
 
 
@@ -3443,7 +3615,7 @@ async def get_device_alerts(
         raise HTTPException(501, detail="This controller does not serve this read")
     except Exception as e:
         logger.error("Alerts fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return _of_this_switch(adapter_read_data(alerts) or [], device, limit)
 
 
@@ -3534,15 +3706,6 @@ async def get_switch_clients(
 _NOTHING_SENT = "No setting was given, so nothing was sent to the switch"
 
 
-class BandwidthControlIn(BaseModel):
-    """Per-port bandwidth/rate limiting."""
-
-    bandwidth_ctrl_type: int = Field(0, description="0=off, 1=rate_limit")
-    ingress_rate: int | None = Field(None, description="Ingress rate limit in kbps")
-    egress_rate: int | None = Field(None, description="Egress rate limit in kbps")
-    confirm_switch_off: bool = Field(False, description="Needed with type 0, else 409")
-
-
 @router.post("/{switch_id}/ports/{port_index}/bandwidth")
 async def set_port_bandwidth(
     switch_id: str,
@@ -3555,20 +3718,9 @@ async def set_port_bandwidth(
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
     refuse_without_port_writes(adapter, "a rate limit", "set_switch_port_bandwidth")
-    # The type's default is "off": sent only when the caller gave it (E376).
-    config: dict[str, Any] = {}
-    if "bandwidth_ctrl_type" in data.model_fields_set:
-        config["bandWidthCtrlType"] = data.bandwidth_ctrl_type
-    if data.ingress_rate is not None or data.egress_rate is not None:
-        config["bandCtrl"] = {}
-        if data.ingress_rate is not None:
-            config["bandCtrl"]["ingressRate"] = data.ingress_rate
-        if data.egress_rate is not None:
-            config["bandCtrl"]["egressRate"] = data.egress_rate
+    config = _bandwidth_config(data)
     if not config:
         return {"success": True, "message": _NOTHING_SENT}
-    if config.get("bandWidthCtrlType") == 0 and not data.confirm_switch_off:
-        _refuse_unconfirmed_off("the rate limit")
     try:
         result = await write_device_config(
             session,
@@ -3594,20 +3746,6 @@ async def set_port_bandwidth(
     return {"success": result.success, "message": reply_text(result.message)}
 
 
-class StormControlIn(BaseModel):
-    """Per-port storm control thresholds."""
-
-    broadcast_enabled: bool = False
-    broadcast_rate: int | None = Field(None, description="Broadcast rate threshold (pps)")
-    multicast_enabled: bool = False
-    multicast_rate: int | None = Field(None, description="Multicast rate threshold (pps)")
-    unknown_unicast_enabled: bool = False
-    unknown_unicast_rate: int | None = Field(
-        None, description="Unknown unicast rate threshold (pps)"
-    )
-    confirm_switch_off: bool = Field(False, description="Needed with all three off, else 409")
-
-
 @router.post("/{switch_id}/ports/{port_index}/storm-control")
 async def set_port_storm_control(
     switch_id: str,
@@ -3620,25 +3758,9 @@ async def set_port_storm_control(
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
     refuse_without_port_writes(adapter, "storm control", "set_switch_port_storm_control")
-    # The switches default to "off": sent only when the caller gave them (E376).
-    config: dict[str, Any] = {}
-    if "broadcast_enabled" in data.model_fields_set:
-        config["broadcastEnable"] = data.broadcast_enabled
-    if "multicast_enabled" in data.model_fields_set:
-        config["multicastEnable"] = data.multicast_enabled
-    if "unknown_unicast_enabled" in data.model_fields_set:
-        config["unknownUnicastEnable"] = data.unknown_unicast_enabled
-    if data.broadcast_rate is not None:
-        config["broadcastRate"] = data.broadcast_rate
-    if data.multicast_rate is not None:
-        config["multicastRate"] = data.multicast_rate
-    if data.unknown_unicast_rate is not None:
-        config["unknownUnicastRate"] = data.unknown_unicast_rate
+    config = _storm_config(data)
     if not config:
         return {"success": True, "message": _NOTHING_SENT}
-    switches = ("broadcastEnable", "multicastEnable", "unknownUnicastEnable")
-    if not any(config.get(key, True) for key in switches) and not data.confirm_switch_off:
-        _refuse_unconfirmed_off("storm control")
     try:
         result = await write_device_config(
             session,
@@ -3685,7 +3807,7 @@ async def get_switch_poe_schedules(
         raise
     except Exception as e:
         logger.error("PoE schedules fetch error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return adapter_read_data(schedules)
 
 
@@ -3804,7 +3926,7 @@ async def run_cable_test(
             result = await adapter.run_cable_test(device.mac_address, data.port)
     except Exception as e:
         logger.error("Cable test error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return {
         "success": result.success,
         "message": reply_text(result.message),
@@ -3868,7 +3990,7 @@ async def run_ping_test(
             result = await adapter.run_ping(device.mac_address, data.target, data.count)
     except Exception as e:
         logger.error("Ping test error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return {
         "success": result.success,
         "message": reply_text(result.message),
@@ -3901,7 +4023,7 @@ async def run_traceroute_test(
             result = await adapter.run_traceroute(device.mac_address, data.target, data.max_hops)
     except Exception as e:
         logger.error("Traceroute error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_unread(e) from e
     return {
         "success": result.success,
         "message": reply_text(result.message),
@@ -4094,7 +4216,7 @@ async def get_running_config(
         raise
     except Exception as e:
         logger.error("get_running_config error for %s: %s", switch_id, e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # =====================================================================
@@ -4121,7 +4243,7 @@ async def get_port_profiles(
         raise
     except Exception as e:
         logger.error("get_port_profiles error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 def _refuse_failed_profile(result: Any) -> None:
@@ -4161,7 +4283,7 @@ async def create_port_profile(
         raise
     except Exception as e:
         logger.error("create_port_profile error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.put("/{switch_id}/port-profiles/{profile_id}")
@@ -4194,7 +4316,7 @@ async def update_port_profile(
         raise
     except Exception as e:
         logger.error("update_port_profile error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.delete("/{switch_id}/port-profiles/{profile_id}")
@@ -4223,7 +4345,7 @@ async def delete_port_profile(
         raise
     except Exception as e:
         logger.error("delete_port_profile error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # =====================================================================

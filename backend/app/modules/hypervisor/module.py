@@ -533,6 +533,7 @@ class HypervisorModule(BaseModule):
                 breaker=controller_breaker,
                 breaker_key=controller_key(ctrl.id),
                 holder="Proxmox node sync",
+                may_probe=False,
             ) as turn:
                 if turn.skipped:
                     logger.info("Proxmox node sync: %s skipped: %s", ctrl.name, turn.reason)

@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 
 from app.api.v1.endpoints import notifications as endpoint
 from app.core.config import settings
@@ -117,3 +118,12 @@ async def test_another_organizations_alerts_do_not_use_it(db_session, org, sends
     )
     assert not any(r.success for r in results)
     assert sends == []
+
+
+async def test_a_template_call_without_one_of_its_values_names_it(db_session, org):
+    """E1826: the call ended as a server error, and nobody was told which value was missing."""
+    admin = await _principal(db_session, org.id)
+    call = ("device_offline", "198.51.100.9", {"device_name": "sw-01"}, db_session, admin)
+    with pytest.raises(HTTPException) as refused:
+        await endpoint.send_template_notification(NotificationChannel.WEBHOOK, *call)
+    assert refused.value.status_code == 422 and "device_ip" in refused.value.detail

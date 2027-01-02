@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.login_backoff import LOGIN_LIMIT_SENTENCES
 from app.tasks import discovery
 
 
@@ -79,6 +80,21 @@ async def test_an_unsuccessful_run_is_announced_without_its_text(run):
 
     assert [e.event_type for e in events] == ["discovery.started", "discovery.failed"]
     assert events[1].payload["error"] == "DiscoveryFailed"
+
+
+@pytest.mark.parametrize("words", LOGIN_LIMIT_SENTENCES)
+async def test_a_run_that_met_a_login_limit_ends_with_a_code_of_its_own(run, words):
+    """Nothing is wrong with the controller, and the Discovery page waits for the end."""
+
+    async def impl(cid):
+        await _started(cid)
+        return {"success": False, "error": f"Connection failed. {words}"}
+
+    events = run(impl)
+    await discovery._discover_devices_for_controller("c-1")
+
+    assert [e.event_type for e in events] == ["discovery.started", "discovery.failed"]
+    assert events[1].payload["error"] == "LoginLimit"
 
 
 async def test_a_run_skipped_because_the_device_is_busy_announces_nothing(run):

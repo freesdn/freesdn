@@ -21,6 +21,12 @@ const answer = (status: number) => ({ response: { status, data: { detail: 'x' } 
 const after = (error: unknown) => pollUntilFinal(30_000)({ state: { error } });
 
 describe('pollUntilFinal', () => {
+  it('goes on after a refusal when the read had worked before: a right can come back', () => {
+    const refused = { isAxiosError: true, response: { status: 403, data: {} } };
+    expect(after(refused)).toBe(false);
+    expect(pollUntilFinal(30_000)({ state: { error: refused, data: { items: [] } } } as never)).toBe(30_000);
+  });
+
   it('keeps polling while the reads succeed or fail in a way that can change', () => {
     expect(after(null)).toBe(30_000);
     expect(after(answer(502))).toBe(30_000);

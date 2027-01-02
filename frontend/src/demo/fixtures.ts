@@ -1795,7 +1795,7 @@ export const gatewayLiveData: Record<string, Record<string, unknown>> = {
       },
     },
     // get_live_status: the adapter's {system, interfaces, gateways} plus the service's is_online, in the shapes the lab
-    // OPNsense 26.7 answers (main agent, 2026-12-06): /api/core/system/status is {metadata: {system, translations,
+    // OPNsense 26.7 answers (seen 2026-12-06): /api/core/system/status is {metadata: {system, translations,
     // subsystems}} (subsystems [] with nothing pending; a pending entry's shape is unrecorded, so none here);
     // getInterfaceStatistics keys each entry "[DESCR] (ifname) / address", one per address: a link row ("<Link#n>")
     // has 13 fields, an address row 8 (no mtu, error, drop or collision counters);
@@ -3217,13 +3217,14 @@ export const firewallVpnStats = { total: 4, up: 3, down: 1, error: 0, connecting
 // ═══════════════════════════════════════════════════════════════════════════
 // The NVR ids reuse the camera/VoIP controller ids already in `demoIds` so the
 // three original cameras keep pointing at a real recorder; the Datacenter NVR
-// and the branch PBX are new.
+// and the branch PBX are new. Not the id of a gateway: pending changes are asked
+// for by id, and the PBX showed those of the gateway.
 export const demoMediaIds = {
   nvrHq: demoIds.hikvision,
   nvrBranch: demoIds.unifi,
-  nvrDc: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  nvrDc: 'dddddddd-dddd-4ddd-8ddd-dddddddddd02',
   pbxHq: demoIds.freepbx,
-  pbxBranch: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  pbxBranch: 'cccccccc-cccc-4ccc-8ccc-cccccccccc02',
 };
 
 export const demoNvrs = [
@@ -3358,6 +3359,7 @@ export const demoCameras = [
     // device_type is the adapter id on the cameras table, not the literal "camera".
     device_type: c.vendor,
     has_ptz: c.ptz,
+    ptz_controls: c.ptz ? { pan_tilt: true, zoom: true, presets: true } : null,
     has_audio: c.audio,
     has_two_way_audio: c.two,
     has_ir: c.ir,
@@ -5106,7 +5108,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000001',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000001',
     title: '[CRITICAL] Device offline',
-    message: 'HQ-Loading-AP-01: device.status is 0 (threshold: < 1)',
+    message: 'HQ-Loading-AP-01: The device is offline',
     alert_type: 'threshold',
     severity: 'critical',
     status: 'active',
@@ -5135,7 +5137,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000002',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000002',
     title: '[WARNING] Memory above 80%',
-    message: 'HQ-IDF2-SW-02: device.memory_usage is 81 (threshold: > 80)',
+    message: 'HQ-IDF2-SW-02: Memory usage is 81% (threshold: > 80%)',
     alert_type: 'threshold',
     severity: 'warning',
     status: 'active',
@@ -5164,7 +5166,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000003',
     title: '[WARNING] Temperature above 70 °C',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000003',
-    message: 'DC-R2-TOR-B: device.temperature is 71 (threshold: > 70)',
+    message: 'DC-R2-TOR-B: Temperature is 71 °C (threshold: > 70 °C)',
     alert_type: 'threshold',
     severity: 'warning',
     status: 'active',
@@ -5222,7 +5224,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000005',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000005',
     title: '[WARNING] Access point full',
-    message: 'HQ-Conf-AP-01: device.clients is 64 (threshold: > 60)',
+    message: 'HQ-Conf-AP-01: Number of clients is 64 (threshold: > 60)',
     alert_type: 'threshold',
     severity: 'warning',
     status: 'acknowledged',
@@ -5309,7 +5311,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000008',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000007',
     title: '[CRITICAL] Core switch too hot',
-    message: 'HQ-Core-SW-01: device.temperature is 84 (threshold: > 80)',
+    message: 'HQ-Core-SW-01: Temperature is 84 °C (threshold: > 80 °C)',
     alert_type: 'threshold',
     severity: 'critical',
     status: 'resolved',
@@ -5367,7 +5369,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000010',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000012',
     title: '[INFO] Device restarted',
-    message: 'HQ-Lobby-AP-01: device.uptime is 214 (threshold: < 600)',
+    message: 'HQ-Lobby-AP-01: Uptime is 214 seconds (threshold: < 600 seconds)',
     alert_type: 'threshold',
     severity: 'info',
     status: 'resolved',
@@ -5396,7 +5398,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000011',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000010',
     title: '[WARNING] CPU above 90%',
-    message: 'DC-R2-TOR-B: device.cpu_usage is 93 (threshold: > 90)',
+    message: 'DC-R2-TOR-B: CPU usage is 93% (threshold: > 90%)',
     alert_type: 'threshold',
     severity: 'warning',
     status: 'resolved',
@@ -5425,7 +5427,7 @@ export const alerts = [
     id: 'b4f2a1e0-1c73-4a58-9d21-000000000012',
     rule_id: '2c9d5b71-8e40-4f16-b3a7-000000000001',
     title: '[CRITICAL] Device offline',
-    message: 'Branch-U7-Pro-01: device.status is 0 (threshold: < 1)',
+    message: 'Branch-U7-Pro-01: The device is offline',
     alert_type: 'threshold',
     severity: 'critical',
     status: 'resolved',
@@ -5898,9 +5900,9 @@ export const demoSystemLogs = Array.from({ length: 72 }, (_, i) => {
 export const inAppNotifications = [
   // [id suffix, title, body, category, severity, action_url, read, dismissed, minutesAgo], with the categories and
   // severities of the server (services/notification.py): others have no translation.
-  ['0000000001', '[CRITICAL] Device offline', 'HQ-Loading-AP-01: device.status is 0 (threshold: < 1)', 'alert', 'critical', '/alerts', false, false, 34],
-  ['0000000002', '[WARNING] Memory above 80%', 'HQ-IDF2-SW-02: device.memory_usage is 81 (threshold: > 80)', 'alert', 'warning', '/alerts', false, false, 12],
-  ['0000000003', '[WARNING] Temperature above 70 °C', 'DC-R2-TOR-B: device.temperature is 71 (threshold: > 70)', 'alert', 'warning', '/alerts', false, false, 96],
+  ['0000000001', '[CRITICAL] Device offline', 'HQ-Loading-AP-01: The device is offline', 'alert', 'critical', '/alerts', false, false, 34],
+  ['0000000002', '[WARNING] Memory above 80%', 'HQ-IDF2-SW-02: Memory usage is 81% (threshold: > 80%)', 'alert', 'warning', '/alerts', false, false, 12],
+  ['0000000003', '[WARNING] Temperature above 70 °C', 'DC-R2-TOR-B: Temperature is 71 °C (threshold: > 70 °C)', 'alert', 'warning', '/alerts', false, false, 96],
   ['0000000004', 'Staged change applied', 'VLAN 60 "Guest-IoT" reached 4 devices on Omada OC300 - HQ.', 'network', 'info', '/pending-changes', true, false, 6],
   ['0000000005', 'Staged change needs review', 'Firewall rule "Allow-RDP-Any" was rejected and is waiting on a source restriction.', 'network', 'warning', '/pending-changes', true, false, 61],
   ['0000000006', 'Nightly backup failed', 'The Branch Office config backup failed after 3 retries.', 'system', 'warning', '/backups', true, false, 218],

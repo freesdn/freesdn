@@ -548,6 +548,7 @@ class AlertRuleResponse(BaseModel):
             "comparison_unreadable",
             "targets_gone",
             "event_never_recorded",
+            "pattern_unreadable",
         ]
         | None
     ) = None

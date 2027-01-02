@@ -35,6 +35,8 @@ import { agentsApi } from '@/lib/api/agents';
 import type { AgentDetail } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
+import { tooLong } from '@/lib/intake';
+import { splitMails } from '@/lib/listText';
 
 interface Props {
   agent: AgentDetail;
@@ -79,10 +81,7 @@ export function AgentSettingsPanel({ agent }: Props) {
   const saveMutation = useMutation({
     mutationFn: async () => {
       const channels: Record<string, unknown> = {};
-      const emails = emailRecipients
-        .split(/[,;\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const emails = splitMails(emailRecipients);
       if (emails.length > 0) channels.email = { to: emails };
       if (slackChannel.trim()) channels.slack = { channel: slackChannel.trim() };
       if (webhookUrl.trim()) channels.webhook = { url: webhookUrl.trim() };
@@ -110,6 +109,8 @@ export function AgentSettingsPanel({ agent }: Props) {
   });
 
   // A form, so a number out of range stops the save and keeps its text and message.
+  const descriptionProblem = tooLong(description, 2000);
+
   return (
     <form className="space-y-4" noValidate onSubmit={(e) => { e.preventDefault(); saveMutation.mutate(); }}>
       {/* Without the right to save, a switch that still flipped looked as if the agent had been switched off. */}
@@ -127,8 +128,10 @@ export function AgentSettingsPanel({ agent }: Props) {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={2}
-              maxLength={2000}
+              aria-invalid={descriptionProblem ? true : undefined}
+              aria-describedby={descriptionProblem ? 'agent-desc-problem' : undefined}
             />
+            {descriptionProblem && <p id="agent-desc-problem" className="mt-1 text-xs text-destructive">{descriptionProblem}</p>}
           </div>
           <div className="flex items-center justify-between rounded border p-3">
             <div>
@@ -238,7 +241,7 @@ export function AgentSettingsPanel({ agent }: Props) {
       <div className="flex justify-end">
         <Button
           type="submit"
-          disabled={!mayWrite || saveMutation.isPending}
+          disabled={!mayWrite || saveMutation.isPending || !!descriptionProblem}
         >
           {saveMutation.isPending ? (
             <>

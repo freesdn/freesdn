@@ -28,7 +28,7 @@ function RingChart({ value, size = 120, strokeWidth = 10, color = 'var(--color-p
   const offset = circumference - (value / 100) * circumference;
 
   return (
-    <svg width={size} height={size} className="transform -rotate-90">
+    <svg aria-hidden="true" width={size} height={size} className="transform -rotate-90">
       <circle
         cx={size / 2}
         cy={size / 2}

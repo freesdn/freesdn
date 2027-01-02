@@ -187,7 +187,8 @@
       "poeCycleInitiated": "已开始 PoE 重新上电",
       "poeCycleFailed": "PoE 重新上电失败",
       "portBounced": "端口重启成功",
-      "portBounceFailed": "端口重启失败 · 端口可能仍处于禁用状态。请检查端口状态。",
+      "portBounceFailed": "端口重启失败",
+      "portBounceNoAnswer": "没有收到应答。端口可能已被禁用：请在列表中查看，如已禁用，请将其启用。",
       "portEnabled": "端口已成功启用",
       "portDisabled": "端口已成功禁用",
       "portEnableFailed": "启用端口失败",
@@ -203,7 +204,6 @@
       "portConfigSaved": "端口配置已保存",
       "portConfigSaveFailed": "保存端口配置失败",
       "profileApplied": "已在 FreeSDN 中为 {{count}} 个端口记录配置文件",
-      "portConfigPartlySaved": "部分端口设置未保存",
       "vlanAssignmentsPartlyFailed": "{{count}} 个端口未更改",
       "profileNotOnSwitch": "交换机本身未更改。"
     },
@@ -579,6 +579,9 @@
     "actions": {
       "configure": "配置",
       "bouncePort": "重启端口",
+      "bounceOff": "端口已禁用",
+      "bounceAsk": "重启“{{port}}”？",
+      "bounceAskBody": "端口会被禁用约两秒，然后重新启用。在此期间，连接到该端口的设备会断开连接。请勿对通往控制器的端口执行此操作：之后将无法再通知交换机启用该端口，端口会一直处于禁用状态。",
       "poePowerCycle": "PoE 重新上电",
       "disable": "禁用",
       "enable": "启用",

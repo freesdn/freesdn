@@ -259,6 +259,8 @@ async def test_a_stop_of_an_idle_connection_waits_for_nothing() -> None:
 
 
 class _HandshakeSocket(_Socket):
+    client = None
+
     def __init__(self, auth: dict[str, Any]) -> None:
         super().__init__()
         self.auth = auth
@@ -266,8 +268,8 @@ class _HandshakeSocket(_Socket):
     async def accept(self) -> None:
         return None
 
-    async def receive_json(self) -> dict[str, Any]:
-        return self.auth
+    async def receive_text(self) -> str:
+        return json.dumps(self.auth)
 
 
 class _HandshakeSession:

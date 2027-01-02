@@ -625,7 +625,7 @@ export default function AgentsPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('AgentsPage.actions.export'), icon: Download, onClick: handleExport },
+          { label: t('AgentsPage.actions.export'), icon: Download, onClick: handleExport, disabled: agents.length === 0 },
         ]}
         primaryAction={{
           label: t('AgentsPage.actions.registerAgent'),

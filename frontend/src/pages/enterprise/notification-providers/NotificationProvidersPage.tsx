@@ -135,6 +135,7 @@ import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { ObjectView } from '@/components/object-view/ObjectView';
 import { formatElapsedMs } from '@/lib/duration';
+import { jsonProblem, pasteOverEmpty, readJson } from '@/lib/jsonText';
 import { MASK, summaryForDisplay } from './configSummary';
 import { providerTypeLabel } from '../components/providerType';
 
@@ -527,7 +528,7 @@ function buildProviderSchema(
     for (const [key, field] of Object.entries(cs)) {
       const v = data.config?.[key];
       if (field.type === 'json' && !isJsonObject(v)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', key], message: t('NotificationProvidersPage.form.invalidJson') });
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', key], message: (typeof v === 'string' && jsonProblem(v, 'object')) || t('NotificationProvidersPage.form.invalidJson') });
         continue;
       }
       if (!field.required) continue;
@@ -575,7 +576,6 @@ function JsonConfigField({
   'aria-describedby'?: string;
   'aria-invalid'?: boolean;
 }) {
-  const { t } = useTranslation('enterprise');
   const [raw, setRaw] = useState(() => {
     if (typeof value === 'string') return value;
     try {
@@ -584,25 +584,21 @@ function JsonConfigField({
       return '{}';
     }
   });
-  const [invalid, setInvalid] = useState(() => !isJsonObject(value));
+  const [invalid, setInvalid] = useState(() => (isJsonObject(value) ? undefined : jsonProblem(raw, 'object')));
 
   const handleChange = (text: string) => {
     setRaw(text);
     // An empty buffer is treated as "no value" (empty object) rather than a
     // parse error, so clearing the field doesn't show a spurious warning.
     if (text.trim() === '') {
-      setInvalid(false);
+      setInvalid(undefined);
       onChange({});
       return;
     }
-    try {
-      const parsed: unknown = JSON.parse(text);
-      setInvalid(!isJsonObject(parsed));
-      onChange(parsed);
-    } catch {
-      setInvalid(true);
-      onChange(text);
-    }
+    const problem = text === MASK ? undefined : jsonProblem(text, 'object');
+    setInvalid(problem);
+    // The text itself while it is wrong: the form then names the line, and saves nothing.
+    onChange(problem || text === MASK ? text : readJson(text));
   };
 
   return (
@@ -612,6 +608,7 @@ function JsonConfigField({
         placeholder={placeholder || '{\n  "X-Custom-Header": "value"\n}'}
         value={raw}
         onChange={(e) => handleChange(e.target.value)}
+        onPaste={pasteOverEmpty}
         onBlur={onBlur}
         name={name}
         {...a11y}
@@ -620,7 +617,7 @@ function JsonConfigField({
       {/* After a refused save the form's own message says it. */}
       {invalid && !a11y['aria-invalid'] && (
         <p className="text-xs text-destructive">
-          {t('NotificationProvidersPage.form.invalidJson')}
+          {invalid}
         </p>
       )}
     </>

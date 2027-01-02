@@ -22,11 +22,13 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import or_, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.base import OUTCOME_UNKNOWN_ANSWER, UNUSABLE_ID, AdapterResult
 from app.adapters.wireguard_link import TunnelSide, side_name, to_act_on, tunnel_side
+from app.core.controller_reach import lock_wait_lost
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import JudgedText, exception_text, reply_text
 from app.models.core import Controller, Site
@@ -810,6 +812,9 @@ class VPNOrchestrationService:
             .execution_options(populate_existing=True)
         )
         row = await self.db.get(Controller, gateway_id)
+        if hold and row is not None:
+            # Before its gateway, as a save of the gateway and a restore take them (E1809).
+            await self._held(row)
         if hold or row is None or row.deleted_at is not None:
             # Held (``FOR SHARE``) until the request commits: a pairing made now copies
             # the gateway as it stands, and an edit waits, then brings it in step.
@@ -2200,16 +2205,28 @@ class VPNOrchestrationService:
         side preflighted, before the first is written: another session could delete the
         next side's gateway, move it, or point it elsewhere, meanwhile. The reason it
         may not be written, or None."""
-        device = (
-            await self.db.execute(
-                select(Device)
-                .options(selectinload(Device.controller))
-                .where(Device.id == device_id, Device.deleted_at.is_(None))
-                .with_for_update(read=True)
-                .execution_options(populate_existing=True)
+        try:
+            # A job that holds the controller of this side can wait for its device (a
+            # restore). PostgreSQL then ends one of the two; in a savepoint it is this read
+            # alone, and the side that was written before is still put back (E1804).
+            async with self.db.begin_nested():
+                device = (
+                    await self.db.execute(
+                        select(Device)
+                        .options(selectinload(Device.controller))
+                        .where(Device.id == device_id, Device.deleted_at.is_(None))
+                        .with_for_update(read=True)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
+                ctrl = await self.side_controller(device, org_id, hold=True)
+        except DBAPIError as exc:
+            if not lock_wait_lost(exc):
+                raise
+            return (
+                "another job, such as a restore, is changing its gateway; nothing was sent to "
+                "it. Try again when that is done"
             )
-        ).scalar_one_or_none()
-        ctrl = await self.side_controller(device, org_id, hold=True)
         if (
             identity is None
             or ctrl is None

@@ -87,7 +87,12 @@ async def test_a_scan_is_queued_under_the_id_cancelling_revokes(monkeypatch) -> 
         # ``delay`` ends here too, without a task id: Celery then makes one up.
         queued.append({"args": args, "kwargs": kwargs, "task_id": task_id or str(uuid4())})
 
-    service = SimpleNamespace(create_discovery_scan=_create, cancel_discovery_scan=_cancel)
+    async def _known(_site_id: UUID) -> None:
+        return None
+
+    service = SimpleNamespace(
+        create_discovery_scan=_create, cancel_discovery_scan=_cancel, _assert_site_in_org=_known
+    )
     monkeypatch.setattr(voip_api, "_set_org", lambda svc, _user: svc)
     monkeypatch.setattr("app.core.site_access.assert_can_access_site", lambda *_a, **_k: None)
     monkeypatch.setattr("app.core.site_access.assert_site_write_for_request", lambda _s: None)

@@ -34,6 +34,8 @@ import {
   LayoutDashboard, List, Ban, Skull, Zap, Radio,
   Fingerprint, ExternalLink, CheckCircle2,
 } from 'lucide-react';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
 import { cn } from '@/lib/utils';
 import { SearchBar } from '@/components/ui/search-bar';
 import { useToast } from '@/hooks/use-toast';
@@ -42,6 +44,9 @@ import { useAuthStore } from '@/stores/authStore';
 import { api } from '@/lib/api';
 import { parseISO, isValid } from 'date-fns';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { cutFileName, saveServerCsv } from '@/lib/csv';
+import { localDate } from '@/lib/localInput';
+import { saveFile } from '@/lib/saveFile';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
 import { statusText } from '@/lib/statusText';
@@ -223,7 +228,7 @@ function MetricCard({
   };
   return (
     <Card className={cn('border-border/50', onClick && cn('cursor-pointer hover:border-primary/40 transition-colors', PRESSABLE_FOCUS), className)} onClick={onClick} {...pressable(onClick)}>
-      <CardContent noOffset className="p-4 max-[375px]:p-3">
+      <CardContent noOffset className="p-4 max-[23.5rem]:p-3">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p title={title} className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider max-sm:tracking-normal break-words">{title}</p>
@@ -288,33 +293,68 @@ function SeverityBadge({ severity }: { severity: string }) {
   );
 }
 
+/**
+ * The numbers of a bar show under the mouse. For the keyboard the chart is one stop: it opens at the newest bar, the
+ * arrow keys, Home and End go along the bars, and a screen reader hears the same words.
+ */
+function useBarKeys(label: string, words: string[]) {
+  const [focused, setFocused] = useState(false);
+  const [at, setAt] = useState<number | null>(null);
+  const last = words.length - 1;
+  const current = Math.min(at ?? last, last);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const next = { ArrowLeft: current - 1, ArrowDown: current - 1, ArrowRight: current + 1, ArrowUp: current + 1, Home: 0, End: last }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    setFocused(true);
+    setAt(Math.max(0, Math.min(last, next)));
+  };
+  return {
+    shown: focused ? current : -1,
+    chart: {
+      role: 'slider', tabIndex: 0, 'aria-label': label, 'aria-readonly': true,
+      'aria-valuemin': 1, 'aria-valuemax': last + 1, 'aria-valuenow': current + 1, 'aria-valuetext': words[current],
+      // A click on a bar gives the chart the focus too, and showed the numbers of the newest bar beside its own.
+      onKeyDown, onFocus: (e: React.FocusEvent) => setFocused(e.currentTarget.matches(':focus-visible')), onBlur: () => setFocused(false),
+    } as const,
+  };
+}
+
 /** 7-day bar chart with errors overlay */
-function DailyChart({ data, height = 100 }: { data: { date: string; total: number; errors: number; warnings?: number }[]; height?: number }) {
+function DailyChart({ label, data, height = 100 }: { label: string; data: { date: string; total: number; errors: number; warnings?: number }[]; height?: number }) {
   const { t } = useTranslation('logs');
+  const bars = (data ?? []).map((item) => {
+    const day = parseISO(item.date ?? '');
+    return {
+      ...item,
+      dayLabel: isValid(day) ? formatDateTime(day, 'dayMonth') : item.date,
+      numbers: t('LogsPage.charts.eventsErrors', { events: t('common:Counted.events', { count: item.total }), errors: t('common:Counted.errors', { count: item.errors }) }),
+    };
+  });
+  const { shown, chart } = useBarKeys(label, bars.map((bar) => `${bar.dayLabel}: ${bar.numbers}`));
   if (!data?.length) return <div className="text-sm text-muted-foreground text-center py-4">{t('LogsPage.charts.noData')}</div>;
   const maxCount = Math.max(...data.map(d => d.total), 1);
   return (
     // The height is the bars'; the dates stand below them. Inside one box of that height the bars were pushed up into the legend.
-    <div className="flex items-end gap-1.5">
-      {data.map((item, i) => {
+    <div className="flex items-end gap-1.5 rounded" {...chart}>
+      {bars.map((item, i) => {
         const barH = (item.total / maxCount) * height;
         const errH = (item.errors / maxCount) * height;
         const warnH = ((item.warnings || 0) / maxCount) * height;
-        const day = parseISO(item.date ?? '');
-        const dayLabel = isValid(day) ? formatDateTime(day, 'dayMonth') : item.date;
         return (
           <div key={i} className="min-w-0 flex-1 flex flex-col items-center group relative">
             {/* Centred over the first or last bars the label ran off a phone's screen: those anchor to the inner edge. */}
             <div
               className={cn(
                 'absolute -top-7 bg-popover border border-border rounded px-2 py-0.5 text-xs font-mono opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10',
+                i === shown && 'opacity-100',
                 i < data.length / 3 ? 'left-0' : i >= (data.length * 2) / 3 ? 'right-0' : 'left-1/2 -translate-x-1/2',
               )}
             >
-              {t('LogsPage.charts.eventsErrors', { events: t('common:Counted.events', { count: item.total }), errors: t('common:Counted.errors', { count: item.errors }) })}
+              {item.numbers}
             </div>
             <div className="w-full flex flex-col-reverse relative" style={{ height }}>
-              <div className="w-full bg-primary/20 rounded-t transition-all group-hover:bg-primary/40" style={{ height: barH }} />
+              <div className={cn('w-full bg-primary/20 rounded-t transition-all group-hover:bg-primary/40', i === shown && 'bg-primary/40')} style={{ height: barH }} />
               {errH > 0 && (
                 <div className="w-full bg-destructive/50 absolute bottom-0 rounded-t" style={{ height: errH }} />
               )}
@@ -322,7 +362,7 @@ function DailyChart({ data, height = 100 }: { data: { date: string; total: numbe
                 <div className="w-full bg-warning/30 absolute rounded-t" style={{ height: warnH, bottom: errH }} />
               )}
             </div>
-            <span className="mt-1 whitespace-nowrap text-[9px] text-muted-foreground">{dayLabel}</span>
+            <span className="mt-1 whitespace-nowrap text-[9px] text-muted-foreground">{item.dayLabel}</span>
           </div>
         );
       })}
@@ -354,13 +394,15 @@ function dayBars(data: HourlyCount[] | undefined): ActivityBar[] | null {
 }
 
 /** Bars of activity, one for each hour or day */
-function ActivityChart({ data, height = 60 }: { data: ActivityBar[]; height?: number }) {
+function ActivityChart({ label, data, height = 60 }: { label: string; data: ActivityBar[]; height?: number }) {
   const { t } = useTranslation('logs');
+  const words = (data ?? []).map((item) => `${item.label} · ${t('common:Counted.events', { count: item.count })}`);
+  const { shown, chart } = useBarKeys(label, words);
   if (!data?.length) return <div className="text-sm text-muted-foreground text-center py-4">{t('LogsPage.charts.noData')}</div>;
   const maxCount = Math.max(...data.map(d => d.count), 1);
   return (
     // Three days are up to 72 bars: the gaps between them alone would take much of the card.
-    <div className={cn('flex items-end', data.length <= 48 && 'gap-0.5')} style={{ height }}>
+    <div className={cn('flex items-end rounded', data.length <= 48 && 'gap-0.5')} style={{ height }} {...chart}>
       {data.map((item, i) => {
         const barH = (item.count / maxCount) * height;
         const errH = (item.errors / maxCount) * height;
@@ -370,13 +412,14 @@ function ActivityChart({ data, height = 60 }: { data: ActivityBar[]; height?: nu
             <div
               className={cn(
                 'absolute -top-6 bg-popover border border-border rounded px-1.5 py-0.5 text-[10px] font-mono opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10',
+                i === shown && 'opacity-100',
                 i < data.length / 3 ? 'left-0' : i >= (data.length * 2) / 3 ? 'right-0' : 'left-1/2 -translate-x-1/2',
               )}
             >
-              {item.label} · {t('common:Counted.events', { count: item.count })}
+              {words[i]}
             </div>
             <div className="w-full flex flex-col-reverse" style={{ height }}>
-              <div className="w-full bg-primary/30 rounded-t transition-all group-hover:bg-primary/50" style={{ height: barH }} />
+              <div className={cn('w-full bg-primary/30 rounded-t transition-all group-hover:bg-primary/50', i === shown && 'bg-primary/50')} style={{ height: barH }} />
               {errH > 0 && <div className="w-full bg-destructive/50 absolute bottom-0 rounded-t" style={{ height: errH }} />}
             </div>
           </div>
@@ -519,7 +562,7 @@ function OverviewTab() {
             </div>
           </CardHeader>
           <CardContent>
-            <DailyChart data={health.daily_histogram} height={120} />
+            <DailyChart label={t('LogsPage.overview.activity.title')} data={health.daily_histogram} height={120} />
           </CardContent>
         </Card>
 
@@ -795,8 +838,10 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     return d.toISOString();
   }, [hours]);
 
+  const logsKey = ['logs-list', page, levelFilter, sourceFilter, search, startDate, { siteId: selectedSiteId }];
   const logsRead = useQuery({
-    queryKey: ['logs-list', page, levelFilter, sourceFilter, search, startDate, { siteId: selectedSiteId }],
+    queryKey: logsKey,
+    placeholderData: keepWhilePaging(logsKey, 1),
     queryFn: () => fetchLogs({
       page, per_page: 50,
       level: levelFilter || undefined,
@@ -807,7 +852,8 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     }),
     refetchInterval: liveMode ? 5000 : false,
   });
-  const { data: logs, isLoading: logsLoading, isError: logsError } = logsRead;
+  const { data: logs, isLoading: logsLoading, isError: logsError, isPlaceholderData: logsWait } = logsRead;
+  const [shownPage, logsList] = usePageTurn(page, logsWait);
 
   const { data: stats } = useQuery({
     queryKey: ['logs-stats', hours, { siteId: selectedSiteId }],
@@ -834,16 +880,17 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     setExporting(fmt);
     try {
       const resp = await api.get('/logs/export/'+fmt+'?'+sp.toString(), { responseType: 'blob' });
-      const url = URL.createObjectURL(resp.data);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'freesdn_logs.'+fmt;
-      a.click();
-      URL.revokeObjectURL(url);
       const matching = logs?.total ?? 0;
-      if (resp.headers['x-export-truncated'] === 'true') {
+      const early = resp.headers['x-export-truncated'] === 'true';
+      const rows = early || matching > EXPORT_MAX_ROWS ? await exportedRows(resp.data, fmt) : 0;
+      const isCut = early || rows === EXPORT_MAX_ROWS;
+      const base = `freesdn-logs-${localDate()}`;
+      const name = `${isCut ? cutFileName(base, rows, matching > rows ? matching : 'more') : base}.${fmt}`;
+      if (fmt === 'csv') await saveServerCsv(name, resp.data);
+      else saveFile(name, resp.data);
+      if (early) {
         toast({ title: t('LogsPage.allLogs.exportCut.early'), description: t('LogsPage.allLogs.exportCut.earlyDescription') });
-      } else if (matching > EXPORT_MAX_ROWS && (await exportedRows(resp.data, fmt)) === EXPORT_MAX_ROWS) {
+      } else if (isCut) {
         toast({
           title: t('LogsPage.allLogs.exportCut.title', {
             max: EXPORT_MAX_ROWS.toLocaleString(formatLocale()), total: matching.toLocaleString(formatLocale()),
@@ -893,7 +940,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
               <CardDescription className="text-xs">{t(`LogsPage.allLogs.charts.${activity === 'hourlyActivity' ? 'hourlyHelp' : `${activity}Help`}`)}</CardDescription>
             </CardHeader>
             <CardContent>
-              <ActivityChart data={days ?? (stats.by_hour ?? []).map((bar) => ({ ...bar, label: hourLabel(bar) }))} height={60} />
+              <ActivityChart label={t(`LogsPage.allLogs.charts.${activity}`)} data={days ?? (stats.by_hour ?? []).map((bar) => ({ ...bar, label: hourLabel(bar) }))} height={60} />
             </CardContent>
           </Card>
           <Card className="border-border/50">
@@ -996,7 +1043,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
       )}
 
       {/* Log list */}
-      <Card className="border-border/50 overflow-hidden">
+      <Card ref={logsList} className="border-border/50 overflow-hidden">
         {logsLoading ? (
           <div className="flex items-center justify-center py-12 text-muted-foreground">
             <RefreshCw className="h-5 w-5 animate-spin mr-2" /> {t('LogsPage.allLogs.loading')}
@@ -1012,7 +1059,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
           </div>
         ) : (
           <>
-            <div className="max-h-[600px] overflow-y-auto">
+            <div key={shownPage} className={cn('max-h-[600px] overflow-y-auto', logsWait && WAITING_ROWS)} aria-busy={logsWait || undefined}>
               {logs.items.map(entry => (
                 <LogEntryRow key={entry.id} entry={entry} />
               ))}
@@ -1021,13 +1068,13 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
             {logs.pages > 1 && (
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-border/50 bg-muted/20">
                 <span className="text-xs text-muted-foreground">
-                  {t('LogsPage.allLogs.pagination.showing', { count: logs.total, from: ((page-1)*50)+1, to: Math.min(page*50, logs.total), total: logs.total.toLocaleString(formatLocale()) })}
+                  {t('LogsPage.allLogs.pagination.showing', { count: logs.total, from: ((shownPage-1)*50)+1, to: Math.min(shownPage*50, logs.total), total: logs.total.toLocaleString(formatLocale()) })}
                 </span>
                 <div className="flex items-center gap-1">
-                  <Button variant="outline" size="sm" className="h-7 text-xs" disabled={page <= 1}
+                  <Button turnsPage variant="outline" size="sm" className="h-7 text-xs" disabled={shownPage <= 1} busy={logsWait}
                     onClick={() => setPage(page - 1)}>{t('LogsPage.allLogs.pagination.previous')}</Button>
-                  <span className="whitespace-nowrap text-xs text-muted-foreground px-2">{t('LogsPage.allLogs.pagination.pageOf', { page, pages: logs.pages })}</span>
-                  <Button variant="outline" size="sm" className="h-7 text-xs" disabled={page >= logs.pages}
+                  <span className="whitespace-nowrap text-xs text-muted-foreground px-2">{t('LogsPage.allLogs.pagination.pageOf', { page: shownPage, pages: logs.pages })}</span>
+                  <Button turnsPage variant="outline" size="sm" className="h-7 text-xs" disabled={shownPage >= logs.pages} busy={logsWait}
                     onClick={() => setPage(page + 1)}>{t('LogsPage.allLogs.pagination.next')}</Button>
                 </div>
               </div>

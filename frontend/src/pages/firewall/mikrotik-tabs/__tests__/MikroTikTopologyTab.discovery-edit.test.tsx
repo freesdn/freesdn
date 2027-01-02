@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * The neighbor discovery settings dialog sends what changed. An emptied protocol switches discovery off: RouterOS
- * 7.25.2 takes protocol "" (main agent's lab check, 3d0db6bf4), so it is staged as "". An emptied interface list the
+ * 7.25.2 takes protocol "" (our lab check, 3d0db6bf4), so it is staged as "". An emptied interface list the
  * router reads as a name prefix, so it is not staged. Until 2026-12-08 both were left out and the router kept them.
  */
 import { beforeEach, expect, it, vi, type Mock } from 'vitest';

@@ -234,7 +234,7 @@ const aiThreads: Record<string, { ask: string; tool?: string; args?: object; fou
   },
   [aiConversations[2].id]: {
     ask: 'Is HQ-Core-SW-01 still too hot?', tool: 'get_alerts', args: { status: 'active' },
-    found: '[CRITICAL] Core switch too hot: HQ-Core-SW-01: device.temperature is 84 (threshold: > 80). Resolved.',
+    found: '[CRITICAL] Core switch too hot: HQ-Core-SW-01: Temperature is 84 °C (threshold: > 80 °C). Resolved.',
     reply: 'No, that alert is resolved. The switch reported 84 °C, and the rule fires above 80 °C. If it comes back, look at its fans and at the air in the rack.',
   },
   [aiConversations[3].id]: {

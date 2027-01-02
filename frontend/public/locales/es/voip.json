@@ -835,7 +835,7 @@
       },
       "tls": {
         "label": "Permitir certificado TLS autofirmado / expirado",
-        "help": "Marca esto solo si tu PBX usa un certificado autofirmado o expirado. La opción predeterminada es la verificación estricta. La anulación se aplica por PBX y queda registrada en la auditoría."
+        "help": "Marca esto solo si tu PBX usa un certificado autofirmado o expirado. Sin la comprobación, FreeSDN no puede saber si de verdad habla con tu PBX. De forma predeterminada, el certificado se comprueba. La excepción se aplica por PBX y queda registrada en la auditoría."
       }
     },
     "confirm": {
@@ -965,7 +965,7 @@
   "components": {
     "phoneStatus": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "inCall": "En llamada",
       "ringing": "Sonando",
       "dnd": "No molestar",
@@ -1323,7 +1323,7 @@
         "placeholder": "Estado",
         "all": "Todos los estados",
         "online": "En línea",
-        "offline": "Desconectado",
+        "offline": "Sin conexión",
         "inCall": "En llamada"
       }
     },
@@ -1732,8 +1732,7 @@
       "descriptionPlaceholder": "Descripción opcional",
       "sipSettingsLabel": "Configuración SIP (JSON)",
       "networkSettingsLabel": "Configuración de red (JSON)",
-      "customSettingsLabel": "Configuración personalizada (JSON)",
-      "invalidJson": "JSON no válido"
+      "customSettingsLabel": "Configuración personalizada (JSON)"
     },
     "toast": {
       "errorTitle": "Error",

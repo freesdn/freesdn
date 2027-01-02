@@ -127,11 +127,11 @@ def _enforce_read_only(*, force: bool, action: str) -> None:
 
     Centralised so the message + behaviour stay in sync across the ONVIF write
     methods, mirroring the Hikvision adapter's gate exactly: every device action is
-    refused, PTZ moves and presets too (owner, 2026-12-12); ``force=True`` never
+    refused, PTZ moves and presets too (decided 2026-12-12); ``force=True`` never
     lifts read-only mode.
     """
     if action == "PTZ stop":
-        # The one live action read-only mode lets through (owner, 2026-12-17 night):
+        # The one live action read-only mode lets through (decided 2026-12-17 night):
         # a stop ends a move started before the switch, and changes nothing lasting.
         return
     read_only = _is_adapter_read_only()
@@ -484,6 +484,9 @@ class ONVIFAdapter(BaseAdapter):
     Tested vendors: Hikvision, Dahua, Axis, Reolink, Amcrest,
     Hanwha/Samsung, Bosch, Vivotek, Uniview, Lorex, TP-Link VIGI.
     """
+
+    #: ``ptz_control`` sends a Timeout with the move.
+    ptz_move_ends_itself: ClassVar[bool] = True
 
     manifest: ClassVar[AdapterManifest] = AdapterManifest(
         id="onvif",
@@ -1076,6 +1079,12 @@ class ONVIFAdapter(BaseAdapter):
     # =========================================================================
     # Discovery Methods (BaseAdapter interface)
     # =========================================================================
+
+    @property
+    def offers_ptz(self) -> bool:
+        """Whether a media profile read at connect names a PTZ configuration (E1811). Not
+        whether the device has a PTZ service: a fixed camera can advertise one too (E1822)."""
+        return any(getattr(profile, "PTZConfiguration", None) for profile in self._profiles)
 
     @property
     def device_info(self) -> dict[str, str]:

@@ -58,6 +58,7 @@ import { failureText } from '@/hooks/useBulkRun';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { humanizeValue, statusText } from '@/lib/statusText';
+import { jsonProblem, pasteOverEmpty, readJson } from '@/lib/jsonText';
 import { DevicePicker } from '../components/DevicePicker';
 import { RecordsOnlyNote } from '../components/RecordsOnlyNote';
 import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
@@ -228,6 +229,9 @@ export default function BulkOperationsPage() {
   const takenTogether = form.operation !== 'push_config' && form.scope !== 'device_list';
   const deviceType = takenTogether && form.device_type === 'router' ? '' : form.device_type;
 
+  const configProblem = form.operation === 'push_config' ? jsonProblem(form.config, 'object') : undefined;
+  const stagesProblem = form.strategy === 'staged' ? jsonProblem(form.stages, 'list') : undefined;
+
   function openCreate() {
     // Open on an operation this account may run.
     setForm((p) => (mayRun[p.operation] ? p : { ...p, operation: Object.keys(mayRun).find((o) => mayRun[o]) ?? p.operation }));
@@ -238,10 +242,9 @@ export default function BulkOperationsPage() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let config: Record<string, any> | undefined;
     let stages: Array<{ percent: number; wait_minutes?: number }> | undefined;
-    try {
-      if (form.operation === 'push_config') config = JSON.parse(form.config);
-      if (form.strategy === 'staged') stages = JSON.parse(form.stages);
-    } catch { toast({ title: t('BulkOperationsPage.toasts.error'), description: t('BulkOperationsPage.toasts.invalidJson'), variant: 'destructive' }); return; }
+    if (configProblem || stagesProblem) return;
+    if (form.operation === 'push_config') config = readJson(form.config);
+    if (form.strategy === 'staged') stages = readJson(form.stages);
 
     createMutation.mutate({
       operation: form.operation,
@@ -559,11 +562,15 @@ export default function BulkOperationsPage() {
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.configPayload')}</Label>
                 <textarea aria-label={t('BulkOperationsPage.createDialog.configPayload')}
-                  className="w-full h-32 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full h-32 font-mono text-sm bg-background border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                   value={form.config}
                   onChange={e => setForm(p => ({ ...p, config: e.target.value }))}
+                  onPaste={pasteOverEmpty}
                   spellCheck={false}
+                  aria-invalid={configProblem ? true : undefined}
+                  aria-describedby={configProblem ? 'bulk-config-problem' : undefined}
                 />
+                {configProblem && <p id="bulk-config-problem" className="text-xs text-destructive">{configProblem}</p>}
               </div>
             )}
 
@@ -603,11 +610,14 @@ export default function BulkOperationsPage() {
                   <div className="space-y-2">
                     <Label>{t('BulkOperationsPage.rollout.stages')}</Label>
                     <textarea aria-label={t('BulkOperationsPage.rollout.stages')}
-                      className="w-full h-32 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full h-32 font-mono text-sm bg-background border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                       value={form.stages}
                       onChange={e => setForm(p => ({ ...p, stages: e.target.value }))}
                       spellCheck={false}
+                      aria-invalid={stagesProblem ? true : undefined}
+                      aria-describedby={stagesProblem ? 'bulk-stages-problem' : undefined}
                     />
+                    {stagesProblem && <p id="bulk-stages-problem" className="text-xs text-destructive">{stagesProblem}</p>}
                     <p className="text-xs text-muted-foreground break-words">{t('BulkOperationsPage.rollout.stagesHint')} {`{ "percent": 10, "wait_minutes": 15 }`}</p>
                   </div>
                 )}
@@ -616,7 +626,7 @@ export default function BulkOperationsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCreate(false)}>{t('BulkOperationsPage.actions.cancel')}</Button>
-            <Button onClick={handleCreate} disabled={!mayRun[form.operation] || createMutation.isPending || !hasTarget}>
+            <Button onClick={handleCreate} disabled={!mayRun[form.operation] || createMutation.isPending || !hasTarget || !!configProblem || !!stagesProblem}>
               {createMutation.isPending ? t('BulkOperationsPage.actions.creating') : t('BulkOperationsPage.actions.createAndRun')}
             </Button>
           </DialogFooter>

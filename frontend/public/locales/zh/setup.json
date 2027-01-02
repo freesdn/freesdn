@@ -145,13 +145,13 @@
       "retry": "重试"
     },
     "errors": {
-      "notApplied": "未能开启“仅监控”模式：{{error}}。此安装仍可更改设备。请在添加控制器之前重试。",
-      "notInForce": "服务器已保存该选择，但未开启“仅监控”模式。此安装仍可更改设备。请在添加控制器之前重试。",
+      "notApplied": "未能开启“仅监控”模式：{{error}}。此实例仍可更改设备。请在添加控制器之前重试。",
+      "notInForce": "服务器已保存该选择，但未开启“仅监控”模式。此实例仍可更改设备。请在添加控制器之前重试。",
       "noAnswer": "服务器没有响应",
       "checkFailed": "无法检查只读模式是否已开启。如果已开启，即使选择“管理”，FreeSDN 也不会更改设备。"
     },
     "alreadyOn": {
-      "environment": "服务器上的 ADAPTER_READ_ONLY=true 使此安装保持只读，因此这里无法选择“管理”。如需让 FreeSDN 更改设备，请在服务器的 .env 文件中设置 ADAPTER_READ_ONLY=false 并重启 FreeSDN。",
+      "environment": "服务器上的 ADAPTER_READ_ONLY=true 使此实例保持只读，因此这里无法选择“管理”。如需让 FreeSDN 更改设备，请在服务器的环境文件中设置 ADAPTER_READ_ONLY=false 并重新创建容器。仅重启不会读取该文件。",
       "setting": "“仅监控”模式已开启。向导不会将其关闭。如需让 FreeSDN 更改设备，请在完成向导后，到“设置”的“只读 / 写入权限”中关闭只读模式。"
     }
   },
@@ -459,6 +459,7 @@
       "passPlaceholder": "创建该备份时使用的口令",
       "submit": "还原此实例",
       "failed": "还原失败，请检查文件和口令。",
+      "lost": "服务器回复之前连接已断开。恢复可能已经完成：请重新加载此页面。如果打开了登录页面，则说明已完成。",
       "unconfirmed": "恢复尚未确认。请在重试前查看服务器状态。"
     },
     "hero": {

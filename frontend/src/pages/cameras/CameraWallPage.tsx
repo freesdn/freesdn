@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { readAllCameras } from './readAllCameras';
 
-import { pollUntilFinal } from '@/lib/api/liveRead';
+import { isAccessGone, pollUntilFinal } from '@/lib/api/liveRead';
 
 export default function CameraWallPage() {
   const { t } = useTranslation('cameras');
@@ -63,7 +63,7 @@ export default function CameraWallPage() {
   }, [setSearchParams]);
 
   // Fetch cameras
-  const { data: camerasData, isLoading, isError } = useQuery({
+  const { data: lastRead, isLoading, isError, error } = useQuery({
     queryKey: ['cameras', 'wall-page', selectedSiteId],
     queryFn: async () => {
       return readAllCameras({ site_id: selectedSiteId || undefined });
@@ -71,6 +71,7 @@ export default function CameraWallPage() {
     refetchInterval: pollUntilFinal(30_000),
   });
 
+  const camerasData = isAccessGone(error) ? undefined : lastRead;
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
 
   return (

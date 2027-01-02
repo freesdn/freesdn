@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Since 1502b01c2 (main agent) a MikroTik gateway answers the IPsec view in pfSense's shapes: phase 1 peers, phase 2
+ * Since 1502b01c2 a MikroTik gateway answers the IPsec view in pfSense's shapes: phase 1 peers, phase 2
  * policies, and live status (SAs and installed policies). Until 2026-12-08 its VPN tab left the IPsec cards out
  * ("IPsec it does not read"). They show now, read-only: the rows carry no RouterOS ids, so there is no Connect,
  * Disconnect or Apply changes.

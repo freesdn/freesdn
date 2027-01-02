@@ -424,7 +424,7 @@ ANOMALY_SERIES_PAGE = 1000
 
 #: A series (a device's metric with its labels) is judged against its own samples of
 #: the window once it has this many there; one with fewer, against the samples of
-#: every series the rule reads (owner decision 2026-12-19, B13).
+#: every series the rule reads (project decision 2026-12-19, B13).
 ANOMALY_OWN_BASELINE_MIN = 30
 
 #: Samples the default window holds beyond those: a reading missed now and then does not
@@ -467,6 +467,37 @@ _WHOLE_UNIT_METRICS = frozenset(
 
 #: The most devices an anomaly alert's details name.
 ANOMALY_DEVICES_NAMED = 20
+
+#: What the message of an alert calls the metrics that FreeSDN records itself, and their
+#: units. Mails and chats said "device.cpu_usage is 93" (E1796). A metric of another name
+#: was sent in by somebody, who knows it by that name.
+_METRIC_WORDS = {
+    "device.cpu_usage": ("CPU usage", "%"),
+    "device.memory_usage": ("Memory usage", "%"),
+    "device.temperature": ("Temperature", " °C"),
+    "device.clients": ("Number of clients", ""),
+    "device.uptime": ("Uptime", " seconds"),
+}
+
+
+def _reading_in_words(metric: str, value: float) -> str:
+    """For example "CPU usage is 93%", or "The device is offline"."""
+    if metric == "device.status" and value in (0, 1):
+        return "The device is online" if value else "The device is offline"
+    name, unit = _METRIC_WORDS.get(metric, (metric, ""))
+    # A whole number in full: an uptime was "1.23457e+06".
+    whole = abs(value) < 1e15 and float(value).is_integer()
+    return f"{name} is {int(value) if whole else format(value, 'g')}{unit}"
+
+
+def _breach_in_words(metric: str, value: float, operator: str, threshold: Any) -> str:
+    """The reading, and the limit of the rule: "CPU usage is 93% (threshold: > 90%)"."""
+    said = _reading_in_words(metric, value)
+    if said.startswith("The device is "):
+        return said
+    unit = _METRIC_WORDS.get(metric, ("", ""))[1]
+    return f"{said} (threshold: {operator} {threshold}{unit})"
+
 
 #: How old a series' newest sample may be, past the rule's check interval, to raise an
 #: anomaly alert: a reading is recorded up to 15 minutes after it was measured
@@ -579,6 +610,11 @@ CONDITIONS_UNREADABLE = "conditions_unreadable"
 _COMPARISON_UNREADABLE_CODE = "comparison_unreadable"
 _TARGETS_GONE_CODE = "targets_gone"
 _NEVER_RECORDED_CODE = "event_never_recorded"
+_PATTERN_UNREADABLE_CODE = "pattern_unreadable"
+PATTERN_UNREADABLE = (
+    "its number of events or its time window cannot be read, so it raises no alert. Enter "
+    "a whole number and a window of a second or more, and save the rule"
+)
 TARGETS_GONE = (
     "every site, device or group it names is deleted, so it raises no alert. Choose "
     "another one and save the rule, or delete it"
@@ -781,7 +817,7 @@ class _Judgement(NamedTuple):
 class _SeriesBaselines:
     """The baseline each series of an anomaly window is judged against: its own
     samples once it has :data:`ANOMALY_OWN_BASELINE_MIN` of them, else the samples of
-    every series the rule reads (owner decision 2026-12-19, B13). One baseline for
+    every series the rule reads (project decision 2026-12-19, B13). One baseline for
     all let a noisy device widen it and hide a quiet device's spike."""
 
     def __init__(self, shared: _Baseline, own: dict[str, _Baseline]) -> None:
@@ -3393,18 +3429,22 @@ class AlertRuleService:
         worker evaluated and notified with the sites they could reach when they saved
         it, after they were deactivated, demoted or lost a site's grant.
         Such a rule is not evaluated and the Alert Rules
-        page says why, until an administrator saves it again (owner decision
+        page says why, until an administrator saves it again (project decision
         2026-12-16, option (a): nothing fires beyond what a current user may see, and
         nothing stops silently). A rule no one authored (sample data, an import) is not
         paused. ``authors`` caches each author's answer within one pass or reply.
 
         A pattern rule over events nobody records is paused whoever wrote it: it looked
-        active and could never fire (E548).
+        active and could never fire (E548). So is one whose count or window is no number,
+        as an older version could store it: it was left out with a line in the log (E1819).
         """
         if getattr(rule, "rule_type", None) == "pattern":
             why = never_counted(rule.conditions)
             if why is not None:
                 return PausedRule(_NEVER_RECORDED_CODE, None, why)
+            count = self._pattern_min_count(rule.conditions)
+            if count is None or self._pattern_window_seconds(rule) is None:
+                return PausedRule(_PATTERN_UNREADABLE_CODE, None, PATTERN_UNREADABLE)
         if str(rule.rule_type) in METRIC_RULE_TYPES and named_metric(rule.conditions) is None:
             return PausedRule(CONDITIONS_UNREADABLE, None)
         if str(rule.rule_type) == "threshold" and not threshold_reads(rule.conditions):
@@ -3961,7 +4001,7 @@ class AlertRuleService:
                     "breach_series": labels_hash,
                     "message": self._about(
                         about[device_id, site_id],
-                        f"{metric} is {value:g} (threshold: {operator} {threshold})",
+                        _breach_in_words(metric, value, operator, threshold),
                     ),
                     "details": {
                         **about[device_id, site_id],
@@ -4145,7 +4185,7 @@ class AlertRuleService:
                         "device_id": device_id,
                         "metric": metric,
                         "message": self._about(
-                            names, f"{metric} is {value} (threshold: {operator} {threshold})"
+                            names, _breach_in_words(metric, value, operator, threshold)
                         ),
                         "details": {
                             **names,
@@ -5567,7 +5607,8 @@ class AlertRuleService:
                     "judged_at": judged[site_id],
                     "judged_from": cutoff.timestamp(),
                     "message": self._about(
-                        about, f"{metric} = {float(latest):.4g} is anomalous ({against})"
+                        about,
+                        f"{_reading_in_words(metric, float(latest))}, which is unusual ({against})",
                     ),
                     "details": {
                         **about,

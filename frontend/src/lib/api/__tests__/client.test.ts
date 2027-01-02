@@ -9,7 +9,8 @@
  * would just re-test axios.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { getApiErrorMessage, getCookie, getWebSocketUrl } from '@/lib/api/client';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { api, getApiErrorMessage, getCookie, getWebSocketUrl } from '@/lib/api/client';
 
 describe('getApiErrorMessage', () => {
   it('returns the fallback when there is no error object', () => {
@@ -127,5 +128,23 @@ describe('getWebSocketUrl', () => {
     const url = getWebSocketUrl();
     expect(url).toMatch(/^wss?:\/\//);
     expect(url.endsWith('/api/v1/ws')).toBe(true);
+  });
+});
+
+describe('a refused download', () => {
+  // The refusal of a request for a file comes as a file too, and every page showed its own general text in its place.
+  const refused = (data: unknown) => api.get('/logs/export/csv', {
+    responseType: 'blob',
+    adapter: async (config: InternalAxiosRequestConfig) => {
+      throw new AxiosError('Request failed with status code 403', AxiosError.ERR_BAD_REQUEST, config, {}, { status: 403, statusText: '', data, headers: {}, config });
+    },
+  }).then(() => 'no error', (e: unknown) => getApiErrorMessage(e, 'Export failed'));
+
+  it('keeps the reason of the server', async () => {
+    expect(await refused(new Blob([JSON.stringify({ error: { message: 'Only an administrator may export the logs' } })]))).toBe('Only an administrator may export the logs');
+  });
+
+  it('falls back to the text of the page when the answer is not JSON', async () => {
+    expect(await refused(new Blob(['<html>403</html>']))).toBe('Export failed');
   });
 });

@@ -60,6 +60,15 @@ export function write(key: string, value: string): void {
   }
 }
 
+/** At the end of a session: the Back button showed the next person what the one before had searched for. */
+export function forgetSearches(): void {
+  try {
+    for (const key of Object.keys(window.sessionStorage)) if (key.startsWith(PREFIX)) window.sessionStorage.removeItem(key);
+  } catch {
+    // No storage: nothing to forget.
+  }
+}
+
 export function useRememberedSearch(
   ref: RefObject<HTMLElement | null>,
   label: string,

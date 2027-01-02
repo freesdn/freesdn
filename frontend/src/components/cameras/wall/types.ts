@@ -6,6 +6,7 @@
  * Enterprise-grade multi-channel surveillance wall supporting up to 64
  * simultaneous camera feeds with adaptive refresh rates.
  */
+import type { PtzControlsReport } from '../ptzOffers';
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -118,6 +119,7 @@ export interface WallCamera {
   ip_address?: string;
   location?: string;
   has_ptz?: boolean;
+  ptz_controls?: PtzControlsReport;
   has_audio?: boolean;
   is_recording?: boolean;
   vendor?: string;
@@ -205,6 +207,8 @@ export interface CellHighlight {
 // ---------------------------------------------------------------------------
 
 export interface CellReplay {
+  /** The camera it was asked for */
+  cameraId: string;
   startTime: string;
   endTime: string;
   videoUrl?: string;

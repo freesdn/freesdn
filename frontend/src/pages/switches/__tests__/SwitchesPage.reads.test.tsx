@@ -7,13 +7,13 @@
  * there the tab never showed. Values the switch did not report were shown as the usual defaults (RSTP, 32768), and a
  * failed list of LAGs or profiles as an empty one. An unknown capability counted as "not supported".
  */
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { InternalAxiosRequestConfig } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { switchesApi } from '@/lib/api';
 import { api } from '@/lib/api/client';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import SwitchesPage from '../SwitchesPage';
 import { apiPort, fakeSwitchApi, refused, SWITCH, type Answer, type Routes } from './fakeSwitchApi';
 
@@ -75,7 +75,7 @@ describe('switch tabs', { timeout: 20_000 }, () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(reads).toHaveBeenCalled());
     await expect(reads.mock.results[0].value).rejects.toThrow();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    await turns();
     expect(screen.getByText('Total TX')).toBeInTheDocument();
     reads.mockRestore();
   });

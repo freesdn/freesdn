@@ -141,6 +141,50 @@ describe.each(Object.entries(pads))('PTZ hold on the %s', (_name, renderPad) => 
     await waitFor(() => expect(sent).toEqual(['up', 'stop']));
   });
 
+  it('sends a Stop that waits for its move at once when the page is closed, and only once', async () => {
+    hold = true;
+    renderPad();
+    const b = await button('Pan up');
+    down(b); up(b);
+    await settle();
+    expect(sent).toEqual(['up']);
+    fireEvent(window, new Event('pagehide'));
+    await settle();
+    expect(sent).toEqual(['up', 'stop']);
+    await answer(0);
+    await answer(1);
+    await settle();
+    expect(sent).toEqual(['up', 'stop']);
+  });
+
+  it('stops when the pad and then the page are closed before the move is answered', async () => {
+    hold = true;
+    const { unmount } = renderPad();
+    const b = await button('Pan up');
+    down(b); up(b);
+    await settle();
+    unmount();
+    await settle();
+    expect(sent).toEqual(['up']);
+    fireEvent(window, new Event('pagehide'));
+    await settle();
+    expect(sent).toEqual(['up', 'stop']);
+    await answer(0);
+    await answer(1);
+    fireEvent(window, new Event('pagehide'));
+    await settle();
+    expect(sent).toEqual(['up', 'stop']);
+  });
+
+  it('stops when the page is closed while a button is held', async () => {
+    renderPad();
+    down(await button('Pan left'));
+    await settle();
+    fireEvent(window, new Event('pagehide'));
+    await settle();
+    expect(sent).toEqual(['left', 'stop']);
+  });
+
   it('still sends the Stop when the move failed: the camera may have started', async () => {
     hold = true;
     renderPad();

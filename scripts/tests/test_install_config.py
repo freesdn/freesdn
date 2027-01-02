@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -228,6 +229,51 @@ def test_after_a_power_cut_in_a_build_nothing_comes_from_the_cache(installation)
     assert builds() == [False] and note.read_text() == "second run\n"
 
 
+def test_a_power_cut_in_the_build_of_another_tier_counts_too(installation):
+    """E1832: Lite and Pro build the same images from one cache, and only the note of the
+    same env file was looked at."""
+    boot, script = installation / "boot_id", installation / "install.sh"
+    script.write_text(script.read_text().replace("/proc/sys/kernel/random/boot_id", str(boot)))
+    docker, note = installation / "bin/docker", installation / ".env.lite.building"
+    works, calls = docker.read_text(), installation / "docker-calls"
+
+    def built(tier, code=0):
+        calls.unlink(missing_ok=True)
+        result = run(installation, "--tier", tier)
+        assert result.returncode == code, result.stdout + result.stderr
+        lines = [line for line in calls.read_text().splitlines() if " build " in line]
+        assert len(lines) == 1 and ("--no-cache" in lines[0]) == ("the start" in result.stdout)
+        return "from the start" if "--no-cache" in lines[0] else "from the cache"
+
+    boot.write_text("first run\n")
+    docker.write_text(works + 'case "$*" in *" build "*) exit 7;; esac\n')
+    assert built("lite", 7) == "from the cache"
+    boot.write_text("second run\n")
+    assert built("pro", 7) == "from the start"
+    assert (installation / ".env.pro.building").read_text() == "second run\n"
+    docker.write_text(works)
+    assert built("pro") == "from the start"
+    # Pro is whole now; what only Lite builds is not known to be.
+    assert [p.name for p in installation.glob(".env*.building")] == [note.name]
+    assert built("pro") == "from the cache"
+    assert built("lite") == "from the start"
+    assert built("lite") == "from the cache"
+    assert not list(installation.glob(".env*.building"))
+
+
+def test_a_network_drive_that_does_not_answer_holds_no_installer_up(installation):
+    """E1831: no signal ends a sync that hangs there, so ``timeout`` waited for it too."""
+    script, note = installation / "install.sh", installation / ".env.pro.building"
+    text = script.read_text()
+    script.write_text(text.replace("{1..1500}", "{1..9}").replace("timeout 300", "timeout 2"))
+    hangs = "#!/bin/sh\n[ $# = 0 ] || exit 0\ntrap '' TERM\nsleep 40\n"
+    (installation / "bin/sync").write_text(hangs)
+    started = time.monotonic()
+    result = run(installation, "--tier", "pro")
+    assert result.returncode == 0 and "Images built" in result.stdout
+    assert time.monotonic() - started < 30 and note.exists()
+
+
 def test_with_very_little_memory_go_builds_with_one_compiler(installation):
     """E1782: beside a running Lite on 4 GB less than 2 GB is free; the backend image took 1.8."""
     (installation / "meminfo").write_text("MemAvailable: 1800000 kB\n")
@@ -311,6 +357,13 @@ def test_which_prometheus_file_is_looked_at(tmp_path, monkeypatch, capsys):
         [said] = removed_target_searches(json.dumps(config), tmp_path)
         assert "prom.yml finds targets with azure_sd_configs" in said
         assert said.endswith("out of the folder.") is (source == "mine")
+    # The option and its path as two words, also behind the program itself (E1789).
+    two = ["--web.enable-lifecycle", "--config.file", "/cfg/prom.yml"]
+    for words in ({"command": two}, {"command": None, "entrypoint": ["/bin/prometheus", *two]}):
+        config["services"]["prometheus"] = {**service, **words}
+        assert len(removed_target_searches(json.dumps(config), tmp_path)) == 1
+    config["services"]["prometheus"] = {**service, "command": ["--config.file"]}
+    assert removed_target_searches(json.dumps(config), tmp_path) == []
     # A file this user may not read does not end the installer, and is not passed in silence.
     def refused(self, **_):
         raise PermissionError(13, "Permission denied")
@@ -636,6 +689,48 @@ def test_a_start_that_fails_shows_what_failed(installation):
     assert "freesdn-lite-api-1 (unhealthy)" in result.stdout
     assert "migration 081 failed for ***" in result.stdout
     assert secret not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("names", "removed"),
+    [
+        (["freesdn-lite-db-1", "aa2250a3f4b6_freesdn-lite-api-1"], ["id1"]),
+        (["freesdn-lite-db-1", "freesdn-lite-api-1"], []),
+        (["my-aa2250a3f4b6_own-1", "AA2250A3F4B6_own-1"], []),
+        ([], []),
+    ],
+)
+def test_a_start_after_one_that_was_broken_off(installation, names, removed):
+    """E1851: Ctrl-C while the containers were replaced left a new one, never started, under a
+    temporary name. The next run ended on it, or left its service down and said nothing."""
+    assert run(installation).returncode == 0
+    (installation / "docker-calls").unlink()
+    answers = "".join(f'  "inspect "*" id{n}") echo "/{x}" ;;\n' for n, x in enumerate(names))
+    ids = " ".join(f"id{n}" for n in range(len(names)))
+    _docker(
+        installation,
+        f'case "$*" in\n{answers}  *" ps --all --quiet --status created") echo "{ids}" ;;\n'
+        "esac\nexit 0\n",
+    )
+    result = subprocess.run(
+        [shutil.which("bash"), "install.sh", "--skip-prereqs"],
+        cwd=installation,
+        env={
+            **{k: v for k, v in os.environ.items() if k not in _SHELL_SETTINGS},
+            "PATH": str(installation / "bin") + os.pathsep + os.environ["PATH"],
+            "DOCKER_CALLS": str(installation / "docker-calls"),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    calls = (installation / "docker-calls").read_text().splitlines()
+    assert "Stack started" in result.stdout, result.stderr
+    assert [line for line in calls if line.startswith("rm ")] == [f"rm {x}" for x in removed]
+    (start,) = [n for n, line in enumerate(calls) if line.endswith(" up -d")]
+    assert all(calls.index(f"rm {x}") < start for x in removed)
+    assert ("was broken off" in result.stdout) is bool(removed)
 
 
 def test_without_an_override_file_nothing_is_said_or_added(installation):

@@ -52,7 +52,7 @@ from app.core.tls_errors import tls_verify_failure, tls_words_in
 from app.core.url_secrets import reply_text
 from app.models.core import Organization, Site
 from app.modules.firewall.adapter_settings import gateway_adapter_settings
-from app.modules.firewall.gateway_bodies import port_forward_edit, vendor_body
+from app.modules.firewall.gateway_bodies import port_forward_edit, rule_family, vendor_body
 from app.modules.firewall.gateway_credentials import (
     adapter_login,
     brings_the_first_secret,
@@ -78,6 +78,7 @@ from app.modules.firewall.models import (
 from app.modules.firewall.schemas import refuse_blocked_addresses
 from app.services.adapter_preflight_common import ConfirmationRequiredError
 from app.services.public_host import ask_about_a_public_host, look_up, tested_address
+from app.services.site_contents import hold_live_sites
 
 logger = logging.getLogger(__name__)
 
@@ -907,6 +908,10 @@ class GatewayService:
                 confirmed=confirm_public_host,
                 current_user=current_user,
             )
+        # Its paired controller, its site, then the gateway, as a restore takes them (E1800,
+        # E1809). What may not be used is refused below.
+        await self._hold_paired_controller(gw_id)
+        await hold_live_sites(self.db, {gw.site_id, fields.get("site_id")} - {None})
         # Resolve current gateway ownership again under a row lock before any
         # local update. Parent validation must not bind an obsolete identity-map
         # copy, and a concurrent tenant transfer must not race the pending edit.
@@ -1027,6 +1032,17 @@ class GatewayService:
         with save_locks():
             await connection.run_sync(lambda sync: lock_for_save(sync, gw.id))
 
+    async def _hold_paired_controller(self, gw_id: UUID) -> None:
+        """Take the controller row that carries this gateway's id, where there is one,
+        before the gateway: the save writes it last, and a restore holds it first."""
+        from app.core.controller_reach import save_locks
+        from app.models.core import Controller
+
+        # freesdn:include-deleted - only locked, and a new pairing takes a deleted row back.
+        paired = select(Controller.id).where(Controller.id == gw_id)
+        with save_locks():
+            await self.db.scalar(paired.with_for_update(key_share=True))
+
     async def delete_gateway(self, gw_id: UUID, org_id: UUID) -> None:
         """Soft-delete a gateway connection.
 
@@ -1040,6 +1056,7 @@ class GatewayService:
         role map silently re-activates.
         """
         gw = await self._get_gw(gw_id, org_id, record_only=True)
+        await self._hold_paired_controller(gw_id)
         # Not while a write is being sent to it, as a move: a paired controller row gave
         # the delete this lock only when the gateway had one.
         await self._lock_reach_for_save(gw)
@@ -1268,12 +1285,12 @@ class GatewayService:
             **_safe_gateway_adapter_settings(gw.vendor, gw.settings, gateway_id=gw.id),
         )
 
-        # Lock current resource authority only after device I/O has ended: the gateway as
-        # its UPDATE takes it, then its site and organization, which are only read. FOR
-        # UPDATE held up every row being added in the organization.
+        # Lock current resource authority only after device I/O has ended: its site and
+        # organization, which are only read, then the gateway as its UPDATE takes it, in the
+        # order of a restore. FOR UPDATE held up every row being added in the organization.
         for locked in (
-            authority.with_for_update(of=GatewayConnection, key_share=True),
             authority.with_for_update(of=parents, read=True),
+            authority.with_for_update(of=GatewayConnection, key_share=True),
         ):
             gw = (await self.db.execute(locked)).scalar_one_or_none()
             if gw is None:
@@ -1324,7 +1341,7 @@ class GatewayService:
             except Exception:
                 logger.debug("Adapter disconnect failed for gateway %s", gw.id)
 
-    # ─── device writes (docs/agents/STAGING-MIGRATION.md) ────────────────
+    # ─── device writes ───────────────────────────────────────────────────
     #
     # Every write the gateway API makes goes through one of the two envelopes
     # below. The gateway is authorized first; read-only mode then refuses the
@@ -1704,7 +1721,7 @@ class GatewayService:
         opened: dict[str, Any] | None,
     ) -> AdapterResult | None:
         """An edit whose dialog sent the row it opened is written only while the firewall
-        holds that row as it was then (owner decision D5, 2026-12-11: firewall rules and
+        holds that row as it was then (project decision D5, 2026-12-11: firewall rules and
         NAT). Just before the write the list the page read is read again; a row changed,
         gone or found twice since answers 409 (CONFLICT) and nothing is written. Traffic
         counters and a row's place in its list are not a change (``_changed_since_opened``).
@@ -4073,7 +4090,7 @@ class GatewayService:
                 "quick": "1",
                 "interface": rule.get("interface") or "lan",
                 "direction": "in",
-                "ipprotocol": "inet",
+                "ipprotocol": rule_family(src, dst),
                 "protocol": protocol.upper() if protocol != "any" else "",
                 "source_net": src or "any",
                 "source_port": src_port or "",
@@ -4105,7 +4122,7 @@ class GatewayService:
             r: dict[str, Any] = {
                 "type": pf_type_map.get(action, "pass"),
                 "interface": [rule.get("interface") or "lan"],
-                "ipprotocol": "inet",
+                "ipprotocol": rule_family(src, dst),
                 "protocol": protocol if protocol and protocol != "any" else None,
                 "source": src or "any",
                 "destination": dst or "any",

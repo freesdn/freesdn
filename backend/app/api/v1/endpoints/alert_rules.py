@@ -691,7 +691,7 @@ async def list_alerts(
     # driver and relied on the shared DBAPIError->400 floor in
     # app/core/middleware.py to avoid a 500. MAX_PAGE is defined as the
     # largest OFFSET-producing value that stays well inside int64, which is
-    # exactly what a raw offset is. See docs/agents/PAGINATION-BOUNDS.md.
+    # exactly what a raw offset is.
     offset: int = Query(0, ge=0, le=MAX_PAGE),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("alert:read")),

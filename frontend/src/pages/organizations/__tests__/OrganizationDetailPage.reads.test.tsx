@@ -10,7 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
-import { fillIn, renderWithProviders } from '@/test-utils';
+import { fillIn, renderWithProviders, turns } from '@/test-utils';
 import OrganizationDetailPage from '../OrganizationDetailPage';
 
 const ORG = '0f0f0f0f-1111-4111-8111-111111111111';
@@ -70,7 +70,7 @@ it('keeps the settings being typed when a refresh of the page fails', async () =
   });
   expect(queryClient.getQueryState(['org-dashboard', ORG])?.status).toBe('error');
   // The failed read reaches the page a moment later.
-  await act(() => new Promise((r) => setTimeout(r, 50)));
+  await turns();
   expect(screen.getByRole('textbox', { name: 'Phone' })).toHaveValue('555 0100');
 });
 

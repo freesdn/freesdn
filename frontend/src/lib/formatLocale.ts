@@ -7,6 +7,7 @@
  * en-GB browser still writes 05/12/2026, a Spanish page on an en-US browser writes "6091" and "5/12/2026".
  */
 import i18next from 'i18next';
+import { comesTwice } from './localInput';
 
 const APP_LANGUAGES = ['en', 'es', 'zh'] as const;
 
@@ -60,10 +61,19 @@ export type DatePreset = keyof typeof DATE_PRESETS;
 
 /**
  * `lng` overrides the app language (as in formatLocale). A missing or unparsable timestamp gives "-" (Intl throws
- * on an invalid date, and `toLocaleString()` printed "Invalid Date").
+ * on an invalid date, and `toLocaleString()` printed "Invalid Date"). In the night the clocks go back, an hour comes
+ * twice: its times carry the name of the zone, "1:30 AM EDT" and "1:30 AM EST".
  */
 export function formatDateTime(value: Date | number, preset: DatePreset = 'dateTime', lng?: string): string {
   const time = value instanceof Date ? value.getTime() : value;
   if (!Number.isFinite(time)) return '-';
-  return new Intl.DateTimeFormat(formatLocale(lng), DATE_PRESETS[preset]).format(value);
+  const locale = formatLocale(lng);
+  const style: Intl.DateTimeFormatOptions = DATE_PRESETS[preset];
+  const text = new Intl.DateTimeFormat(locale, style).format(value);
+  if (!(style.timeStyle || style.hour) || !comesTwice(time)) return text;
+  const zone = new Intl.DateTimeFormat(locale, { hour: 'numeric', timeZoneName: 'short' }).formatToParts(value).find((part) => part.type === 'timeZoneName');
+  return zone ? `${text} ${zone.value}` : text;
 }
+
+/** A count as the app's language writes it: 20,000. Counts in cards do it themselves; one put into a text does not. */
+export const formatCount = (count: number, lng?: string): string => count.toLocaleString(formatLocale(lng));

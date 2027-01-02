@@ -63,6 +63,7 @@ async def reads(cam: ONVIFAdapter, camera: str) -> None:
     system = await cam.get_full_system_info()
     assert system["capabilities"]["media_profiles"] == 3
     assert system["capabilities"]["has_ptz"] is (camera == "new")  # the motorized lens
+    assert cam.offers_ptz is (camera == "new")
     time_info = await cam.get_time_info()
     assert time_info["time_mode"] in ("NTP", "Manual") and time_info["device_time_utc"]
     assert len(await cam.get_network_interfaces()) == 1

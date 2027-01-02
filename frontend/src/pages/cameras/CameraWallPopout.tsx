@@ -21,7 +21,7 @@ import { mapToWallCameras } from '@/components/cameras/wall/mapToWallCamera';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { readAllCameras } from './readAllCameras';
 
-import { pollUntilFinal } from '@/lib/api/liveRead';
+import { isAccessGone, pollUntilFinal } from '@/lib/api/liveRead';
 
 export default function CameraWallPopout() {
   const { t } = useTranslation('cameras');
@@ -47,7 +47,7 @@ export default function CameraWallPopout() {
   }, [t]);
 
   // Fetch cameras
-  const { data: camerasData, isLoading, isError } = useQuery({
+  const { data: lastRead, isLoading, isError, error } = useQuery({
     queryKey: ['cameras', 'popout-wall', selectedSiteId],
     queryFn: async () => {
       return readAllCameras({ site_id: selectedSiteId || undefined });
@@ -55,6 +55,7 @@ export default function CameraWallPopout() {
     refetchInterval: pollUntilFinal(30_000),
   });
 
+  const camerasData = isAccessGone(error) ? undefined : lastRead;
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
 
   if (isLoading) {

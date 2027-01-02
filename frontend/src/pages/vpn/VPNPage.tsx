@@ -1207,7 +1207,7 @@ function SiteVPNConfigLoader({ site, onClose }: { site: Site; onClose: () => voi
     },
     // Read once per opening: nothing cached from before, and no reload under what is being typed.
     gcTime: 0,
-    staleTime: Infinity,
+    staleTime: 'static',
   });
 
   if (isError) return <ErrorState error={error} onRetry={() => void refetch()} />;

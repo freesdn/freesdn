@@ -14,7 +14,7 @@
  *   /firewall/vpn           → VPN tunnels
  *
  * /firewall/ids and /firewall/logs were tabs until 27.01: they showed two lists of FreeSDN's own that nothing fills, so
- * an empty tab read as "all clear" (owner, 2026-12-29). Old links open the dashboard, which says where a gateway's live
+ * an empty tab read as "all clear" (decided 2026-12-29). Old links open the dashboard, which says where a gateway's live
  * IDS alerts and logs are.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -1319,7 +1319,7 @@ export default function FirewallPage() {
 
   // Sites (for gateway assignment dropdown)
   const { data: sitesData } = useQuery({
-    queryKey: ['sites', 'names'],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
     staleTime: 60_000,
   });
@@ -1952,7 +1952,7 @@ export default function FirewallPage() {
           <div>
             <CardTitle>{t('FirewallPage.rules.title')}</CardTitle>
             {/* These rows are FreeSDN-only records (firewall.rules: nothing syncs them from a device or pushes them;
-                main agent, 2026-12-08). A gateway's own rules live on its detail page's rules tab, behind staging. */}
+                seen 2026-12-08). A gateway's own rules live on its detail page's rules tab, behind staging. */}
             <CardDescription>
               {t('FirewallPage.rules.recordOnly')} {t('FirewallPage.rules.readOnly')}{' '}
               <Button variant="link" className="h-auto p-0 align-baseline whitespace-normal text-left" onClick={() => navigate(TAB_PATHS.gateways)}>

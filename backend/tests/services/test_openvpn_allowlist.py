@@ -22,16 +22,22 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from app.schemas.vpn import (
     _DANGEROUS_OPENVPN_DIRECTIVES,
     _OPENVPN_ALLOWED_DIRECTIVES,
     _OPENVPN_FILE_REF_DIRECTIVES,
     _OPENVPN_MATERIAL_BLOCKS,
+    SiteVPNConfigCreate,
+    SiteVPNConfigUpdate,
+    VPNConnectionUpdate,
     _assert_openvpn_config_safe,
 )
+from app.services.brain_vpn import BrainVPNService
 
 _SCRIPT = Path(__file__).parents[2] / "vpn-sidecar-entrypoint.sh"
 _HAS_AWK = shutil.which("awk") is not None
@@ -208,6 +214,41 @@ def test_refusal_names_the_directive_and_says_why() -> None:
     assert "foo-bar" not in str(unknown.value)
     with pytest.raises(ValueError, match="must be supplied inline"):
         _assert_openvpn_config_safe("client\nca /etc/shadow\n")
+
+
+_NO_SERVER = ("client\ndev tun\n" + CA, "tls-client\npull\n# remote x 1194\n", "--client\n")
+_KEPT = {
+    "a client": "client\nremote vpn.example.net 1194\n",
+    "in a connection": "client\n<connection>\nremote vpn.example.net 1194\n</connection>\n",
+    "one that waits for the other end": "dev tun\nproto udp\nlport 1194\n",
+}
+_BLANK = (" ", "\n\r\n\t ")
+
+
+@pytest.mark.parametrize("model", [VPNConnectionUpdate, SiteVPNConfigCreate, SiteVPNConfigUpdate])
+def test_a_client_that_names_no_server_is_not_saved(model: Any) -> None:
+    """E1931: it was kept, and its tunnel said "connecting" for good."""
+    must = {"vpn_type": "openvpn"} if model is SiteVPNConfigCreate else {}
+    for text in _NO_SERVER:
+        with pytest.raises(ValidationError, match="names no server.*remote <host> <port>"):
+            model(**must, openvpn_config_content=text)
+        with pytest.raises(ValueError, match="names no server"):
+            BrainVPNService.validate_openvpn_config(text)
+        assert _assert_openvpn_config_safe(text) == text  # one that is stored still starts
+    for text in _KEPT.values():
+        assert model(**must, openvpn_config_content=text).openvpn_config_content == text
+        BrainVPNService.validate_openvpn_config(text)
+    for text in _BLANK:
+        assert model(**must, openvpn_config_content=text).openvpn_config_content == ""
+        with pytest.raises(ValueError, match="Empty OpenVPN config"):
+            BrainVPNService.validate_openvpn_config(text)
+
+
+@pytest.mark.parametrize("field", ["openvpn_config_content", "wireguard_config_content"])
+def test_a_config_that_is_no_text_is_refused_as_any_other_field(field: str) -> None:
+    """The check took it for a text, and the answer was a server error."""
+    with pytest.raises(ValidationError, match="valid string"):
+        VPNConnectionUpdate(**{field: 5})
 
 
 def test_a_remote_line_with_a_protocol_for_its_port_is_refused() -> None:

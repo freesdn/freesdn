@@ -1,21 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Real ledger/SQL checks with an isolated fake controller; no hardware writes."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, create_autospec
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.adapters.omada.client import OmadaApiClient
-from app.adapters.omada.exceptions import OmadaUnsettledWriteError
+from app.adapters.omada.exceptions import (
+    OmadaNotSentError,
+    OmadaPortBounceError,
+    OmadaRefusedError,
+    OmadaUnsettledWriteError,
+)
 from app.api.v1.endpoints import switches
 from app.core.dependencies import CurrentUser
 from app.core.site_access import current_user_var
 from app.models.core import Controller, Organization, Site, User, UserRole
-from app.models.devices import Device, DevicePort
+from app.models.devices import Device, DevicePort, PortStatus
 from app.models.staging import AdapterPendingChange
 from app.services.adapter_omada_switch_ports import GatewaySwitchPortsService
 from app.services.adapter_staging import AdapterStagingService
@@ -66,6 +72,7 @@ async def port_context(db_session, monkeypatch):
     # hide a broken readback argument or a misspelled controller method.
     client = create_autospec(OmadaApiClient, instance=True)
     client.change_switch_port.return_value = {"disable": True, "poe": 0}
+    client.bounce_switch_port.return_value = {"disable": False, "poe": 1}
     client_factory = AsyncMock(return_value=client)
     monkeypatch.setattr(GatewaySwitchPortsService, "_get_client", client_factory)
     monkeypatch.setattr(AdapterStagingService, "is_read_only", staticmethod(lambda: False))
@@ -183,6 +190,128 @@ async def test_refusal_creates_no_change_and_calls_no_controller(port_context, m
         .scalars()
         .all()
     )
+
+
+async def _bounce(c, user=None, force=True):
+    return await switches.bounce_port(
+        str(c.device.id), 1, switches.PortBounceIn(force=force), c.db, user or c.user
+    )
+
+
+async def _the_change(c):
+    query = select(AdapterPendingChange).where(AdapterPendingChange.organization_id == c.org.id)
+    return (await c.db.execute(query)).scalar_one_or_none()
+
+
+async def test_a_restart_of_a_port_is_one_change_and_one_call(port_context):
+    """E1858: the page sent "off" and "on" as two changes, and closed in between it left the
+    port off."""
+    c = port_context
+    response = await _bounce(c)
+
+    assert response.success
+    assert response.message == "Port 1 switched off and on again (readback verified)"
+    change = await _the_change(c)
+    assert (change.feature, change.status) == ("switch.port.bounce", "applied")
+    assert change.payload == {"device_id": str(c.device.id), "port_index": 1}
+    c.client.bounce_switch_port.assert_awaited_once_with("native-site", change.target_id, 1)
+    c.client.change_switch_port.assert_not_awaited()
+    await c.db.refresh(c.port)
+    assert c.port.is_enabled is True and c.port.status == PortStatus.UNKNOWN
+
+
+async def test_a_port_that_stayed_off_is_shown_off_and_said_to_be(port_context):
+    c = port_context
+    said = (
+        "Port 1 was switched off and could not be switched on again. It is switched off: "
+        "switch it on."
+    )
+    c.client.bounce_switch_port.side_effect = OmadaPortBounceError(said, left_off=True)
+
+    with pytest.raises(HTTPException) as failed:
+        await _bounce(c)
+
+    assert failed.value.status_code == 502 and failed.value.detail.startswith(said)
+    change = await _the_change(c)
+    assert (change.status, change.failure_reason) == ("reconciliation_required", said)
+    await c.db.refresh(c.port)
+    assert c.port.is_enabled is False and c.port.status == PortStatus.DISABLED
+    assert c.port.port_metadata["uncertain"] is True
+
+
+async def test_a_restart_that_is_not_confirmed_leaves_the_port_shown_on(port_context):
+    c = port_context
+    c.client.bounce_switch_port.side_effect = OmadaPortBounceError(
+        "Port 1 is switched on, but nobody saw it off", left_off=False
+    )
+    with pytest.raises(HTTPException) as failed:
+        await _bounce(c)
+    assert failed.value.status_code == 502 and "nobody saw it off" in failed.value.detail
+    await c.db.refresh(c.port)
+    assert c.port.is_enabled is True
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status"),
+    [
+        (OmadaRefusedError("Port 1 is switched off. Nothing was sent."), 409),
+        (OmadaNotSentError("There is too little time left. Nothing was sent."), 502),
+    ],
+)
+async def test_a_port_that_is_not_restarted_is_a_failed_change(port_context, refusal, status):
+    """A port that is off was on after a restart, though somebody had switched it off."""
+    c = port_context
+    c.client.bounce_switch_port.side_effect = refusal
+    with pytest.raises(HTTPException) as refused:
+        await _bounce(c)
+    assert refused.value.status_code == status and "Nothing was sent" in refused.value.detail
+    change = await _the_change(c)
+    assert change.status == "failed" and "Nothing was sent" in change.failure_reason
+    await c.db.refresh(c.port)
+    assert c.port.is_enabled is True and "uncertain" not in (c.port.port_metadata or {})
+
+
+@pytest.mark.parametrize("guard", ["read_only", "force", "site_grant"])
+async def test_a_restart_nobody_may_make_reaches_no_controller(port_context, monkeypatch, guard):
+    c, user = port_context, None
+    if guard == "read_only":
+        monkeypatch.setattr(AdapterStagingService, "is_read_only", staticmethod(lambda: True))
+    if guard == "site_grant":
+        user = await _site_admin(c, "read")
+    token = current_user_var.set(user or c.user)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            await _bounce(c, user, force=guard != "force")
+    finally:
+        current_user_var.reset(token)
+    assert refused.value.status_code == 403
+    c.client_factory.assert_not_awaited()
+    assert await _the_change(c) is None
+
+
+@pytest.mark.parametrize("kind", ["bounce", "enabled"])
+async def test_a_restart_whose_server_stopped_names_the_port_that_may_be_off(port_context, kind):
+    """No code ran after the switch-off: the sweep closes the change, and its general text
+    said neither which port nor what to do."""
+    c = port_context
+    svc = GatewaySwitchPortsService(c.db)
+    enabled = None if kind == "bounce" else False
+    change = await svc.stage_state(c.device, 1, enabled, kind, c.org.id, c.user.id)
+    long_ago = datetime.now(UTC) - timedelta(hours=1)
+    await c.db.execute(
+        update(AdapterPendingChange)
+        .where(AdapterPendingChange.id == change.id)
+        .values(status="applying", updated_at=long_ago)
+    )
+    await c.db.commit()
+
+    assert await svc.staging._recover_stale_applying(c.org.id) == 1
+
+    await c.db.refresh(change)
+    assert change.status == "reconciliation_required"
+    named = "port 1 may be switched off" in change.failure_reason
+    assert named is (kind == "bounce")
+    assert change.failure_reason.startswith("apply timed out in the 'applying' state: ")
 
 
 async def test_mapping_change_between_stage_and_apply_blocks_write(port_context):

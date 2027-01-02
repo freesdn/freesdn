@@ -1,4 +1,54 @@
 {
+  "intake": {
+    "file": {
+      "type": "“{{name}}” is not what goes here. Choose {{takes}}.",
+      "empty": "“{{name}}” is empty. Choose another file.",
+      "tooBig": "“{{name}}” has {{size}}. The server takes up to {{max}} here.",
+      "encoding": "“{{name}}” is not saved as UTF-8 text. Save it again as UTF-8, or export it again.",
+      "zip": "a ZIP file (.zip)",
+      "vault": "a full backup (.fsdnvault)",
+      "config": "a configuration snapshot (.fsdn) or the JSON file of Export (.json, .json.gz)"
+    },
+    "json": {
+      "at": "Line {{line}}, character {{column}}: {{why}}",
+      "empty": "There is no text yet.",
+      "cut": "the text ends in the middle. The end is missing.",
+      "quotes": "only straight double quotes (\") are right here. An editor has put in others.",
+      "name": "a name in double quotes belongs here.",
+      "colon": "a colon is missing after the name.",
+      "comma": "a comma is missing before this.",
+      "extraComma": "this comma has nothing after it. Take it out.",
+      "value": "this is no value. A text needs double quotes; without them go only numbers, true, false and null.",
+      "lineBreak": "this text has no closing quote on its line.",
+      "backslash": "a backslash inside a text is written twice (\\\\).",
+      "number": "this number is too long and would be rounded. Put it in double quotes.",
+      "huge": "this number is too large to be sent.",
+      "comment": "comments are not allowed.",
+      "hidden": "there is an invisible character, such as a special blank from a web page. Type the blank again.",
+      "after": "the text is complete before this. Take out the rest.",
+      "twice": "this name is here a second time. Only one of the two would be kept.",
+      "deep": "too many levels, one inside the other.",
+      "notObject": "The text has to begin with { and end with }.",
+      "notList": "The text has to begin with [ and end with ]."
+    },
+    "pem": {
+      "privateHere": "This text holds a private key. It does not belong here: take it out.",
+      "publicHere": "This is the public key. The private key belongs here.",
+      "certificateHere": "This is a certificate. The private key belongs here.",
+      "putty": "This is a PuTTY key (.ppk). Export it from PuTTYgen as an OpenSSH key, and paste that.",
+      "noBegin": "This is no certificate. It has to begin with -----BEGIN CERTIFICATE-----.",
+      "noKeyBegin": "This is no private key. Its first line has to end with PRIVATE KEY-----.",
+      "cut": "The text is cut off: its last line, -----END …-----, is missing.",
+      "notPublic": "This is no list of public keys. Each line holds one, such as ssh-ed25519 AAAA…"
+    },
+    "tooLong": "The text has {{length}} characters. At most {{max}} are possible.",
+    "missing": "Fill in this field.",
+    "changed": "“{{name}}” was changed or moved after you chose it. Choose it again.",
+    "lost": "The connection ended before the server answered. The file may have arrived: look in the list before you send it again.",
+    "firmware": "a firmware image",
+    "stopped": "Upload stopped",
+    "stoppedHint": "If the file had already arrived, it is in the list."
+  },
   "LostAuthorBadge": {
     "badge": "Author lost access",
     "explain": "The person who made or last saved this can no longer change it. It goes on running all the same. Saving it again, or switching it off and on, clears this."
@@ -26,6 +76,8 @@
   "nameCreated": "\"{{name}}\" created",
   "nameDeleted": "\"{{name}}\" deleted",
   "exportDone": "Export downloaded",
+  "exportFailed": "Export failed",
+  "exportEmpty": "No row matches the filters, so no file was saved.",
   "reviewSent": "Review sent",
   "delete": "Delete",
   "edit": "Edit",
@@ -1038,7 +1090,7 @@
       "useLabel": "Use SSL/TLS",
       "useHelper": "Connect using HTTPS",
       "verifyLabel": "Verify SSL certificate",
-      "verifyHelper": "Disable for self-signed certs"
+      "verifyHelper": "Turn off only for a device with a self-signed certificate. FreeSDN then cannot tell whether it really talks to that device."
     },
     "test": {
       "title": "Connection test",
@@ -1333,7 +1385,7 @@
       "onWall": "on wall"
     },
     "footer": {
-      "dragHint": "Drag cameras to wall cells"
+      "dragHint": "Drag a camera to a tile, or choose one in the menu of the tile"
     }
   },
   "QuickActions": {
@@ -1398,6 +1450,14 @@
       "message": "Read-only mode is on, so this change will be refused.",
       "link": "Turn it off in Settings"
     }
+  },
+  "ServerBand": {
+    "away": "No connection to the server since {{time}}. What you see is from before. It is read again as soon as the server answers.",
+    "tryNow": "Try now",
+    "updated": "FreeSDN was updated. Reload the page to use the new version.",
+    "reload": "Reload page",
+    "otherPerson": "Another person has signed in to this browser, so this page was loaded again. Text that was not saved is gone.",
+    "understood": "OK"
   },
   "UnsavedEdits": {
     "title": "Leave this page?",
@@ -1864,6 +1924,7 @@
       "err": "ERR",
       "live": "LIVE",
       "rec": "REC",
+      "pictureFrom": "Picture from {{time}}",
       "snapshotUnavailable": "Snapshot unavailable",
       "liveLimit": "Live limit reached ({{count}})",
       "liveLimitHint": "Only {{count}} tiles play live at once. Switch to snapshots to see this camera.",
@@ -1874,9 +1935,9 @@
       "remove": "Remove"
     },
     "menu": {
-      "replayLast30s": "Replay last 30s",
-      "replayLast1min": "Replay Last 1 min",
-      "replayLast5min": "Replay Last 5 min",
+      "replayLast30s": "Replay last 30 s",
+      "replayLast1min": "Replay last 1 min",
+      "replayLast5min": "Replay last 5 min",
       "openLiveView": "Open live view",
       "openDetailPage": "Open detail page",
       "removeFromWall": "Remove from wall"
@@ -1990,6 +2051,18 @@
   "DetailSheet": {
     "srTitle": "Details"
   },
+  "timeZone": "Time zone",
+  "TimeZoneNote": {
+    "yours": "Times are in your time zone, {{zone}}.",
+    "utc": "Times are in UTC. {{utc}} UTC is {{time}} in your time zone, {{zone}}."
+  },
+  "LocalTimeInput": {
+    "twice": "The clocks go back that night, so this time comes twice.",
+    "which": "Which of the two times",
+    "first": "The first one, {{time}}",
+    "second": "The second one, {{time}}",
+    "never": "The clocks go forward that night, so this time does not exist. {{time}} is used."
+  },
   "AgentSchedulesPanel": {
     "title": "Scheduled scans",
     "selectSite": "Select a site to manage scan schedules.",
@@ -2012,8 +2085,8 @@
       "hourly": "Every hour",
       "every4h": "Every 4 hours",
       "every6h": "Every 6 hours",
-      "daily0200": "Daily at 02:00",
-      "weeklySun0200": "Weekly (Sun 02:00)"
+      "daily0200": "Daily at 02:00 UTC",
+      "weeklySun0200": "Weekly (Sun 02:00 UTC)"
     },
     "relative": {
       "never": "never",
@@ -2053,7 +2126,7 @@
       "name": "Name",
       "namePlaceholder": "e.g. nightly-quick",
       "scanType": "Scan type",
-      "cron": "Cron (preset or custom)",
+      "cron": "Cron (preset or custom, in UTC)",
       "cronPlaceholder": "Or custom 5-field cron…",
       "targets": "Targets (CIDRs/IPs, one per line)"
     },
@@ -2066,7 +2139,7 @@
     },
     "columns": {
       "name": "Name",
-      "cron": "Cron",
+      "cron": "Cron (UTC)",
       "type": "Type",
       "targets": "Targets",
       "lastFired": "Last fired"
@@ -2100,6 +2173,7 @@
       "gotoPreset1Named": "Go to preset 1 ({{name}})",
       "noPreset1": "This camera has no preset 1, so there is nothing to go to.",
       "failed": "The camera did not move: {{reason}}",
+      "none": "This camera reports that it has no PTZ controls, so there is nothing to move here.",
       "stopFailed": "The camera did not confirm the Stop, so it may still be moving. Press Stop again."
     },
     "presets": {
@@ -2179,6 +2253,8 @@
       "requestAccess": "Request access"
     },
     "notices": {
+      "serverNotTold": "The server did not answer, so you are signed out in this browser only. On a shared computer, sign in and sign out again when the server is back.",
+      "sessionEnded": "Your sign-in has ended, and text that was not saved is gone. Sign in again.",
       "tooManyWrong": "Too many wrong passwords or codes. You were signed out on every device, and your API keys were revoked. Sign in again.",
       "passwordChanged": "Your password was changed and your API keys were revoked. Sign in with the new password.",
       "mfaEnabled": "Two-factor authentication is on. Sign in again; you will be asked for a code.",
@@ -2257,6 +2333,7 @@
     }
   },
   "RecordingSchedulePanel": {
+    "ownClock": "Times are on the recording device's own clock.",
     "title": "Recording schedule",
     "managedByNvr": "Recording on this NVR is managed by the device, a per-channel schedule isn't exposed through the API. Configure recording schedules directly on the NVR.",
     "status": {
@@ -2670,6 +2747,14 @@
     "offline": "The camera is offline, so its tours cannot be read."
   },
   "ErrorBoundary": {
+    "waiting": {
+      "title": "Waiting for the server",
+      "description": "This page could not be loaded. It opens by itself as soon as the server answers."
+    },
+    "missing": {
+      "title": "This page could not be loaded",
+      "description": "The server did not give a file that this page needs. Refresh the page to try it again."
+    },
     "root": {
       "badge": "Error",
       "title": "Something went wrong",
@@ -2997,8 +3082,8 @@
     }
   },
   "CommandPalette": {
-    "searchPlaceholder": "Type a command or search…",
-    "noResults": "No results found.",
+    "searchPlaceholder": "Search pages and commands…",
+    "noResults": "No page or command has this name. To find a device, search on the Devices page.",
     "groups": {
       "recent": "Recent",
       "actions": "Actions",
@@ -3066,7 +3151,7 @@
     "descriptions": {
       "siteImmutable": "Site cannot be changed after creation",
       "useSsl": "Connect using HTTPS",
-      "verifySsl": "Disable for self-signed certs",
+      "verifySsl": "Turn off only for a device with a self-signed certificate. FreeSDN then cannot tell whether it really talks to that device.",
       "syncEnabled": "Automatically sync devices",
       "isActive": "Disable to pause all operations"
     },
@@ -3625,7 +3710,8 @@
     "decimal": "Use a number."
   },
   "ListCapNote": {
-    "partial": "Showing {{shown}} of {{total}}. Search and counts here cover only the rows shown."
+    "partial": "Showing {{shown}} of {{total}}. Search and counts here cover only the rows shown.",
+    "first": "Showing the first {{shown}}. There may be more. Search and counts here cover only the rows shown."
   },
   "moduleNames": {
     "access_control": "Access control",

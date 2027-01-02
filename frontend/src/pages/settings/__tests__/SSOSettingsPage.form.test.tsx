@@ -5,7 +5,7 @@
  * a failed load is not an empty list.
  */
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SSOSettingsPage from '@/pages/settings/SSOSettingsPage';
 import { ssoApi } from '@/lib/ssoApi';
@@ -153,8 +153,27 @@ describe('SSO provider form: LDAP certificate', () => {
 
   it('sends the one that is entered', async () => {
     const user = await edit({});
-    await fillIn(user, screen.getByLabelText(/CA certificate/), '-----BEGIN CERTIFICATE-----');
-    expect(await save(user)).toEqual({ ldap_tls_ca_cert: '-----BEGIN CERTIFICATE-----' });
+    const certificate = '-----BEGIN CERTIFICATE-----MIIB-----END CERTIFICATE-----';
+    await fillIn(user, screen.getByLabelText(/CA certificate/), certificate);
+    expect(await save(user)).toEqual({ ldap_tls_ca_cert: certificate });
+  });
+});
+
+// Both boxes stored a private key as the certificate, and the sign-in failed later with a message of the TLS library.
+describe('SSO provider form: a private key in the box for a certificate', () => {
+  const pem = (name: string) => `-----BEGIN ${name}-----\n${'QUJD'.repeat(16)}\n-----END ${name}-----`;
+  it.each([
+    ['SAML', { protocol: 'saml', saml_entity_id: 'urn:idp', saml_sso_url: 'https://idp.example.test/sso' }, /IdP certificate/, 'QUJD'.repeat(80)],
+    ['LDAP', {}, /CA certificate/, pem('CERTIFICATE')],
+  ])('%s', async (_name, stored, label, right) => {
+    await edit(stored);
+    const box = screen.getByLabelText(label);
+    fireEvent.change(box, { target: { value: pem('PRIVATE KEY') } });
+    expect(screen.getByText(/holds a private key/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /update provider/i })).toBeDisabled();
+    fireEvent.change(box, { target: { value: right } });
+    expect(screen.queryByText(/holds a private key|no certificate/)).toBeNull();
+    expect(screen.getByRole('button', { name: /update provider/i })).toBeEnabled();
   });
 });
 

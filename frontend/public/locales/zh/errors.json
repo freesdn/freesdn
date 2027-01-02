@@ -37,6 +37,7 @@
   "api": {
     "generic": "发生错误",
     "unreachable": "无法连接到 FreeSDN 服务器。请检查网络连接后重试。",
+    "unanswered": "FreeSDN 服务器没有响应。更改可能已经生效：重试前请您先查看。",
     "timeout": "服务器响应超时，请重试。",
     "cancelled": "请求已取消。",
     "payloadTooLarge": "请求过大，服务器无法接受。",

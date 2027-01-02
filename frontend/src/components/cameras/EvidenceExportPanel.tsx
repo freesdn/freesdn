@@ -14,14 +14,14 @@ import {
 
 import { evidenceApi, getApiErrorMessage, type EvidenceArchive } from '@/lib/api';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { ViewOnlyNote } from '@/components/auth/writeAccess';
 import { useMayChangeEvidence, useMayKeepEvidence, useMayReadEvidence } from './cameraPermissions';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
-import { toLocalInput } from '@/lib/localInput';
+import { LocalTimeInput } from '@/components/ui/local-time-input';
+import { TimeZoneNote } from '@/components/ui/time-zone-note';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Checkbox } from '@/components/ui/checkbox';
 
@@ -65,7 +65,7 @@ export function EvidenceExportPanel({
   const holdName = (h: EvidenceArchive) => (h.camera_name ? `${h.camera_name}: ${holdWindow(h)}` : holdWindow(h));
 
   const [open, setOpen] = useState(false);
-  const [startInput, setStartInput] = useState('');
+  const [startMs, setStartMs] = useState<number | null>(null);
   const [durationSec, setDurationSec] = useState(60);
   const [watermark, setWatermark] = useState(true);
 
@@ -75,7 +75,7 @@ export function EvidenceExportPanel({
   useEffect(() => {
     if (!open || seeded.current || !playheadMs) return;
     seeded.current = true;
-    setStartInput(toLocalInput(playheadMs));
+    setStartMs(Math.floor(playheadMs / 60_000) * 60_000);
   }, [open, playheadMs]);
 
   const { data: holds, isError: holdsFailed, error: holdsError } = useQuery({
@@ -87,16 +87,14 @@ export function EvidenceExportPanel({
   const gridHolds = (holds ?? []).filter((h) => cameraIds.includes(h.camera_id));
   const readyIds = gridHolds.filter((h) => h.status === 'ready').map((h) => h.id);
 
-  const startMs = startInput ? new Date(startInput).getTime() : 0;
-  const endMs = startMs + durationSec * 1000;
-  const valid = cameraIds.length > 0 && startMs > 0 && durationSec > 0;
+  const valid = cameraIds.length > 0 && startMs !== null && durationSec > 0;
 
   const batchMut = useMutation({
     mutationFn: () =>
       evidenceApi.createBatch({
         camera_ids: cameraIds,
-        start_time: new Date(startMs).toISOString(),
-        end_time: new Date(endMs).toISOString(),
+        start_time: new Date(startMs ?? NaN).toISOString(),
+        end_time: new Date((startMs ?? NaN) + durationSec * 1000).toISOString(),
         watermark,
       }),
     onSuccess: (res) => {
@@ -144,15 +142,14 @@ export function EvidenceExportPanel({
             <p className="text-sm text-muted-foreground">{t('MultiPlaybackPage.evidence.viewOnlySite')}</p>
           )}
           {/* Window controls */}
-          <div className="flex flex-wrap items-end gap-2">
+          <div className="flex flex-wrap items-start gap-2">
             <div className="flex flex-col gap-1">
               <label className="text-[11px] font-medium text-muted-foreground">
                 {t('MultiPlaybackPage.evidence.start')}
               </label>
-              <Input aria-label={t('MultiPlaybackPage.evidence.start')}
-                type="datetime-local"
-                value={startInput}
-                onChange={(e) => setStartInput(e.target.value)}
+              <LocalTimeInput aria-label={t('MultiPlaybackPage.evidence.start')}
+                value={startMs}
+                onChange={setStartMs}
                 className="h-8 w-52 text-xs"
               />
             </div>
@@ -172,7 +169,7 @@ export function EvidenceExportPanel({
                 ))}
               </NativeSelect>
             </div>
-            <label className="flex items-center gap-1.5 pb-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+            <label className="flex items-center min-h-8 gap-1.5 text-xs sm:mt-5 text-muted-foreground cursor-pointer select-none">
               <Checkbox
                 checked={watermark}
                 onCheckedChange={(v) => setWatermark(v === true)}
@@ -183,7 +180,7 @@ export function EvidenceExportPanel({
               size="sm"
               disabled={!mayHold || !valid || batchMut.isPending}
               onClick={() => batchMut.mutate()}
-              className="gap-1.5"
+              className="gap-1.5 sm:mt-5"
             >
               {batchMut.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -193,6 +190,7 @@ export function EvidenceExportPanel({
               {t('MultiPlaybackPage.evidence.holdN', { count: cameraIds.length })}
             </Button>
           </div>
+          <TimeZoneNote />
           <p className="text-[11px] text-muted-foreground">
             {t('MultiPlaybackPage.evidence.hint')}
           </p>

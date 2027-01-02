@@ -41,6 +41,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
+from app.core.known_caller import first_message, signed_in
 from app.core.redaction import REDACTED_MARK, mask_config
 from app.core.site_access import assert_can_access_site, reachable_site_ids, site_scope_filter
 from app.core.tenancy import tenant_filter
@@ -2062,19 +2063,17 @@ async def agent_websocket(
     if not await _validate_ws_origin_optional(websocket):
         return
 
-    await websocket.accept()
-
     # What the handshake registered, for the cleanup: the agent's id, its connection and
     # the connect time recorded (see _end_agent_connection).
     opened: list[Any] | None = None
     try:
-        # Step 1: Receive authentication message (10s timeout prevents connection exhaustion)
+        # Step 1: Receive authentication message. How long it may take, and how many may
+        # wait for one, is limited (E1945).
         try:
-            auth_data = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
-        except TimeoutError:
+            auth_data = await first_message(websocket)
+        except (TimeoutError, json.JSONDecodeError):
             await websocket.close(code=4001)
             return
-        auth_data: dict
         agent_key = auth_data.get("agent_key", "")
         site_id_str = auth_data.get("site_id", "")
 
@@ -2147,6 +2146,7 @@ async def agent_websocket(
             )
             await websocket.close(code=4003)
             return
+        signed_in(websocket)
 
         registry = await get_agent_registry(session)
 

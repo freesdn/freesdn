@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * The recorder clock correction the backend applies to recorded windows (owner decision 2026-12-07: windows move by
+ * The recorder clock correction the backend applies to recorded windows (project decision 2026-12-07: windows move by
  * the recorder's measured clock error, never silently). Recorded playback and the timeline carry `recorder_clock`
  * (RecorderClockInfo), a legal hold the details (RecorderClockDetails). The backend's own `note` is English, so the
  * page builds its sentence from the numbers, and knows the two warnings by their words (no field says them).

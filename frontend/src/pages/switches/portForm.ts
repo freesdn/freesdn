@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * The port dialog's form: what the server reported, and the requests for what the user changed.
+ * The port dialog's form: what the server reported, and the one request for what the user changed.
  *
  * A value the server did not report is null, shown as "Not reported" and never sent. Rate limiting, storm control
  * and isolation are in no answer at all. MTU, PoE mode, power limit and port security have no write on any switch
  * FreeSDN manages: the dialog shows what is known of them and never sends them.
  */
-import { switchesApi, type PortUpdate, type SwitchPort } from '@/lib/api';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import type { PortUpdate, SwitchPort } from '@/lib/api';
 
 export interface PortForm {
   name: string;
@@ -114,15 +113,6 @@ export function switchedOff(form: PortForm, was: PortForm): string[] {
   ];
 }
 
-/** One request, the labels (keys under SwitchesPage.portDialog) of what it changes, and its form fields. */
-export interface PortRequest {
-  labels: string[];
-  fields: (keyof PortForm)[];
-  /** What the port has after it, beside the fields it sends. */
-  leaves?: Partial<PortForm>;
-  send: (switchId: string, portIndex: number) => Promise<{ data?: unknown }>;
-}
-
 /** The VLANs to send: only what was changed to a server that leaves the rest alone, all of them to one that does not. */
 function vlanUpdate(form: PortForm, was: PortForm): NonNullable<PortUpdate['vlan_config']> {
   if (!form.vlan_parts) {
@@ -141,99 +131,47 @@ function vlanUpdate(form: PortForm, was: PortForm): NonNullable<PortUpdate['vlan
   };
 }
 
-/**
- * The requests for what differs from `was`, in the order to send them. Empty when nothing was changed.
- *
- * `changed_fields` names what the user changed: a server that knows it writes exactly that, an older one ignores it.
- * `confirm_switch_off` says that switching off is meant; the page asks first (`switchedOff`).
- */
-export function portRequests(form: PortForm, was: PortForm): PortRequest[] {
-  const out: PortRequest[] = [];
-  const changed = (...fields: (keyof PortForm)[]) => fields.some((f) => form[f] !== was[f]);
-  const add = (labels: string[], fields: (keyof PortForm)[], send: PortRequest['send']) => out.push({ labels, fields, send });
+/** What a save sends, and the labels (keys under SwitchesPage.portDialog) of what it changes. */
+export interface PortSave {
+  update: PortUpdate;
+  labels: string[];
+}
 
-  // One request for both: the switch takes a port as a whole, so it is written once.
+/**
+ * The one request for what differs from `was`, or null when nothing was changed.
+ *
+ * One request for all of it: the switch takes a port as a whole, so it is written once. Sent one by one, a refusal or a
+ * closed page left the port with some of it. `changed_fields` names what the user changed, and the server writes exactly
+ * that. `confirm_switch_off` says that switching off is meant; the page asks first (`switchedOff`).
+ */
+export function portSave(form: PortForm, was: PortForm): PortSave | null {
   const update: PortUpdate = { changed_fields: [] };
   const labels: string[] = [];
-  const fields: (keyof PortForm)[] = [];
-  if (changed('name') && form.name.trim()) {
-    update.name = form.name.trim();
-    update.changed_fields.push('name');
-    labels.push('portName');
-    fields.push('name');
-  }
-  if (vlanChanged(form, was)) {
-    update.vlan_config = vlanUpdate(form, was);
-    update.changed_fields.push('vlan_config');
-    labels.push('tabs.vlan');
-    fields.push('vlan_mode', 'native_vlan', 'tagged_vlans');
-  }
-  if (labels.length) {
-    out.push({
-      labels, fields, send: (sw, port) => switchesApi.updatePort(sw, port, update),
-      // An access port has no tagged VLANs, whatever it had before.
-      ...(update.vlan_config && form.vlan_mode === 'access' ? { leaves: { tagged_known: 'list' } } : {}),
-    });
-  }
+  const changed = (field: keyof PortForm) => form[field] !== was[field];
+  const put = <F extends PortUpdate['changed_fields'][number]>(field: F, value: PortUpdate[F], label: string) => {
+    update[field] = value;
+    update.changed_fields.push(field);
+    labels.push(label);
+  };
 
-  if (form.flow_control !== null && changed('flow_control')) {
-    const on = form.flow_control;
-    add(['flowControl'], ['flow_control'], (sw, port) => switchesApi.setPortFlowControl(sw, port, on, !on));
-  }
+  if (changed('name') && form.name.trim()) put('name', form.name.trim(), 'portName');
+  if (vlanChanged(form, was)) put('vlan_config', vlanUpdate(form, was), 'tabs.vlan');
+  if (form.flow_control !== null && changed('flow_control')) put('flow_control', form.flow_control, 'flowControl');
   if (form.isolation_enabled !== null && changed('isolation_enabled')) {
-    const on = form.isolation_enabled;
-    add(['portIsolation'], ['isolation_enabled'], (sw, port) => switchesApi.setPortIsolation(sw, port, on));
+    put('port_isolation', form.isolation_enabled, 'portIsolation');
   }
   if (rateChanged(form, was)) {
-    const limit = form.rate_limit_enabled
-      ? { bandwidth_ctrl_type: 1, ingress_rate: form.rate_limit_ingress || undefined, egress_rate: form.rate_limit_egress || undefined }
-      : { bandwidth_ctrl_type: 0, confirm_switch_off: true };
-    add(['rateLimiting'], ['rate_limit_enabled', 'rate_limit_ingress', 'rate_limit_egress'],
-      (sw, port) => switchesApi.setPortBandwidth(sw, port, limit));
+    put('rate_limit', form.rate_limit_enabled
+      // 0 is sent too: a way that is left out keeps the limit the port has.
+      ? { bandwidth_ctrl_type: 1, ingress_rate: form.rate_limit_ingress, egress_rate: form.rate_limit_egress }
+      : { bandwidth_ctrl_type: 0, confirm_switch_off: true }, 'rateLimiting');
   }
   if (form.storm_control_enabled === false && changed('storm_control_enabled')) {
-    add(['stormControl'], ['storm_control_enabled'], (sw, port) => switchesApi.setPortStormControl(sw, port, {
+    put('storm_control', {
       broadcast_enabled: false, multicast_enabled: false, unknown_unicast_enabled: false, confirm_switch_off: true,
-    }));
+    }, 'stormControl');
   }
-  // On and off go over the routes that read the result back. The port itself last: the rest is set while it is up.
-  if (form.poe_enabled !== null && changed('poe_enabled')) {
-    const on = form.poe_enabled;
-    add(['poeEnabled'], ['poe_enabled'], (sw, port) => switchesApi.togglePoe(sw, port, on));
-  }
-  if (changed('enabled')) {
-    add(['portEnabled'], ['enabled'], (sw, port) => switchesApi.togglePort(sw, port, form.enabled));
-  }
-  return out;
-}
-
-export interface PortSaveResult {
-  /** What the switch has now, as far as known: `was` with every saved field taken over. */
-  was: PortForm;
-  saved: number;
-  failed: { labels: string[]; reason: string }[];
-}
-
-/**
- * Send the requests one after another and read every answer: an HTTP error and a 200 `{success: false}` (the side
- * routes answer that way, with or without a message) are both a failure.
- */
-export async function savePort(
-  switchId: string, portIndex: number, form: PortForm, was: PortForm, refusedText: string,
-): Promise<PortSaveResult> {
-  const result: PortSaveResult = { was, saved: 0, failed: [] };
-  for (const { labels, fields, leaves, send } of portRequests(form, was)) {
-    try {
-      const answer = (await send(switchId, portIndex)).data as { success?: boolean; message?: string } | undefined;
-      if (answer?.success === false) {
-        result.failed.push({ labels, reason: answer.message || refusedText });
-        continue;
-      }
-      result.saved += 1;
-      result.was = { ...result.was, ...Object.fromEntries(fields.map((f) => [f, form[f]])), ...leaves };
-    } catch (err) {
-      result.failed.push({ labels, reason: getApiErrorMessage(err, refusedText) });
-    }
-  }
-  return result;
+  if (form.poe_enabled !== null && changed('poe_enabled')) put('poe_config', { enabled: form.poe_enabled }, 'poeEnabled');
+  if (changed('enabled')) put('enabled', form.enabled, 'portEnabled');
+  return labels.length ? { update, labels } : null;
 }

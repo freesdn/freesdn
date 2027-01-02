@@ -168,6 +168,7 @@ class PluginManifest(BaseModel):
             "plugins",
             "marketplace",
             "health",
+            "ws",
             "status",
             "metrics",
             "internal",

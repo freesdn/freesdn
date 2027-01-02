@@ -4,6 +4,9 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { editsSent, forgetEdits, hasUnsavedEdits, watchField } from '@/lib/unsavedEdits';
+
+export { forgetEdits, hasUnsavedEdits };
 
 /**
  * Ask before a reload or a closed tab throws away typed, unsaved edits.
@@ -11,40 +14,12 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
  * A half-filled form (a new site, a webhook URL, a device's notes, a rule description) vanished without a word on
  * F5, a closed tab or a misclick on the browser's back-to-another-site. The browser's own "Leave site?" question
  * now appears when a text field in a form or dialog holds something other than what it held when it was focused,
- * and nothing has been saved since. Any successful save (a mutation) or a submitted form counts as saved; search
- * boxes, filters and toggles do not count as edits.
+ * and nothing has been saved since (lib/unsavedEdits.ts says what counts).
  *
  * A click on an in-app link (the sidebar, a breadcrumb, a row link) asks the same in the app's own dialog; on
  * "Leave page" the edits are forgotten and the click runs again. The browser's Back button is not guarded: that
  * needs a data router (`useBlocker`), and the app uses BrowserRouter.
  */
-const TEXT_TYPES = new Set(['', 'text', 'email', 'url', 'tel', 'number', 'password', 'textarea']);
-
-type Field = HTMLInputElement | HTMLTextAreaElement;
-
-function isEditableField(el: EventTarget | null): el is Field {
-  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-  const type = el instanceof HTMLTextAreaElement ? 'textarea' : el.getAttribute('type') ?? '';
-  if (!TEXT_TYPES.has(type) || el.readOnly || el.disabled) return false;
-  if (el.closest('[data-remembered-search], [role="search"], [role="searchbox"]')) return false;
-  return !!el.closest('form, [role="dialog"], [role="alertdialog"]');
-}
-
-/** Fields the user has touched, with the value each held before. */
-const touched = new Map<Field, string>();
-
-export function hasUnsavedEdits(): boolean {
-  for (const [el, before] of touched) {
-    if (!el.isConnected) touched.delete(el);
-    else if (el.value !== before) return true;
-  }
-  return false;
-}
-
-export function forgetEdits(): void {
-  touched.clear();
-}
-
 /** The in-app link a click would follow to another page, if it is one the app handles itself. */
 export function leavingLink(e: MouseEvent): HTMLAnchorElement | null {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
@@ -64,7 +39,7 @@ export function useUnsavedEditsWarning(): void {
 
   useEffect(() => {
     const onFocus = (e: FocusEvent) => {
-      if (isEditableField(e.target) && !touched.has(e.target)) touched.set(e.target, e.target.value);
+      watchField(e.target);
     };
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!hasUnsavedEdits()) return;
@@ -92,7 +67,7 @@ export function useUnsavedEditsWarning(): void {
     };
     document.addEventListener('focusin', onFocus, true);
     document.addEventListener('click', onClick, true);
-    document.addEventListener('submit', forgetEdits, true);
+    document.addEventListener('submit', editsSent, true);
     window.addEventListener('beforeunload', onBeforeUnload);
     const unsubscribe = queryClient.getMutationCache().subscribe((event) => {
       if (event.type === 'updated' && event.action.type === 'success') forgetEdits();
@@ -100,7 +75,7 @@ export function useUnsavedEditsWarning(): void {
     return () => {
       document.removeEventListener('focusin', onFocus, true);
       document.removeEventListener('click', onClick, true);
-      document.removeEventListener('submit', forgetEdits, true);
+      document.removeEventListener('submit', editsSent, true);
       window.removeEventListener('beforeunload', onBeforeUnload);
       unsubscribe();
     };

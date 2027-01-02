@@ -148,7 +148,7 @@
       "target": "目标：",
       "allTypes": "所有类型",
       "schedule": "计划：",
-      "frequencyAt": "{{frequency}} {{time}}",
+      "runsAt": "{{when}}（{{zone}}）",
       "totalRuns": "运行总次数：",
       "lastRun": "上次运行：",
       "nextRun": "下次运行：{{time}}",

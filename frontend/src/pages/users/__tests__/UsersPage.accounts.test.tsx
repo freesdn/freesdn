@@ -108,6 +108,7 @@ describe('edit user', () => {
     const dialog = await editFormOf(user, 'ana');
     await user.click(within(dialog).getByRole('button', { name: /^Save/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('Nothing was changed')).toBeInTheDocument();
     expect(writes).toEqual([]);
   });
 });

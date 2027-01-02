@@ -7,6 +7,7 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 const KNOWN_CODES = new Set([
   'author_cannot_edit', 'author_lacks_all_sites', 'author_lacks_site',
   'conditions_unreadable', 'comparison_unreadable', 'targets_gone', 'event_never_recorded',
+  'pattern_unreadable',
 ]);
 
 /**
@@ -29,7 +30,8 @@ export function pausedReasonText(
 /**
  * Whether the rule itself is the reason, not its author: a reason without a code, or with one that is not about the
  * author. It counts an event nobody records,
- * its comparison or its conditions cannot be read, or everything it names is deleted (its alerts ended with that).
+ * its comparison, its conditions, its count or its window cannot be read, or everything it names is deleted (its alerts
+ * ended with that).
  * The reason says what to change; saving the rule unchanged does not make it run.
  */
 export function pausedByItsConditions(rule: Pick<AlertRule, 'paused_reason' | 'paused_reason_code'>): boolean {

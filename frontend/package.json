@@ -1,7 +1,7 @@
 {
   "name": "freesdn-frontend",
   "private": true,
-  "version": "27.01.0-beta.9",
+  "version": "27.01.0-beta.10",
   "description": "FreeSDN Unified Network Management Platform, React Frontend",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -121,14 +121,14 @@
   },
   "overrides": {
     "source-map-js": ">=1.2.2 <2",
-    "minimatch": ">=11.0.10",
+    "minimatch": ">=11.0.28 <12",
     "cross-spawn": ">=7.1.2 <8",
     "glob": ">=14.0.7 <15",
     "rollup": ">=4.59.0",
     "follow-redirects": ">=1.16.2",
-    "ws": ">=8.23.1 <9",
-    "brace-expansion": ">=5.0.6",
-    "js-yaml": ">=4.3.2 <5",
+    "ws": ">=8.23.4 <9",
+    "brace-expansion": ">=5.1.6 <6",
+    "js-yaml": ">=4.3.3 <5",
     "qs": ">=6.16.1 <7"
   },
   "engines": {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
+import { QueryObserver } from '@tanstack/react-query';
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,7 +40,7 @@ function connect(props: Parameters<typeof useWebSocket>[0] = {}) {
     act(() => { vi.advanceTimersByTime(2_100); });
     return refreshed.mock.calls.map(([filters]) => String(filters?.queryKey?.[0]));
   };
-  return { socket, lists };
+  return { socket, lists, queryClient, refreshed };
 }
 
 describe('the live connection to the server', () => {
@@ -67,6 +68,36 @@ describe('the live connection to the server', () => {
     const { socket, lists } = connect();
     for (let n = 0; n < 50; n += 1) socket.event('device.updated', { device_id: `d${n}` });
     expect(lists()).toEqual(['devices']);
+  });
+
+  it('reads a list at most once in 5 seconds while events keep coming, and once more for the last of them', () => {
+    const { socket, refreshed } = connect();
+    const reads: number[] = [];
+    refreshed.mockImplementation(async () => { reads.push(Date.now()); });
+    for (let n = 0; n < 300; n += 1) {
+      socket.event('device.updated', { device_id: `d${n}` });
+      act(() => { vi.advanceTimersByTime(200); });
+    }
+    expect(reads.length).toBeGreaterThan(8);
+    expect(Math.min(...reads.slice(1).map((at, i) => at - reads[i]))).toBeGreaterThanOrEqual(5_000);
+    const last = reads.length;
+    act(() => { vi.advanceTimersByTime(8_000); });
+    expect(reads).toHaveLength(last + 1);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(reads).toHaveLength(last + 1);
+  });
+
+  it('lets a slow read finish before it starts the next one', async () => {
+    const { socket, queryClient } = connect();
+    const read = vi.fn((_: { signal: AbortSignal }) => new Promise<string>((done) => { setTimeout(() => done('rows'), 9_000); }));
+    const stop = new QueryObserver(queryClient, { queryKey: ['devices'], queryFn: read, initialData: 'old' }).subscribe(() => {});
+    for (let n = 0; n < 150; n += 1) {
+      socket.event('device.updated', { device_id: `d${n}` });
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    }
+    expect(queryClient.getQueryData(['devices'])).toBe('rows');
+    expect(read.mock.calls.length).toBeLessThanOrEqual(4);
+    stop();
   });
 
   it.each([

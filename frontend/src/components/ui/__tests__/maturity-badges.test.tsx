@@ -93,7 +93,7 @@ describe('maturity badges are translated', () => {
     expect(screen.getByText('Estable')).toBeInTheDocument();
   });
 
-  // Owner decision 2026-12-08: the badge reads "Writes: mock-tested", not "Writes: Mock-tested" (display text only;
+  // Project decision 2026-12-08: the badge reads "Writes: mock-tested", not "Writes: Mock-tested" (display text only;
   // the grades come from maturity.py).
   it.each(['en', 'es'])('%s badge labels are lowercase after the colon', (lng) => {
     const common = JSON.parse(readFileSync(resolve(process.cwd(), `public/locales/${lng}/common.json`), 'utf8'));

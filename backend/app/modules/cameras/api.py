@@ -53,6 +53,7 @@ from app.core.dependencies import (
     require_unsaved_probe,
 )
 from app.core.device_slot import host_slot_key, normalize_host, nvr_slot_key
+from app.core.file_names import utc_stamp
 from app.core.http_client import build_async_client
 from app.core.query import MAX_PAGE
 from app.core.required_fields import refuse_null
@@ -73,6 +74,7 @@ from app.modules.cameras.config_write import staged_camera_write
 from app.modules.cameras.host_guard import CameraHostRefused, refuse_a_public_camera_host
 from app.modules.cameras.models import NVR as NVRModel
 from app.modules.cameras.models import Camera, CameraAccessGrant
+from app.modules.cameras.ptz_limit import after_ptz_command, before_ptz_command
 from app.modules.cameras.schemas import (
     # Two-way Audio
     AudioSessionResponse,
@@ -1544,6 +1546,8 @@ async def update_camera(
         # Persist stream_encryption_key into the settings JSONB
         enc_key = data.pop("stream_encryption_key", None)
         if enc_key is not None:
+            # As they are stored now: they are written back whole (E396, E1825).
+            await service.db.refresh(cam, ["settings"], with_for_update={"key_share": True})
             settings = dict(getattr(cam, "settings", None) or {})
             if enc_key == "":
                 settings.pop("stream_encryption_key", None)
@@ -2302,6 +2306,7 @@ async def live_mse_ws(
     )
     from app.core.config import settings
     from app.core.cookies import ACCESS_COOKIE
+    from app.core.known_caller import signed_in
     from app.modules.cameras.models import Camera
 
     # ── CSWSH (AUTH-WS-MSE-CSWSH): validate Origin BEFORE reading the cookie /
@@ -2421,6 +2426,7 @@ async def live_mse_ws(
         await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
         return
 
+    signed_in(websocket)
     await websocket.accept()
     ws_base = (
         settings.GO2RTC_URL.replace("https://", "wss://").replace("http://", "ws://").rstrip("/")
@@ -3129,6 +3135,7 @@ async def start_ptz_tour(
     await _enforce_camera_access(session, current_user, camera_id, "ptz")
     adapter, channel = await _get_adapter_for_camera(camera, session)
     try:
+        mark = await before_ptz_command(adapter, camera_id, "patrol")
         result = await audited_device_action(
             session,
             action="start_patrol",
@@ -3144,6 +3151,8 @@ async def start_ptz_tour(
         )
         if not result.get("success"):
             raise _tour_refused(result, "start the tour")
+        # The limit of a move before it must not end the patrol (E1860).
+        await after_ptz_command(camera_id, "patrol", mark)
         return PTZPatrolStartStop(**result)
     except HTTPException:
         raise
@@ -3166,7 +3175,7 @@ async def stop_ptz_tour(
 ) -> Any:
     """Stop a PTZ tour. Read-only mode lets it through: it ends a patrol started before
     the switch was turned on, and changes nothing lasting."""
-    # Owner, 2026-12-18 (SORT row 74): a patrol stop works in read-only mode, as a PTZ
+    # Decided 2026-12-18 (SORT row 74): a patrol stop works in read-only mode, as a PTZ
     # stop does; starting a patrol stays refused.
     try:
         camera = await service.get_camera(
@@ -4530,7 +4539,7 @@ async def export_video_clip(
     end_iso = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     # A window the recorder has no footage for yet is refused now: an error inside the
     # stream would come after the 200. The same call reads the recorder's clock, which
-    # the window is moved by; the export records how (owner decision 2026-12-07).
+    # the window is moved by; the export records how (project decision 2026-12-07).
     clock_details: dict[str, Any] = RecorderClock().details(start_utc, end_utc)
     ensure_recorded = getattr(adapter, "ensure_recorded", None)
     if callable(ensure_recorded):
@@ -4546,7 +4555,7 @@ async def export_video_clip(
         if isinstance(checked, dict):
             clock_details = checked
     suffix = "_wm" if body.watermark else ""
-    filename = f"clip_{camera_id}_{start_utc.strftime('%Y%m%d_%H%M%S')}{suffix}.mp4"
+    filename = f"clip_{camera_id}_{utc_stamp(start_utc)}{suffix}.mp4"
 
     # Chain-of-custody: who exported, when, what range — burned into the clip
     # (operator + export time) AND recorded in the audit log + response headers.
@@ -4947,6 +4956,9 @@ async def update_nvr(
         # Handle stream_encryption_key → settings JSONB merge
         if "stream_encryption_key" in data:
             enc_key = data.pop("stream_encryption_key")
+            await service.db.refresh(
+                nvr_existing, ["settings"], with_for_update={"key_share": True}
+            )  # as for a camera (E1825)
             current_settings = dict(nvr_existing.settings or {})
             if enc_key:
                 current_settings["stream_encryption_key"] = enc_key
@@ -6668,8 +6680,7 @@ async def download_evidence_bundle(
     manifest = ["FreeSDN evidence bundle", f"archives: {len(ready)}", ""]
     for r in ready:
         raw = (
-            f"evidence_{str(r.id)[:8]}_{r.camera_name or r.camera_id}_"
-            f"{r.start_time.strftime('%Y%m%d_%H%M%S')}.mp4"
+            f"evidence_{str(r.id)[:8]}_{r.camera_name or r.camera_id}_{utc_stamp(r.start_time)}.mp4"
         )
         arcname = re.sub(r"[^A-Za-z0-9._-]", "_", raw)
         clips.append((str(r.file_path), arcname))
@@ -6839,7 +6850,7 @@ async def download_evidence(
         actor_id=current_user.id,
         extra_metadata={"action": "evidence_download", "archive_id": str(arch.id)},
     )
-    fname = f"evidence_{str(arch.id)[:8]}_{arch.start_time.strftime('%Y%m%d_%H%M%S')}.mp4"
+    fname = f"evidence_{str(arch.id)[:8]}_{utc_stamp(arch.start_time)}.mp4"
     return FileResponse(
         arch.file_path,
         media_type="video/mp4",
@@ -7261,7 +7272,7 @@ async def update_group(
         raise HTTPException(status_code=404, detail="Group not found")
 
     # What everybody who has the group sees of it. The page sends these with every change of
-    # the cameras, so only one that is really another asks for more (E852, owner decision
+    # the cameras, so only one that is really another asks for more (E852, project decision
     # 2026-12-29).
     changed = {
         field: value
@@ -8784,7 +8795,7 @@ async def start_audio_session(
     """Start a two-way audio session with a camera."""
     from app.adapters.apply_context import refuse_live_action_now
 
-    # Read-only mode stops live device actions too (owner, 2026-12-12): before the
+    # Read-only mode stops live device actions too (decided 2026-12-12): before the
     # camera is reached, and as a refusal (403), never the 502 below.
     await refuse_live_action_now("two-way audio")
     try:
@@ -8834,7 +8845,7 @@ async def stop_audio_session(
     """Stop a two-way audio session."""
     from app.adapters.apply_context import refuse_live_action_now
 
-    # Read-only mode stops live device actions too (owner, 2026-12-12): before the
+    # Read-only mode stops live device actions too (decided 2026-12-12): before the
     # camera is reached, and as a refusal (403), never the 502 below.
     await refuse_live_action_now("two-way audio")
     try:
@@ -9099,6 +9110,7 @@ async def set_lpr_config(
     await _enforce_camera_access(session, current_user, camera_id, "configure")
     await _refuse_blocked_names({"api_url": body.api_url})
 
+    await session.refresh(camera, ["settings"], with_for_update={"key_share": True})  # E1825
     if not camera.settings:
         camera.settings = {}
     stored = camera.settings.get("lpr_config", {})

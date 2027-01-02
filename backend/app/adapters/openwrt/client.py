@@ -123,6 +123,14 @@ class OpenWRTAPIError(Exception):
         super().__init__(message)
         self.code = code
 
+    @property
+    def refusal_words(self) -> str | None:
+        """Why a staged change failed, for the page: the message is ubus's own word for its
+        status ("NOT_FOUND"), or a sentence of FreeSDN's. "OpenWRTAPIError" told nobody what
+        to correct (E1805)."""
+        words = " ".join(str(self).split())
+        return f"the router's answer: {words}" if words in _UBUS_ERRORS.values() else words or None
+
 
 class OpenWRTUnsettledWriteError(OpenWRTAPIError, AdapterOutcomeUnknownError):
     """A write ubus answered with its TIMEOUT status: it may have been made."""
@@ -813,7 +821,7 @@ class OpenWRTClient:
             self._breaker.record_failure()
             unsettled = write and err.get("code") not in _RPC_REFUSALS
             raise (OpenWRTUnsettledWriteError if unsettled else OpenWRTAPIError)(
-                f"ubus error: {err.get('message', err)}"
+                f"ubus error: {err.get('message') or err.get('code')}"
                 + ("; the change may have been made, check the device" if unsettled else ""),
                 code=err.get("code", 0),
             )

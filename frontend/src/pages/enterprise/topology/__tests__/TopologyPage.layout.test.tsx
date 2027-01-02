@@ -18,7 +18,7 @@ import { linkSpeed } from '../linkSpeed';
 import { topologyApi } from '@/lib/api';
 import { useAuthStore, type User as Account } from '@/stores/authStore';
 import { useSiteStore } from '@/stores/siteStore';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -61,7 +61,7 @@ async function chooseLayout(user: User, shown = false) {
   await user.click(screen.getByRole('combobox', { name: /layout/i }));
   await user.click((await screen.findAllByRole('option')).pop()!);
   await waitFor(() => expect(api.autoLayout).toHaveBeenCalledTimes(1));
-  await new Promise((r) => setTimeout(r, 200));
+  await turns();
 }
 /** The x of each device as "Save layout" sends it. */
 async function savedX(user: User) {
@@ -74,7 +74,7 @@ async function refresh(user: User) {
   const before = api.getGraph.mock.calls.length;
   await user.click(screen.getByRole('button', { name: /refresh/i }));
   await waitFor(() => expect(api.getGraph.mock.calls.length).toBeGreaterThan(before));
-  await new Promise((r) => setTimeout(r, 200));
+  await turns();
 }
 
 describe('topology positions', { timeout: 20_000 }, () => {
@@ -111,7 +111,7 @@ describe('topology positions', { timeout: 20_000 }, () => {
     await chooseLayout(user);
     await user.click(screen.getByRole('switch', { name: /health/i }));
     await waitFor(() => expect(api.getGraph).toHaveBeenLastCalledWith({ site_id: 's1', include_health: false }));
-    await new Promise((r) => setTimeout(r, 200));
+    await turns();
     expect(await savedX(user)).toEqual({ a: 111, b: 222 });
   });
 
@@ -186,7 +186,7 @@ describe('topology positions', { timeout: 20_000 }, () => {
     const { user } = await openMap();
     for (const site of [null, 's1']) {
       act(() => useSiteStore.setState({ selectedSiteId: site }));
-      await new Promise((r) => setTimeout(r, 200));
+      await turns();
     }
     expect(await savedX(user)).toEqual({ a: 10, b: 20 });
   });

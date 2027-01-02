@@ -910,7 +910,7 @@ export default function GatewayPage() {
         accessorKey: 'name',
         header: t('GatewayPage.vlanColumns.name'),
         cell: (row: CanonicalVLANResponse) => (
-          <div>
+          <div className="max-sm:min-w-36">
             <p className="font-medium">{row.name}</p>
             {row.description && (
               <p title={row.description} className="text-xs text-muted-foreground max-w-[200px] break-words sm:truncate">{row.description}</p>
@@ -1145,7 +1145,7 @@ export default function GatewayPage() {
         header: t('GatewayPage.distColumns.error'),
         cell: (row: DistributionResponse) =>
           row.error_message ? (
-            <span className="text-xs text-destructive line-clamp-3 break-words min-w-48 max-w-xs" title={row.error_message}>{row.error_message}</span>
+            <span className="text-xs text-destructive line-clamp-3 break-words min-w-44 max-w-xs" title={row.error_message}>{row.error_message}</span>
           ) : (
             <span className="text-muted-foreground">-</span>
           ),
@@ -1467,7 +1467,7 @@ export default function GatewayPage() {
         id: 'name',
         header: t('GatewayPage.templateColumns.name'),
         cell: (row: VLANTemplateResponse) => (
-          <div>
+          <div className="max-sm:min-w-36">
             <p className="font-medium">{row.name}</p>
             {row.description && (
               <p title={row.description} className="text-xs text-muted-foreground max-w-[200px] break-words sm:truncate">{row.description}</p>
@@ -1591,7 +1591,7 @@ export default function GatewayPage() {
         id: 'name',
         header: t('GatewayPage.fwRuleColumns.name'),
         cell: (row: ImportedFirewallRuleResponse) => (
-          <div>
+          <div className="max-sm:min-w-36">
             <p className="font-medium text-sm">{row.name}</p>
             {row.description && (
               <p title={row.description} className="text-xs text-muted-foreground max-w-[180px] break-words sm:truncate">{row.description}</p>
@@ -1773,7 +1773,7 @@ export default function GatewayPage() {
         id: 'name',
         header: t('GatewayPage.ifaceColumns.name'),
         cell: (row: ImportedInterfaceResponse) => (
-          <div>
+          <div className="max-sm:min-w-36">
             <p className="font-mono text-sm">{row.name}</p>
             {row.description && (
               <p title={row.description} className="text-xs text-muted-foreground max-w-[160px] break-words sm:truncate">{row.description}</p>

@@ -127,6 +127,7 @@ import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { isDeviceBusyError, isDeviceBusyReason, liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
 import { everySite } from '@/lib/api/everyRow';
 import { LiveReadStatus } from '@/components/ui/live-read-status';
+import { DateTimeText } from '@/components/ui/date-time-text';
 import { formatDateTime } from '@/lib/formatLocale';
 import { zonedTime } from '@/lib/zonedTime';
 import { statusText } from '@/lib/statusText';
@@ -258,7 +259,7 @@ export default function GatewayDetailPage() {
   // ─── Sites (for site name display) ────────────────────────────────
 
   const { data: sitesData } = useQuery({
-    queryKey: ['sites', 'names'],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
     staleTime: 60_000,
   });
@@ -912,15 +913,15 @@ export default function GatewayDetailPage() {
 
   const syncLogColumns: DataTableColumn<any>[] = [
     { id: 'started', header: t('GatewayDetailPage.syncLogColumns.started'), accessorKey: 'started_at', sortable: true, className: 'min-w-32', cell: (r: any) => (
-      <span className="text-sm">{formatDateTime(new Date(r.started_at))}</span>
+      <DateTimeText value={new Date(r.started_at)} className="text-sm" />
     )},
     { id: 'status', header: t('GatewayDetailPage.syncLogColumns.status'), cell: (r: any) => (
-      <Badge variant={r.status === 'success' ? 'default' : r.status === 'failed' ? 'destructive' : 'secondary'}>
+      <Badge variant={r.status === 'success' ? 'success' : r.status === 'failed' ? 'destructive' : 'secondary'}>
         {t(`GatewayListPage.syncStatus.${r.status}`, { defaultValue: r.status })}
       </Badge>
     )},
     { id: 'duration', header: t('GatewayDetailPage.syncLogColumns.duration'), cell: (r: any) => (
-      <span className="text-sm">{r.duration_ms ? formatElapsedMs(r.duration_ms) : '-'}</span>
+      <span className="whitespace-nowrap text-sm">{r.duration_ms ? formatElapsedMs(r.duration_ms) : '-'}</span>
     )},
     { id: 'synced', header: t('GatewayDetailPage.syncLogColumns.itemsSynced'), accessorKey: 'items_synced' },
     // No sync writes items_failed (the column read 0 on every row). A periodic sync that could not read or could not

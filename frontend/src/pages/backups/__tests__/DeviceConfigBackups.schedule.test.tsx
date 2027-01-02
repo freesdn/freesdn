@@ -80,6 +80,8 @@ beforeEach(() => {
   routes = { 'GET /config-backups/': () => [200, [target]] };
   document.cookie = 'freesdn_csrf=synthetic-csrf; path=/';
   api.defaults.adapter = async (config) => {
+    // Before the first request the page asks whose cookies these are.
+    if (config.url === '/auth/me') return { config, data: useAuthStore.getState().user, status: 200, statusText: 'OK', headers: {} } as AxiosResponse;
     const key = `${config.method?.toUpperCase()} ${config.url}`;
     requests.push({ key, body: config.data ? JSON.parse(config.data as string) : undefined });
     const handler = routes[key];

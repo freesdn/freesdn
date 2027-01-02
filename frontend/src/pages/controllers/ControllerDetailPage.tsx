@@ -63,7 +63,7 @@ import { useConfirm } from '@/hooks';
 import { CopyButton } from '@/components/ui/copy-button';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { pollUntilFinal } from '@/lib/api/liveRead';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { statusText, statusTone, STATUS_TONE_TEXT, STATUS_TONE_DOT } from '@/lib/statusText';
 import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
@@ -223,7 +223,7 @@ export default function ControllerDetailPage() {
 
   // The mapping holds the id of the FreeSDN site: the list names it, as the dialog does.
   const { data: siteNames } = useQuery({
-    queryKey: ['sites', 'names'],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
     enabled: activeTab === 'settings' && Object.keys(meta?.site_mappings ?? {}).length > 0,
     staleTime: 60_000,
@@ -560,7 +560,7 @@ export default function ControllerDetailPage() {
                   <>
                     <div className={cn('grid grid-cols-1 sm:grid-cols-2 gap-3', unknown > 0 ? 'md:grid-cols-4' : 'md:grid-cols-3')}>
                       <div className="rounded-lg border p-3 text-center">
-                        <div className="text-2xl font-bold">{dc.total}</div>
+                        <div className="text-2xl font-bold">{formatCount(dc.total)}</div>
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.total')}</div>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
@@ -716,7 +716,7 @@ export default function ControllerDetailPage() {
                     <div
                       key={d.id}
                       className={cn('grid grid-cols-12 gap-2 px-4 py-2.5 text-sm items-center hover:bg-muted/30 cursor-pointer transition-colors', PRESSABLE_FOCUS)}
-                      {...opensPage(`/devices/${d.id}`, navigate, { role: null })}
+                      {...opensPage(`/devices/${d.id}`, navigate, { role: null, label: d.name })}
                       role="row"
                     >
                       <div role="cell" className="col-span-3 flex items-center gap-2 min-w-0">

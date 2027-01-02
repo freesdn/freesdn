@@ -176,7 +176,7 @@ export function AccessSettingsTab() {
       : t('SettingsPage.access.row.descLoading', 'Reading the current mode from the server.');
   } else if (envLocked) {
     label = t('SettingsPage.access.row.labelReadOnly', 'Read-only mode (monitor only)');
-    description = t('SettingsPage.access.row.descEnvEnforced', "Read-only mode is set by ADAPTER_READ_ONLY=true in the server environment, so it cannot be turned off here. Set ADAPTER_READ_ONLY=false in the server's .env file and restart FreeSDN to allow device writes.");
+    description = t('SettingsPage.access.row.descEnvEnforced', "Read-only mode is set by ADAPTER_READ_ONLY=true in the server environment, so it cannot be turned off here. To allow device writes, set ADAPTER_READ_ONLY=false in the server's env file and create the containers again. A restart alone does not read the file.");
   } else if (serverReadOnly && sources.enforcedBy === 'unverified') {
     label = t('SettingsPage.access.row.labelReadOnly', 'Read-only mode (monitor only)');
     description = t('SettingsPage.access.row.descUnverified', 'The stored switch could not be read, so device writes are refused until it can be. Retry in a moment.');

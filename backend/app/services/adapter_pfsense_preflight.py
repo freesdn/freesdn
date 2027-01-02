@@ -12,7 +12,7 @@ surely as a power op.
 This module mirrors ``adapter_opnsense_preflight`` (its sibling firewall vendor):
 it classifies a staged change's destructiveness and BLOCKS a CATASTROPHIC /
 irreversible operation unless the staged payload carries an explicit
-``confirmed=true``. Per the owner's rule the catastrophic set is **system ops
+``confirmed=true``. Per the project's rule the catastrophic set is **system ops
 (reboot/halt/firmware/backup-restore) + ALL deletes**. DESTRUCTIVE ops (service
 stop/restart) warn but are not blocked.
 
@@ -60,7 +60,7 @@ _DESTRUCTIVE_FEATURES: frozenset[str] = frozenset(
 def classify(feature: str, operation: str) -> Risk:
     """Base destructiveness of a pfSense ``(feature, operation)`` pair.
 
-    Owner rule: system ops + ANY delete require confirmation (CATASTROPHIC).
+    Project rule: system ops + ANY delete require confirmation (CATASTROPHIC).
     """
     if feature in _CATASTROPHIC_FEATURES:
         return Risk.CATASTROPHIC

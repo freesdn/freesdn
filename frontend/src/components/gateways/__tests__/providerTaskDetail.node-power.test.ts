@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Since 5849b2be3 (owner decision [6]) a Proxmox node reboot or shutdown is watched from the cluster for up to 15
+ * Since 5849b2be3 (project decision [6]) a Proxmox node reboot or shutdown is watched from the cluster for up to 15
  * minutes. Its new detail codes fell back to the generic "review the task on Proxmox" warning. Each now has its own
  * text: a waiting row says it cannot be discarded while FreeSDN checks, a verified one says what it does not prove,
  * and the cases nobody can watch keep the "refuses further writes" hold.

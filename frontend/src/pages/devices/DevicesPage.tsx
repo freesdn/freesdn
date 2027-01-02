@@ -42,6 +42,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
@@ -77,7 +78,7 @@ import { TypeBadge, typeLabel, vendorLabel } from '@/components/ui/type-badge';
 import { devicesApi, deviceControlApi } from '@/lib/api';
 import { forgetDeviceLists } from '@/lib/api/deviceLists';
 import { downloadCsv, escapeCell } from '@/lib/csv';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { formatSpan } from '@/lib/duration';
 import { keyLabel } from '@/lib/statusText';
 import { formatPercent } from '@/lib/number';
@@ -314,7 +315,7 @@ export default function DevicesPage() {
     const ok = await confirm({
       title: t('DevicesPage.actions.reboot'),
       description: [
-        t('DevicesPage.bulkReboot.confirm', { count: devices.length, n: devices.length }),
+        t('DevicesPage.bulkReboot.confirm', { count: devices.length, n: formatCount(devices.length) }),
         leftOut > 0 && t('DevicesPage.bulkReboot.leftOut', { count: leftOut }),
       ].filter(Boolean).join(' '),
       items: devices.map((d) => d.name || d.ip_address || d.id),
@@ -561,9 +562,9 @@ export default function DevicesPage() {
         <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <span tabIndex={0} className="inline-flex">
+              <TooltipStop className="inline-flex">
                 <StatusBadge variant={toStatusVariant(d.status)} size="sm" label={statusLabel(d.status, t)} />
-              </span>
+              </TooltipStop>
             </TooltipTrigger>
             <TooltipContent side="right">
               <p className="text-xs">{statusLabel(d.status, t)}</p>
@@ -690,9 +691,9 @@ export default function DevicesPage() {
         <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <span tabIndex={d.last_seen ? 0 : undefined} className="text-xs text-muted-foreground whitespace-nowrap cursor-default">
+              <TooltipStop stop={Boolean(d.last_seen)} className="text-xs text-muted-foreground whitespace-nowrap cursor-default">
                 {formatLastSeen(d.last_seen, t)}
-              </span>
+              </TooltipStop>
             </TooltipTrigger>
             {d.last_seen && (
               <TooltipContent>
@@ -767,7 +768,7 @@ export default function DevicesPage() {
       <PageHeader
         icon={HardDrive}
         title={t('DevicesPage.title')}
-        description={isLoading ? t('DevicesPage.descriptionShort') : t('DevicesPage.description', { count: devices.length, n: devices.length })}
+        description={isLoading ? t('DevicesPage.descriptionShort') : t('DevicesPage.description', { count: devices.length, n: formatCount(devices.length) })}
         // The cards count on the server, the table lists: reload both, or they disagree.
         onRefresh={() => Promise.all([refetch(), refetchStats()])}
         refreshing={isLoading}
@@ -796,7 +797,7 @@ export default function DevicesPage() {
             {t('DevicesPage.tabs.devices')}
             {!isLoading && (
               <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-                {devices.length}
+                {formatCount(devices.length)}
               </span>
             )}
           </TabsTrigger>
@@ -870,9 +871,9 @@ export default function DevicesPage() {
                 />
                 <div className="min-w-0 flex-1 basis-28 space-y-1">
                   <p className="text-2xl font-bold tabular-nums">
-                    {stats.online}
+                    {formatCount(stats.online)}
                     <span className="text-sm text-muted-foreground font-normal">
-                      {' '}/ {stats.total}
+                      {' '}/ {formatCount(stats.total)}
                     </span>
                   </p>
                   <p className="text-xs text-muted-foreground">
@@ -969,7 +970,7 @@ export default function DevicesPage() {
           value={filters.type}
           onValueChange={(v) => setFilters({ ...filters, type: v })}
         >
-          <SelectTrigger className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byTypeAria')}>
+          <SelectTrigger className="w-full sm:w-auto sm:min-w-[140px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byTypeAria')}>
             <SelectValue placeholder={t('DevicesPage.filters.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -985,7 +986,7 @@ export default function DevicesPage() {
           value={filters.status}
           onValueChange={(v) => setFilters({ ...filters, status: v })}
         >
-          <SelectTrigger className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byStatusAria')}>
+          <SelectTrigger className="w-full sm:w-auto sm:min-w-[140px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byStatusAria')}>
             <SelectValue placeholder={t('DevicesPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -1002,7 +1003,7 @@ export default function DevicesPage() {
             value={filters.manufacturer}
             onValueChange={(v) => setFilters({ ...filters, manufacturer: v })}
           >
-            <SelectTrigger className="w-full sm:w-auto sm:min-w-[160px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byVendorAria')}>
+            <SelectTrigger className="w-full sm:w-auto sm:min-w-[140px] sm:max-w-[280px]" aria-label={t('DevicesPage.filters.byVendorAria')}>
               <SelectValue placeholder={t('DevicesPage.filters.allVendors')} />
             </SelectTrigger>
             <SelectContent>
@@ -1043,10 +1044,10 @@ export default function DevicesPage() {
         <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
           <Filter className="h-3.5 w-3.5" />
           {filteredDevices.length === devices.length
-            ? t('DevicesPage.filters.countAll', { count: devices.length, n: devices.length })
+            ? t('DevicesPage.filters.countAll', { count: devices.length, n: formatCount(devices.length) })
             : t('DevicesPage.filters.countFiltered', {
-                shown: filteredDevices.length,
-                total: devices.length,
+                shown: formatCount(filteredDevices.length),
+                total: formatCount(devices.length),
               })}
         </span>
         )}

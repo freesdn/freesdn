@@ -6,12 +6,14 @@
  * so, and its "Create" filter left out new users, which are recorded as "user.create".
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
+import { useSiteStore } from '@/stores/siteStore';
 import { fillIn, renderWithProviders } from '@/test-utils';
+import { savedFiles } from '@/test-utils/savedFiles';
 import SecurityPage from '../SecurityPage';
 import { actionNames } from '../auditActionNames';
 
@@ -30,11 +32,13 @@ const oldUser = useAuthStore.getState().user;
 let answer: 'data' | 'never' | 'fail' | 'nothing';
 let reads: string[];
 let exports: unknown[];
+let exportHeaders: Record<string, string>;
 
 beforeEach(() => {
   answer = 'data';
   reads = [];
   exports = [];
+  exportHeaders = {};
   window.URL.createObjectURL = vi.fn(() => 'blob:x');
   window.URL.revokeObjectURL = vi.fn();
   useAuthStore.setState({ user: { id: 'u1', role: 'org_admin', is_superuser: false, is_org_admin: true } as never });
@@ -42,7 +46,7 @@ beforeEach(() => {
     const reply = (data: unknown) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
     if (config.url === '/audit/export') {
       exports.push(JSON.parse(String(config.data)));
-      return reply(new Blob(['a,b']));
+      return { ...reply(new Blob(['a,b'])), headers: exportHeaders };
     }
     if (config.url?.startsWith('/audit/')) {
       reads.push(api.getUri(config).replace(/^.*(?=\/audit\/)/, ''));
@@ -178,8 +182,9 @@ describe('audit logs', () => {
     expect(new URLSearchParams(reads[reads.length - 1].split('?')[1]).getAll('actions')).toEqual(actionNames('create'));
   });
 
-  it('exports what the action filter shows, under a name that says what it is', async () => {
+  it('exports the rows on show: action, search and site, and says which', async () => {
     const user = userEvent.setup();
+    useSiteStore.setState({ selectedSiteId: null });
     open('audit');
     await screen.findByText('ben@example.com');
     await user.click(screen.getByRole('button', { name: 'Export audit log' }));
@@ -187,6 +192,31 @@ describe('audit logs', () => {
     await choose(user, 'Action', 'Delete');
     await user.click(await screen.findByRole('button', { name: 'Export audit log' }));
     await waitFor(() => expect(exports[1]).toEqual({ format: 'csv', actions: actionNames('delete') }));
+    await fillIn(user, screen.getByPlaceholderText('Search audit logs…'), 'ben');
+    act(() => useSiteStore.setState({ selectedSiteId: '6a1f0c52-0000-4000-8000-000000000001' }));
+    await user.click(await screen.findByRole('button', { name: 'Export audit log' }));
+    await waitFor(() => expect(exports[2]).toEqual({ format: 'csv', actions: actionNames('delete'), search: 'ben', site_id: '6a1f0c52-0000-4000-8000-000000000001' }));
+    act(() => useSiteStore.setState({ selectedSiteId: null }));
+  });
+
+  it('exports the whole audit log from the other tab, and says so', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SecurityPage />, { initialPath: '/security/audit', routePath: '/security/:tab?' });
+    await screen.findByText('ben@example.com');
+    await choose(user, 'Action', 'Delete');
+    await user.click(screen.getByRole('tab', { name: 'Security events' }));
+    await screen.findByText('Event from granted@example.com');
+    await user.click(await screen.findByRole('button', { name: 'Export audit log' }));
+    await waitFor(() => expect(exports).toEqual([{ format: 'csv' }]));
+  });
+
+  it('a cut file says so in its name, and a spreadsheet reads its accents', async () => {
+    exportHeaders = { 'content-disposition': 'attachment; filename=audit_export_20261231_090102.csv', 'x-result-truncated': 'true', 'x-result-total': '12000', 'x-result-limit': '10000' };
+    const saved = savedFiles();
+    open('audit');
+    await screen.findByText('ben@example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'Export audit log' }));
+    expect(await saved.one()).toMatchObject({ name: 'audit_export_20261231_090102-first-10000-of-12000.csv', text: '\uFEFFa,b' });
   });
 
   it('opens an entry under the name the list gives it', async () => {

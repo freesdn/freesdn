@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * An uploaded or downloaded plugin carries no publisher signature, and its install answers with that warning in
- * `note` (owner 2026-12-17, row 82). The install dialog showed a note only when a restart was needed and otherwise
+ * `note` (decided 2026-12-17, row 82). The install dialog showed a note only when a restart was needed and otherwise
  * closed at once, so the warning was never seen. It now stays open with the note.
  */
 import type { AxiosResponse } from 'axios';

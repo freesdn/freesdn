@@ -42,7 +42,12 @@ it('has rules only on metrics FreeSDN records and events it stores', async () =>
 it('words an alert as the server does, with a value that breaks its rule', async () => {
   const service = read('services/alert_rules.py');
   expect(service).toContain('title=f"[{rule.severity.upper()}] {rule.name}"');
-  expect(service).toContain('f"{metric} is {value:g} (threshold: {operator} {threshold})"');
+  // The metrics by the server's own names and units; the reading of a device's state is a sentence without a limit.
+  const words = new Map([.../_METRIC_WORDS = \{([^}]+)\}/.exec(service)![1].matchAll(/"(device\.[a-z_]+)": \("([^"]+)", "([^"]*)"\)/g)]
+    .map(([, metric, name, unit]) => [metric, { name, unit }]));
+  expect(words.size).toBe(5);
+  expect(service).toContain('return "The device is online" if value else "The device is offline"');
+  expect(service).toContain('return f"{said} (threshold: {operator} {threshold}{unit})"');
   expect(service).toContain(`f"{count} events matching '{event_type}' (threshold: {min_count})"`);
   // The name of the device comes first, or the site's for a rule that counts events.
   expect(service).toContain('return ": ".join([*names.values(), message])');
@@ -64,7 +69,9 @@ it('words an alert as the server does, with a value that breaks its rule', async
       expect(Number(a.details.event_count), a.title).toBeGreaterThanOrEqual(Number(min_count));
     } else {
       const { metric, operator, value } = rule.conditions;
-      expect(a.message).toBe(`${name}: ${metric} is ${a.details.value} (threshold: ${operator} ${value})`);
+      const word = words.get(String(metric));
+      expect(a.message).toBe(metric === 'device.status' ? `${name}: The device is offline`
+        : `${name}: ${word!.name} is ${a.details.value}${word!.unit} (threshold: ${operator} ${value}${word!.unit})`);
       expect(operator === '<' ? Number(a.details.value) < Number(value) : Number(a.details.value) > Number(value), a.message).toBe(true);
     }
   }

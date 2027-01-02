@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Recorded on the lab CHR (RouterOS 7.25, main agent 2026-12-08): RouterOS keeps no comment on a hotspot server and
+ * Recorded on the lab CHR (RouterOS 7.25, seen 2026-12-08): RouterOS keeps no comment on a hotspot server and
  * refuses a create or edit that sets one, and it creates a server switched off when the change does not say
  * otherwise. Until 2026-12-08 the server form offered a Comment (so a create with one could never apply) and the tab
  * had no way to switch a server on, so every server made here stayed off. The form has no comment now, and each row

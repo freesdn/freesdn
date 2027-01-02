@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * E547, owner decision 2026-12-22: in a channel with several providers the default one sends and the others are
+ * E547, project decision 2026-12-22: in a channel with several providers the default one sends and the others are
  * backups. The page says which one sends, in what order the backups follow, and that Discord, ntfy, Gotify and a
  * generic webhook are one channel. A server that does not send `send_order` has no backups: the page says nothing.
  */

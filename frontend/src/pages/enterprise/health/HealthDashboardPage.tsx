@@ -84,7 +84,7 @@ function SiteCard({ site }: { site: SiteHealthSummary }) {
             )}
           </div>
         </div>
-        <div className="grid grid-cols-2 @xs:grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 @[18rem]:grid-cols-4 gap-2">
           <div className="text-center">
             <div className="text-lg font-semibold text-success">{site.healthy}</div>
             <div className="text-[10px] text-muted-foreground">{t('HealthDashboardPage.status.healthy')}</div>

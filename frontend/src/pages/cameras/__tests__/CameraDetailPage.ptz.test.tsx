@@ -8,7 +8,8 @@
  * 768 px they formed two scrambled columns.
  */
 import type { AxiosResponse } from 'axios';
-import { cleanup, screen } from '@testing-library/react';
+import { cleanup, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
@@ -38,7 +39,9 @@ function user(role: string, permissions: string[]): User {
   } as User;
 }
 
-const camera = {
+let camera: Record<string, unknown>;
+let patches: unknown[];
+const movable = {
   id: CAMERA_ID,
   name: 'Dock',
   status: 'online',
@@ -52,8 +55,14 @@ const camera = {
 };
 
 beforeEach(() => {
+  camera = { ...movable };
+  patches = [];
   api.defaults.adapter = async (config) => {
     let data: unknown = {};
+    if (config.method === 'patch') {
+      patches.push([config.url, JSON.parse(String(config.data))]);
+      camera = { ...camera, ...JSON.parse(String(config.data)) };
+    }
     if (config.url === `/cameras/${CAMERA_ID}`) data = camera;
     if (config.url === `/cameras/${CAMERA_ID}/ptz/presets`) data = { items: [{ id: 2, name: 'Gate' }] };
     if (config.url === `/cameras/${CAMERA_ID}/ptz/tours`) data = [];
@@ -114,5 +123,65 @@ describe('Camera detail PTZ tab in read-only mode', () => {
     }
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
     expect(await screen.findByRole('button', { name: /Gate/ })).toBeDisabled();
+  });
+});
+
+describe('Only the controls the camera has', () => {
+  beforeEach(() => useAuthStore.setState({ user: user('operator', ['cameras.view', 'cameras.ptz']), isAuthenticated: true }));
+
+  it('shows a camera with a zoom lens only the zoom, and still a Stop', async () => {
+    camera.ptz_controls = { pan_tilt: false, zoom: true, presets: false };
+    renderPtzTab();
+    expect(await screen.findByRole('button', { name: 'Zoom in' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Pan up' })).toBeNull();
+    expect(screen.queryByText('Presets')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Gate/ })).toBeNull();
+  });
+
+  it('says so when the camera reports none', async () => {
+    camera.ptz_controls = { pan_tilt: false, zoom: false, presets: false };
+    useUIStore.setState({ readOnlyMode: true });
+    renderPtzTab();
+    expect(await screen.findByText(/reports that it has no PTZ controls/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Pan|Zoom|Stop/ })).toBeNull();
+    // Read-only mode says that Stop still works: there is none here.
+    expect(screen.queryByText(/Stop still works/)).toBeNull();
+    useUIStore.setState({ readOnlyMode: false });
+  });
+});
+
+describe('The switch "This camera can be moved (PTZ)"', () => {
+  const renderOverview = () => renderWithProviders(<CameraDetailPage />, {
+    initialPath: `/cameras/${CAMERA_ID}/overview`,
+    routePath: '/cameras/:id/:tab',
+  });
+  const SWITCH = { name: 'This camera can be moved (PTZ)' };
+
+  it('gives a camera its PTZ tab, and takes it away again', async () => {
+    useAuthStore.setState({ user: user('site_admin', ['cameras.view', 'cameras.ptz', 'cameras.manage']), isAuthenticated: true });
+    camera.has_ptz = false;
+    renderOverview();
+    const movableSwitch = await screen.findByRole('switch', SWITCH);
+    expect(movableSwitch).not.toBeChecked();
+    expect(screen.queryByRole('tab', { name: 'PTZ' })).toBeNull();
+    const u = userEvent.setup();
+    movableSwitch.focus();
+    await u.keyboard(' ');
+    expect(await screen.findByRole('tab', { name: /PTZ/ })).toBeInTheDocument();
+    expect(patches).toEqual([[`/cameras/${CAMERA_ID}`, { has_ptz: true }]]);
+    expect(movableSwitch).toBeChecked();
+    expect(movableSwitch).toHaveFocus();
+    await waitFor(() => expect(movableSwitch).toHaveAttribute('aria-busy', 'false'));
+    await u.click(movableSwitch);
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /PTZ/ })).toBeNull());
+    expect(patches[1]).toEqual([`/cameras/${CAMERA_ID}`, { has_ptz: false }]);
+  });
+
+  it('is only shown to someone who may change the camera', async () => {
+    useAuthStore.setState({ user: user('operator', ['cameras.view', 'cameras.ptz']), isAuthenticated: true });
+    renderOverview();
+    expect(await screen.findByText('Capabilities')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', SWITCH)).toBeNull();
   });
 });

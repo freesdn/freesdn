@@ -275,7 +275,7 @@ async def test_read_only_mode_refuses_an_automation_camera_configuration_change(
 async def test_read_only_mode_refuses_an_automation_ptz_move(camera_authorization, move):
     """A PTZ move or preset is a live device action: while read-only mode is on an
     automation rule cannot make it, and the camera is not looked up or reached
-    (owner, 2026-12-12; the handler passes force, which used to let it through)."""
+    (decided 2026-12-12; the handler passes force, which used to let it through)."""
     f = camera_authorization
     f.mode["read_only"] = True
     result = await f.engine._execute_action(
@@ -377,7 +377,7 @@ async def test_an_alert_created_returns_while_its_session_is_still_closing(monke
 
 
 async def test_read_only_mode_lets_an_automation_ptz_stop_through(camera_authorization):
-    """Owner, 2026-12-17 night (SORT row 74): a stop is the one live action read-only
+    """Decided 2026-12-17 night (SORT row 74): a stop is the one live action read-only
     mode lets through; moves and presets stay refused (test above)."""
     f = camera_authorization
     f.mode["read_only"] = True
@@ -392,3 +392,40 @@ async def test_read_only_mode_lets_an_automation_ptz_stop_through(camera_authori
     f.adapter.ptz_control.assert_awaited_once()
     assert f.adapter.ptz_control.await_args.kwargs["action"] == "stop"
     f.adapter.goto_preset.assert_not_awaited()
+
+
+async def test_a_move_of_a_rule_without_a_stop_ends(camera_authorization, monkeypatch):
+    """The rule's camera turned until somebody stopped it by hand (E1860)."""
+    from app.modules.cameras import ptz_limit
+
+    f = camera_authorization
+    stopped = asyncio.Event()
+
+    async def server_stop(camera_id):
+        assert camera_id == f.camera.id
+        stopped.set()
+        return True
+
+    monkeypatch.setattr(ptz_limit, "MOVE_LIMIT_SECONDS", 0.05)
+    monkeypatch.setattr(ptz_limit, "_send_stop", server_stop)
+    monkeypatch.setattr(ptz_limit, "get_async_redis", MagicMock(side_effect=ConnectionError))
+
+    async def rule(action):
+        result = await f.engine._execute_action(
+            Action(
+                action_type=ActionType.CAMERA_PTZ,
+                params={"camera_id": str(f.camera.id), "ptz_action": action},
+            ),
+            f.context,
+        )
+        assert result.success is True, result.error
+        await asyncio.sleep(0.01)  # what the engine does apart is done
+
+    await rule("left")
+    await asyncio.wait_for(stopped.wait(), 5)
+    stopped.clear()
+    monkeypatch.setattr(ptz_limit, "MOVE_LIMIT_SECONDS", 0.5)
+    await rule("left")
+    await rule("stop")
+    await asyncio.wait(set(ptz_limit._limits), timeout=5)
+    assert not stopped.is_set()  # the rule's own stop was enough

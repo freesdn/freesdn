@@ -36,8 +36,9 @@ def _record(**extra: object) -> dict[str, object]:
 
 
 async def _read_again(stored: datetime, **record: object) -> datetime:
-    call = SimpleNamespace(start_time=stored)
-    service = VoIPService(SimpleNamespace(scalar=AsyncMock(return_value=call)))  # type: ignore[arg-type]
+    call = SimpleNamespace(unique_id="1797402312.12", start_time=stored)
+    db = SimpleNamespace(scalars=AsyncMock(return_value=[call]))
+    service = VoIPService(db)  # type: ignore[arg-type]
     assert await service.create_call_log(pbx_id=uuid4(), **_record(**record)) is call
     return call.start_time
 
@@ -51,9 +52,17 @@ async def test_a_call_stored_at_the_pbx_clock_gets_the_instant_the_pbx_stamped()
 async def test_a_call_stored_since_or_otherwise_is_left_as_it_is() -> None:
     # Stored at its instant already (imported since the fix).
     assert await _read_again(_INSTANT) == _INSTANT
-    # Neither the calldate nor the instant: not this import's mistake to undo.
-    other = _INSTANT + timedelta(minutes=1)
-    assert await _read_again(other) == other
+    # Neither the calldate nor the instant: another leg of the call, which has its id
+    # (E1816). It is left as it is, and this one is stored beside it.
+    other = SimpleNamespace(
+        unique_id="1797402312.12", start_time=_INSTANT + timedelta(minutes=1)
+    )
+    added: list[object] = []
+    db = SimpleNamespace(scalars=AsyncMock(return_value=[other]), add=added.append)
+    service = VoIPService(db)  # type: ignore[arg-type]
+    leg = await service.create_call_log(pbx_id=uuid4(), **_record())
+    assert added == [leg] and leg.start_time == _INSTANT
+    assert other.start_time == _INSTANT + timedelta(minutes=1)
     # No timestamp (an older FreePBX): nothing says the instant.
     assert await _read_again(_CLOCK, timestamp=None) == _CLOCK
     # A PBX whose clock is UTC: calldate and instant agree, nothing to change.

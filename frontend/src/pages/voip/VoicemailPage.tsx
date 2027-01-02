@@ -4,7 +4,7 @@
  * FreeSDN · Voicemail page: the mailboxes of every PBX, with their new and old messages.
  *
  * Until 27.01 this was an inbox over FreeSDN's own list of messages. Nothing fills that list, so it said "0 messages,
- * 0 unread" about full mailboxes (owner, 2026-12-29: a list that nothing fills must never look like an all clear).
+ * 0 unread" about full mailboxes (decided 2026-12-29: a list that nothing fills must never look like an all clear).
  * The boxes and their counts come from the PBX itself, at its last sync.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Templates are records only (owner decision, 2026-12-10) and the page says so. The cards count every template
+ * Templates are records only (project decision, 2026-12-10) and the page says so. The cards count every template
  * whatever the filter shows, and the target is picked by name: the server refuses an organization template with one.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,6 +60,23 @@ describe('ConfigTemplatesPage', () => {
     await waitFor(() => expect(screen.queryByText('Org baseline')).not.toBeInTheDocument());
     expect(await screen.findByText('HQ wireless')).toBeInTheDocument();
     expect(screen.getByText('Total templates').closest('[data-testid="stat-card-body"]')).toHaveTextContent('2');
+  });
+
+  // The server gives 500 at the most and no total: the cards wrote "500" for a network with more.
+  it('says that the list is cut when the server gave as many as it can', async () => {
+    const many = [templates[0], ...Array.from({ length: 499 }, (_, i) => template(`x-${i}`, `Template ${i}`, 'site', 'site-1'))];
+    vi.mocked(enterpriseApi.listTemplates).mockResolvedValue({ data: many } as never);
+    await renderPage();
+    const card = (title: string) => screen.getByText(title).closest('[data-testid="stat-card-body"]');
+    expect(card('Total templates')).toHaveTextContent('500+');
+    expect(card('Site / device')).toHaveTextContent('499+');
+    expect(screen.getByText(/Showing the first 500\. There may be more\./)).toBeInTheDocument();
+  });
+
+  it('writes no plus and no note for a list that is whole', async () => {
+    await renderPage();
+    expect(screen.getByText('Total templates').closest('[data-testid="stat-card-body"]')).not.toHaveTextContent('+');
+    expect(screen.queryByText(/There may be more/)).not.toBeInTheDocument();
   });
 
   it('asks for no target for the organization, and for a site by its name', async () => {

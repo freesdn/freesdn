@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * The create-extension dialog asked for a SIP password it never sent: the staged payload dropped it, so a typed
- * secret was silently thrown away, and FreePBX 17's API cannot set one anyway (the main agent proved it on the lab
+ * secret was silently thrown away, and FreePBX 17's API cannot set one anyway (the maintainer proved it on the lab
  * PBX, 2026-12-08). The dialog now says FreePBX makes the secret, and that the extension is staged for review rather
  * than "created via the FreePBX adapter and saved locally".
  */

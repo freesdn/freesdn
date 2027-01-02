@@ -28,12 +28,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import Response
+from fastapi import HTTPException, Response
 from starlette.requests import Request
 
-from app.api.v1.endpoints.auth import _upsert_session, logout
+from app.api.v1.endpoints.auth import _upsert_session, logout, refresh_token
+from app.core import token_blacklist
 from app.core.config import settings
-from app.core.security import verify_token
+from app.core.security import create_refresh_token, verify_token
 
 
 def _request(cookies: dict[str, str] | None = None) -> Request:
@@ -299,3 +300,47 @@ async def test_after_logout_the_refresh_token_no_longer_verifies() -> None:
                 TokenRevocation.jti_hash.in_([tb._identity(access_jti), tb._identity(refresh_jti)])
             )
         )
+
+
+# ─── 3. a database that is away is not the end of a sign-in ──────────────
+
+
+async def _refresh_answer(token: str) -> HTTPException:
+    with pytest.raises(HTTPException) as refused:
+        await refresh_token(
+            request=_request({"freesdn_refresh": token}),
+            response=Response(),
+            refresh_data=None,
+            session=AsyncMock(),
+        )
+    return refused.value
+
+
+async def test_a_renewal_while_the_database_is_away_does_not_end_the_sign_in(monkeypatch) -> None:
+    """401 made every open page sign out, with what was typed there. Still refused (E1888)."""
+    works = token_blacklist.security_session_factory
+    asked: list[int] = []
+
+    def away_once():
+        """Back again for whoever asks a second time, as after a restart (lab, 12-31)."""
+        asked.append(1)
+        if len(asked) == 1:
+            raise ConnectionError("synthetic unavailable database")
+        return works()
+
+    token = create_refresh_token(subject=str(uuid4()))
+    monkeypatch.setattr(token_blacklist, "security_session_factory", away_once)
+    answer = await _refresh_answer(token)
+    assert answer.status_code == 503
+    assert answer.headers == {"Retry-After": "5"}
+    # Away only after the token was looked up: the claim fails.
+    asked.clear()
+    monkeypatch.setattr(token_blacklist, "is_token_blacklisted", AsyncMock(return_value=False))
+    assert (await _refresh_answer(token)).status_code == 503
+
+
+async def test_a_wrong_or_spent_renewal_token_is_still_the_end() -> None:
+    assert (await _refresh_answer("not-a-token")).status_code == 401
+    token = create_refresh_token(subject=str(uuid4()))
+    with patch.object(token_blacklist, "claim_token_jti", AsyncMock(return_value=False)):
+        assert (await _refresh_answer(token)).status_code == 401

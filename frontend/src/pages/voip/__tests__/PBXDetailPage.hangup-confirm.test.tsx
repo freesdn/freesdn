@@ -64,7 +64,7 @@ it('asks before hanging up a live call, and Cancel sends nothing', async () => {
   await waitFor(() => expect(hangups).toEqual([{ channel: CHANNEL }]));
 });
 
-it('in read-only mode offers neither hang-up nor a new call, and says why (owner 2026-12-12, S6)', async () => {
+it('in read-only mode offers neither hang-up nor a new call, and says why (decided 2026-12-12, S6)', async () => {
   useUIStore.setState({ readOnlyMode: true });
   try {
     renderWithProviders(<PBXDetailPage />, { initialPath: `/voip/pbx/${PBX_ID}/active-calls`, routePath: '/voip/pbx/:id/:tab' });

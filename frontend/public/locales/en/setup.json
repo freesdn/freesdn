@@ -151,7 +151,7 @@
       "checkFailed": "Could not check whether read-only mode is on. If it is, FreeSDN will not change devices, also after choosing Manage."
     },
     "alreadyOn": {
-      "environment": "ADAPTER_READ_ONLY=true on the server keeps this install read-only, so Manage is not available here. To let FreeSDN change devices, set ADAPTER_READ_ONLY=false in the server's .env file and restart FreeSDN.",
+      "environment": "ADAPTER_READ_ONLY=true on the server keeps this install read-only, so Manage is not available here. To let FreeSDN change devices, set ADAPTER_READ_ONLY=false in the server's env file and create the containers again. A restart alone does not read the file.",
       "setting": "Monitor only is already on. The wizard does not switch it off. To let FreeSDN change devices, switch read-only mode off after setup, in Settings under \"Read-only / Write access\"."
     }
   },
@@ -463,6 +463,7 @@
       "passPlaceholder": "The passphrase the backup was created with",
       "submit": "Restore this instance",
       "failed": "Restore failed. Check the file and passphrase.",
+      "lost": "The connection ended before the server answered. The restore may be done: load this page again. If the sign-in page opens, it is.",
       "unconfirmed": "Recovery was not confirmed. Review the server status before retrying."
     },
     "hero": {

@@ -40,6 +40,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
 import { FailedRead } from '@/components/ui/empty-state';
+import { DateTimeText } from '@/components/ui/date-time-text';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 
@@ -188,7 +189,7 @@ export function AdHocScansPanel({ agentId }: Props) {
                       <span title={formatDateTime(new Date(task.started_at))}>
                         <Clock className="h-3 w-3 inline mr-1" />
                         {/* The list goes back weeks: with the time alone, a scan of 12 December looked like one of today. */}
-                        {formatDateTime(new Date(task.started_at))}
+                        <DateTimeText value={new Date(task.started_at)} />
                       </span>
                     ) : (
                       '-'

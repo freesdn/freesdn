@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import update
 
 from app.core.crypto import decrypt_credential, encrypt_credential
 from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
@@ -191,3 +192,24 @@ def test_the_update_takes_no_empty_address() -> None:
     """An empty address would read as no change; the request model refuses it."""
     with pytest.raises(ValidationError):
         NVRUpdateRequest(ip_address="")
+
+
+async def test_a_new_stream_key_keeps_what_was_stored_meanwhile(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1825. The settings are written back whole, from the copy read before the names of the
+    request were looked up: what a poll stored in between was lost."""
+    row = fleet.nvr
+
+    async def stored_in_between(*_args: Any) -> None:
+        await fleet.db.execute(
+            update(NVR)
+            .where(NVR.id == row.id)
+            .values(settings={"stored": "meanwhile"})
+            .execution_options(synchronize_session=False)
+        )
+
+    monkeypatch.setattr(api, "_refuse_public_addresses", stored_in_between)
+    await _patch(fleet, stream_encryption_key="K1")
+    await fleet.db.refresh(row)
+    assert row.settings == {"stored": "meanwhile", "stream_encryption_key": "K1"}

@@ -17,8 +17,12 @@ from app.adapters.exceptions import AdapterConnectionError
 
 logger = logging.getLogger(__name__)
 
+_warned: set[tuple[str, str]] = set()
 
-def appliance_tls_context(verify_ssl: bool, *, adapter_id: str) -> ssl.SSLContext:
+
+def appliance_tls_context(verify_ssl: bool, *, adapter_id: str, host: str = "") -> ssl.SSLContext:
+    """With ``host``, a process warns once for it: a TrueNAS is connected to several times a
+    minute, and the same line stood in the logs thousands of times a day (E1887)."""
     if not isinstance(verify_ssl, bool):
         raise AdapterConnectionError("TLS verification setting must be a boolean")
     try:
@@ -32,10 +36,12 @@ def appliance_tls_context(verify_ssl: bool, *, adapter_id: str) -> ssl.SSLContex
             adapter_id=adapter_id,
         ) from exc
     if not verify_ssl:
-        logger.warning(
-            "%s: TLS peer verification explicitly disabled; connection is not authenticated",
-            adapter_id,
-        )
+        if not host or (adapter_id, host) not in _warned:
+            _warned.add((adapter_id, host))
+            logger.warning(
+                "%s: TLS peer verification explicitly disabled; connection is not authenticated",
+                f"{adapter_id} {host}".strip(),
+            )
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     return context

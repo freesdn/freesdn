@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import contextlib
 import ftplib
 import gzip
@@ -29,8 +30,9 @@ import os
 import posixpath
 import threading
 import time
+import zlib
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from functools import partial
@@ -41,7 +43,8 @@ from uuid import UUID, uuid4
 import anyio.from_thread
 import anyio.to_thread
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from pydantic_core import to_json
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,11 +58,14 @@ from app.core.backup_download_response import LocalDownloadSource
 from app.core.backup_downloads import DownloadSnapshot
 from app.core.backup_files import BackupFiles, BackupPublicationError
 from app.core.controller_reach import ControllerSaveBusyError
+from app.core.file_names import utc_stamp
 from app.core.http_client import build_async_client
+from app.core.memory_room import give_back, memory_room
 from app.core.owned_async import answer_within, complete_before_cancellation
 from app.core.remote_write_plan import RemotePublicationError, RemoteSavePlan
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES, escape_like, resolve_and_pin_host
 from app.core.site_access import site_ids_for_request
+from app.core.task_time_limit import in_a_workers_task
 from app.core.url_secrets import exception_text, reply_text
 from app.models.core import CONTROLLER_SECRET_CONFIG_KEYS
 from app.modules.backup.models import (
@@ -172,8 +178,34 @@ def backup_failure_detail(error: Exception, fallback: str) -> str:
     can include connection strings or decrypted input. Only our explicit
     diagnostic types carry reviewed operator messages.
     """
-    if isinstance(error, (BackupInputError, BackupRecoveryError, LocalBackupPathError)):
+    from app.adapters.exceptions import (
+        AdapterConnectionError,
+        AdapterOutcomeUnknownError,
+        AdapterTimeoutError,
+    )
+    from app.adapters.truenas.adapter import BackupBaseUnreadableError
+    from app.adapters.truenas.client import TrueNASLoginLimitError
+    from app.core.tls_errors import tls_verify_failure
+
+    if isinstance(
+        error,
+        (BackupInputError, BackupRecoveryError, LocalBackupPathError, TrueNASLoginLimitError),
+    ):
         return str(error)
+    if isinstance(error, StoredFileMissingError):
+        return "The storage does not have the file of this backup."
+    if isinstance(error, BackupBaseUnreadableError):
+        return "The dataset of this backup is locked or not mounted on TrueNAS. Unlock it there."
+    if certificate := tls_verify_failure(error):
+        return f"FreeSDN did not connect to the storage of this backup. {certificate}"
+    if isinstance(error, (AdapterConnectionError, AdapterTimeoutError)) and not isinstance(
+        error, AdapterOutcomeUnknownError
+    ):
+        # "Backup creation failed" alone sent people to look in the wrong place (E1887).
+        return (
+            "The storage of this backup gave no usable answer, or the connection broke off. "
+            "Check its address, that it is running, and that it has finished starting."
+        )
     return fallback
 
 
@@ -227,8 +259,6 @@ def _bounded_gunzip(payload: bytes, limit: int = MAX_BACKUP_IMPORT_BYTES) -> byt
     exceeds ``limit`` (backup import/restore). Mirrors the
     bounded pattern already used by the plugin loader.
     """
-    import zlib
-
     dec = zlib.decompressobj(16 + zlib.MAX_WBITS)  # 16 → gzip header
     out = bytearray()
     chunk = 1 << 20
@@ -242,7 +272,131 @@ def _bounded_gunzip(payload: bytes, limit: int = MAX_BACKUP_IMPORT_BYTES) -> byt
     out += dec.flush()
     if len(out) > limit:
         raise BackupInputError("Decompressed backup exceeds size limit")
-    return bytes(out)
+    data = bytes(out)
+    del out
+    # What its records take beside it when they are read (measured, E1914): the text once
+    # more, and a little for each of the strings in it.
+    _refuse_without_room(
+        len(data) * 11 // 5 + 8 * data.count(b'"'),
+        "it was not opened. Raise API_MEM_LIMIT (for the monthly check WORKER_MEM_LIMIT)",
+    )
+    return data
+
+
+#: Every table with records of its own in an archive (``test_backup_that_needs_too_much_memory``
+#: compares them with what the contributors read).
+ARCHIVED_TABLES = (
+    "cameras.camera_group_members",
+    "cameras.camera_groups",
+    "cameras.camera_views",
+    "cameras.cameras",
+    "cameras.nvrs",
+    "cameras.recording_schedule_templates",
+    "core.automation_rules",
+    "core.controllers",
+    "core.credentials",
+    "core.sites",
+    "core.sso_providers",
+    "core.user_site_access",
+    "core.users",
+    "devices.devices",
+    "firewall.devices",
+    "firewall.gateway_connections",
+    "firewall.nat_rules",
+    "firewall.rules",
+    "firewall.vpn_tunnels",
+    "voip.config_templates",
+    "voip.extensions",
+    "voip.pbx",
+    "voip.phones",
+    "voip.ring_groups",
+    "vpn.vpn_connections",
+)
+_MB = 1024 * 1024
+#: Memory that writing an archive takes at most (measured, E1914): for each byte of its
+#: records, with some bytes more for every row, and for each byte of them packed.
+_FOR_A_RECORDS_BYTE = 4
+_MORE_FOR_A_ROW = 1500
+_FOR_A_PACKED_BYTE = 6
+#: Stays free for the other requests.
+_KEPT_FREE = 64 * _MB
+_NOT_WRITTEN = (
+    "nothing was stored. Back up one site at a time, or raise API_MEM_LIMIT (for a scheduled "
+    "backup WORKER_MEM_LIMIT)"
+)
+_NOT_WRITTEN_FOR_UNDO = "it was not stored. Raise API_MEM_LIMIT"
+
+
+def _no_undo_point(why: BackupInputError) -> BackupRecoveryError:
+    """The snapshot before a restore was refused for a reason that says itself what to do
+    (E1943). The person has just chosen another backup: it is not that one."""
+    return BackupRecoveryError(
+        f"Nothing was restored: the snapshot that would undo the restore could not be stored. {why}"
+    )
+
+
+#: How a JSON object begins: as it is, or after the mark that some editors write.
+_JSON_STARTS = (b"{", codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+
+
+def _refuse_without_room(need: int, outcome: str) -> None:
+    """An archive this container has no memory for: the kernel would end the API or the
+    worker in the middle of it, with whatever else it does (E1914)."""
+    if need < _KEPT_FREE:
+        return
+    give_back()
+    room = memory_room()
+    if room is not None and room < need + _KEPT_FREE:
+        raise BackupInputError(
+            f"This backup needs about {(need + _KEPT_FREE) // _MB} MB of free memory, and there "
+            f"are {room // _MB} MB, so {outcome} in the env file, then run install.sh again or "
+            "docker compose up -d. A restart does not read the file."
+        )
+
+
+def _json_pieces(archive: Any) -> Iterator[bytes]:
+    """``archive`` as JSON, a record at a time. As one text, and once more as its bytes, a
+    large one took twice its size again (E1914)."""
+
+    def piece(value: Any) -> bytes:
+        return to_json(value, inf_nan_mode="null")
+
+    yield b'{"manifest":' + archive.manifest.model_dump_json().encode() + b',"contributors":{'
+    for number, (contributor, sections) in enumerate(archive.contributors.items()):
+        yield (b"," if number else b"") + piece(contributor) + b":{"
+        for count, (section, records) in enumerate(sections.items()):
+            yield (b"," if count else b"") + piece(section) + b":"
+            if not isinstance(records, list):
+                yield piece(records)
+                continue
+            yield b"["
+            for index, record in enumerate(records):
+                yield (b"," if index else b"") + piece(record)
+            yield b"]"
+        yield b"}"
+    yield b"}}"
+
+
+def _packed(archive: Any) -> bytes:
+    """``archive`` as gzip-compressed JSON."""
+    size, packer, packed = 0, zlib.compressobj(wbits=16 + zlib.MAX_WBITS), io.BytesIO()
+    for piece in _json_pieces(archive):
+        size += len(piece)
+        if size <= MAX_BACKUP_IMPORT_BYTES:
+            packed.write(packer.compress(piece))
+    if size > MAX_BACKUP_IMPORT_BYTES:
+        # A restore inflates an archive up to this size and refuses a larger
+        # one, so this one could never be restored: stored, it was a completed
+        # backup (and a pre-restore snapshot an undo point) that nothing could
+        # read back (gate 01 follow-up).
+        raise BackupInputError(
+            f"The backup's data is {size // _MB} MB, over the "
+            f"{MAX_BACKUP_IMPORT_BYTES // _MB} MB a restore reads, so it "
+            "could never be restored and was not stored. Back up fewer devices or "
+            "one site at a time."
+        )
+    packed.write(packer.flush())
+    return packed.getvalue()
 
 
 # =============================================================================
@@ -2013,6 +2167,8 @@ class TrueNASStorageBackend(BackupStorageBackend):
     async def _adapter(self) -> Any:
         from sqlalchemy import select
 
+        from app.adapters.truenas.constants import LOGIN_WINDOW_WAIT_SEC
+
         # Not the pool of the web process: each Celery task has an event loop of its own.
         from app.db.session import CelerySessionLocal
         from app.models.core import Controller, Site
@@ -2048,7 +2204,10 @@ class TrueNASStorageBackend(BackupStorageBackend):
                 raise ValueError(f"TrueNAS controller {self.controller_id} not found")
         # The controller's connection fields are loaded by the scoped query.
         # Do not keep a database session open across appliance network I/O.
-        return await build_truenas_adapter(ctrl)
+        # A backup in a worker's task waits for the next minute when TrueNAS takes no more
+        # logins in this one; a page is told at once (E1877).
+        patience = LOGIN_WINDOW_WAIT_SEC if in_a_workers_task() else 0.0
+        return await build_truenas_adapter(ctrl, login_patience=patience)
 
     #: Delete works again -- via ``pool.dataset.delete``, not a file unlink.
     #: The middleware has no file-delete on any version (verified live on
@@ -2111,12 +2270,21 @@ class TrueNASStorageBackend(BackupStorageBackend):
         return key
 
     async def load(self, path: str) -> bytes:
+        from app.adapters.truenas.adapter import BackupBaseUnreadableError
+
         backup_id, filename = self._split_key(path)
         adapter = await self._adapter()
+        mount = self._child_mount(backup_id)
         try:
-            return await adapter.get_data_file(
-                dataset_path=self._child_mount(backup_id), filename=filename
-            )
+            data: bytes = await adapter.get_data_file(dataset_path=mount, filename=filename)
+            # A file that is not there is sent as an empty one, and so is one in a dataset that
+            # is locked (25.10.8, E1878).
+            if not data and not await adapter.stat_data_file(dataset_path=mount, filename=filename):
+                datasets = await adapter.backup_datasets(base_dataset_path=self.dataset_path)
+                if datasets.get(backup_id) is False:
+                    raise BackupBaseUnreadableError("The dataset of this backup is locked")
+                raise StoredFileMissingError("The appliance does not have it")
+            return data
         finally:
             with contextlib.suppress(Exception):
                 await adapter.disconnect()
@@ -2763,6 +2931,39 @@ class BackupService:
                 left_out.update(payload.metadata.get("secrets_left_out") or {})
                 break
         return opened, left_out
+
+    async def _size_of_the_records(self, organization_id: UUID, options: dict[str, Any]) -> int:
+        """Bytes of the records that a backup reads, as the database writes them. Asked
+        before they are read: by then they would be in memory. A table that names neither
+        the organization nor the site counts as a whole; one of the organization alone does
+        not count for the backup of a site, which holds little of it."""
+        # From the database: a module imports its models only when it needs them.
+        columns: dict[str, set[str]] = {name: set() for name in ARCHIVED_TABLES}
+        for schema, name, column in await self.db.execute(
+            text("SELECT table_schema, table_name, column_name FROM information_schema.columns")
+        ):
+            if f"{schema}.{name}" in columns:
+                columns[f"{schema}.{name}"].add(column)
+        site_id, chosen = options.get("site_id"), options.get("device_ids")
+        if not options.get("include_devices", True):
+            del columns["devices.devices"]
+        total = 0
+        for name, has in columns.items():
+            if not has or (site_id and "organization_id" in has and "site_id" not in has):
+                continue
+            of_this = {"organization_id": organization_id, "site_id": site_id}
+            only = {key: value for key, value in of_this.items() if value and key in has}
+            where = [f"{key} = :{key}" for key in only]
+            if "deleted_at" in has:
+                where.append("deleted_at IS NULL")
+            if chosen and name == "devices.devices":
+                only["chosen"] = [str(device) for device in chosen]
+                where.append("id::text = ANY(:chosen)")
+            size = f"sum(octet_length(r::text) + {_MORE_FOR_A_ROW})"
+            rows = f"{name} r WHERE {' AND '.join(where) or 'true'}"  # names of ours, no input
+            query = text(f"SELECT {size} FROM {rows}").bindparams(**only)  # noqa: S608
+            total += await self.db.scalar(query) or 0
+        return total
 
     async def _assemble_backup_archive(
         self,
@@ -3905,6 +4106,9 @@ class BackupService:
                 "for_undo": for_undo,
             }
             await checkpoint()
+            size = await self._size_of_the_records(organization_id, collect_options)
+            no_room = _NOT_WRITTEN_FOR_UNDO if for_undo else _NOT_WRITTEN
+            _refuse_without_room(size * _FOR_A_RECORDS_BYTE, no_room)
             archive = await self._assemble_backup_archive(
                 backup_id=backup.id,
                 organization_id=organization_id,
@@ -3913,22 +4117,12 @@ class BackupService:
             await checkpoint()
             backup.progress = 30
 
-            # 2. Serialize + compress. Pydantic's model_dump_json handles
-            # UUIDs + datetimes natively (the old ``default=str`` fallback
-            # is no longer needed).
-            json_data = archive.model_dump_json(indent=2).encode("utf-8")
-            if len(json_data) > MAX_BACKUP_IMPORT_BYTES:
-                # A restore inflates an archive up to this size and refuses a larger
-                # one, so this one could never be restored: stored, it was a completed
-                # backup (and a pre-restore snapshot an undo point) that nothing could
-                # read back (gate 01 follow-up).
-                raise BackupInputError(
-                    f"The backup's data is {len(json_data) // (1024 * 1024)} MB, over the "
-                    f"{MAX_BACKUP_IMPORT_BYTES // (1024 * 1024)} MB a restore reads, so it "
-                    "could never be restored and was not stored. Back up fewer devices or "
-                    "one site at a time."
-                )
-            compressed = gzip.compress(json_data)
+            # 2. Serialize + compress, in a thread: a large archive takes seconds, in which
+            # this process answered nobody. Its records are not needed after that.
+            compressed = await asyncio.to_thread(_packed, archive)
+            omitted_contributors = list(archive.manifest.omitted_contributors)
+            del archive
+            _refuse_without_room(len(compressed) * _FOR_A_PACKED_BYTE, no_room)
             backup.progress = 50
 
             # 3. Encrypt. A vault backup is sealed under the operator PASSPHRASE (so the
@@ -3939,7 +4133,7 @@ class BackupService:
                 encryptor = (
                     BackupEncryption(master_key=passphrase) if include_secrets else self.encryption
                 )
-                compressed, key_id = encryptor.encrypt(compressed)
+                compressed, key_id = await asyncio.to_thread(encryptor.encrypt, compressed)
                 backup.encryption_key_id = key_id
             backup.progress = 60
 
@@ -3967,6 +4161,7 @@ class BackupService:
             header_bytes = json.dumps(header).encode("utf-8")
             header_len = len(header_bytes)
             final_data = header_len.to_bytes(4, "big") + header_bytes + compressed
+            del compressed
             identity = make_identity(final_data)
             backup.progress = 70
 
@@ -3980,7 +4175,7 @@ class BackupService:
                 backend, loc_id = await creation_guard.backend()
             await checkpoint()
             ext = "fsdnvault" if include_secrets else "fsdn"
-            filename = f"backup_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.{ext}"
+            filename = f"backup_{utc_stamp()}.{ext}"
             try:
                 if isinstance(backend, _RemoteFileStorageBackend):
                     from app.services.remote_write_coordination import RemoteBackupWrite
@@ -4109,7 +4304,7 @@ class BackupService:
             # Retention reads this: a partial archive never takes the place of the
             # schedule's newest complete one (tasks/backup.py). [] says complete; NULL
             # is left for archives recorded before 27.01, whose completeness is unknown.
-            backup.omitted_contributors = list(archive.manifest.omitted_contributors)
+            backup.omitted_contributors = omitted_contributors
             notes = list(self.collect_warnings)
             if self._collect_omissions:
                 notes.insert(
@@ -4370,14 +4565,15 @@ class BackupService:
         """The content of a ``.fsdn`` file or of the JSON that Export writes (E508).
 
         A ``.fsdn`` starts with its header's length in four bytes, so its first byte is 0:
-        neither ``{`` nor the first byte of gzip.
+        neither ``{`` nor the first byte of gzip. An editor may have saved the JSON in UTF-16,
+        or with a mark in front, and it was refused as a damaged ``.fsdn`` (E1932).
         """
         if raw[:2] == b"\x1f\x8b":
             raw = _bounded_gunzip(raw)
-        elif raw[:1] != b"{":
+        elif not raw[:64].lstrip().startswith(_JSON_STARTS):
             return self._parse_fsdn_file(raw)
         try:
-            export = json.loads(raw.decode("utf-8"))
+            export = json.loads(raw.decode(json.detect_encoding(raw)))
         except (ValueError, RecursionError):
             raise BackupInputError(
                 "This JSON file is damaged or incomplete. Export the configuration again."
@@ -4774,6 +4970,8 @@ class BackupService:
                         restore_job=job,
                         created_by_id=initiated_by_id,
                     )
+                except BackupInputError as exc:
+                    raise _no_undo_point(exc) from None
                 except Exception as exc:
                     logger.error(
                         "Pre-restore rollback capture failed for RestoreJob %s (%s); "
@@ -5155,6 +5353,7 @@ class BackupService:
             kept_login_note,
             with_kept_logins,
         )
+        from app.services.backup_contributors.row_order import REFERRED_TO, lock_in_order
         from app.services.backup_contributors.vault_settings import VAULT_LEFT_OUT, record_name
 
         if self.org_id is None:
@@ -5263,6 +5462,12 @@ class BackupService:
 
         from app.models.enterprise import SiteGroup
 
+        if not dry_run:
+            named = {key: data.get(key) for key, _ in restore_map}
+            if security_restore:
+                named["deleted_sites"] = data["deleted_sites"]
+            await lock_in_order(self.db, named, self.org_id)
+
         # Loaded rows are refreshed, and application holds both resource and
         # parent rows through the surrounding contributor transaction. Preview
         # is advisory and revalidates without locks when actually applied.
@@ -5282,7 +5487,7 @@ class BackupService:
                     .execution_options(populate_existing=True)
                 )
                 if not dry_run:
-                    query = query.with_for_update()
+                    query = query.with_for_update(key_share=model in REFERRED_TO)
                 loaded[key] = (await self.db.execute(query)).scalars().first()
             return loaded[key]
 
@@ -5954,10 +6159,11 @@ class BackupService:
             query = (
                 select(Device)
                 .where(Device.controller_id == identity)
+                .order_by(Device.id)
                 .execution_options(populate_existing=True)
             )
             if not dry_run:
-                query = query.with_for_update()
+                query = query.with_for_update(key_share=True)
             for stored in (await self.db.execute(query)).scalars().all():
                 child = accepted.get((Device, stored.id), stored)
                 still_its_own = getattr(child, "controller_id", None) == identity
@@ -6082,6 +6288,8 @@ class BackupService:
     @complete_before_cancellation
     async def delete_backup(self, backup_id: UUID) -> bool:
         """Delete backup record and storage file."""
+        from app.adapters.truenas.client import TrueNASLoginLimitError
+
         backup = await self.db.get(Backup, backup_id)
         if not backup:
             return False
@@ -6144,6 +6352,9 @@ class BackupService:
                         "orphaned."
                     ),
                 )
+            except TrueNASLoginLimitError as exc:
+                # Not asked for either (E1877), so the page may not offer to forget it.
+                raise HTTPException(status.HTTP_423_LOCKED, detail=reply_text(exc)) from None
             except _FolderBusyError:
                 # The page offers to forget the record after a 409 or a 503. This file was not
                 # even asked for, so its record is needed.
@@ -7110,6 +7321,7 @@ class BackupService:
         except Exception as exc:
             # Provider exceptions may echo a URL, credential or SMTP/HTTP response.
             logger.warning("Storage probe %s failed (%s)", loc.id, type(exc).__name__)
+            message = backup_failure_detail(exc, message)
         finally:
             if (
                 not authorization_ended
@@ -7557,6 +7769,8 @@ async def capture_first_install_undo_point(db: AsyncSession, organization_id: UU
                 organization_id=organization_id,
                 created_by_id=None,
             )
+        except BackupInputError as exc:
+            raise _no_undo_point(exc) from None
         except Exception as exc:
             logger.error(
                 "First-install undo snapshot failed for organization %s (%s)",

@@ -53,6 +53,14 @@ describe('returnTarget', () => {
     expect(returnTarget(focusOrigin())).toBe(document.getElementById('toolbar'));
   });
 
+  it('gives focus back to a part of a drawing, such as a point of the detection area', () => {
+    document.body.innerHTML = '<main><svg><g id="point" tabindex="0"></g></svg></main>';
+    const point = document.getElementById('point') as unknown as SVGElement;
+    point.focus();
+    expect(document.activeElement).toBe(point);
+    expect(returnTarget(focusOrigin())).toBe(point);
+  });
+
   it('keeps Radix\'s own choice when nothing had focus', () => {
     menuPage();
     expect(returnTarget({ element: document.body, menuTriggerId: null, menuTriggerLabel: null })).toBeNull();

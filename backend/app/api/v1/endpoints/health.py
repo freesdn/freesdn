@@ -10,6 +10,7 @@ Comprehensive health checks for application, database, and Redis.
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -457,6 +458,23 @@ async def _celery_queues_component() -> ComponentHealth:
     )
 
 
+#: Anybody may ask how FreeSDN is, as often as they like: the limit per minute leaves these
+#: routes out. A check opens connections to the databases and to Valkey, so whoever asks within
+#: a second gets the same answer, and whoever asks meanwhile waits for it (E1946).
+ANSWER_KEPT_SECONDS = 1.0
+_answers: dict[str, tuple[float, Any]] = {}
+_asking: dict[str, asyncio.Lock] = {}
+
+
+async def _one_for_all(route: str, check: Callable[[], Awaitable[Any]]) -> Any:
+    async with _asking.setdefault(route, asyncio.Lock()):
+        kept = _answers.get(route)
+        if kept is None or time.monotonic() - kept[0] >= ANSWER_KEPT_SECONDS:
+            answer = await check()
+            kept = _answers[route] = (time.monotonic(), answer)
+        return kept[1]
+
+
 @router.get("/", response_model=PublicHealthResponse)
 async def health_check(
     session: AsyncSession = Depends(get_session),
@@ -468,14 +486,17 @@ async def health_check(
     with NO versions, latencies, or infra metadata. Use the
     authenticated /health/detail for the full picture.
     """
-    # Anyone may call this, and it holds a database connection until it answers: no
-    # question to every worker here, whose count the answer does not show anyway (E1190).
-    components = await _collect_components(session, count_workers=False)
-    return PublicHealthResponse(
-        status=aggregate_status(components),
-        timestamp=datetime.now(UTC),
-        components={name: ComponentStatusOnly(status=c.status) for name, c in components.items()},
-    )
+
+    async def _check() -> PublicHealthResponse:
+        # Anyone may call this, and it holds a database connection until it answers: no
+        # question to every worker here, whose count the answer does not show anyway (E1190).
+        components = await _collect_components(session, count_workers=False)
+        shown = {name: ComponentStatusOnly(status=c.status) for name, c in components.items()}
+        return PublicHealthResponse(
+            status=aggregate_status(components), timestamp=datetime.now(UTC), components=shown
+        )
+
+    return await _one_for_all("/", _check)
 
 
 @router.get("/detail", response_model=HealthResponse)
@@ -545,6 +566,11 @@ async def readiness_check() -> Any:
     Uses fresh, time-boxed connections (NOT the pooled request session) so a
     frozen DB fails fast at 503 instead of hanging — see _probe_db_engine.
     """
+    ready, content = await _one_for_all("/ready", _readiness)
+    return content if ready else JSONResponse(status_code=503, content=content)
+
+
+async def _readiness() -> tuple[bool, dict[str, Any]]:
     from app.db.session import readiness_engine, readiness_logdb_engine
 
     checks: dict[str, str] = {}
@@ -588,17 +614,14 @@ async def readiness_check() -> Any:
         ]
 
     if hard_failures or degraded:
-        return JSONResponse(
-            status_code=503,
-            content={
-                "status": "not_ready",
-                "failed": hard_failures,
-                "degraded_subsystems": degraded,
-                "checks": checks,
-            },
-        )
+        return False, {
+            "status": "not_ready",
+            "failed": hard_failures,
+            "degraded_subsystems": degraded,
+            "checks": checks,
+        }
 
-    return {"status": "ready", "checks": checks}
+    return True, {"status": "ready", "checks": checks}
 
 
 @router.get("/live")

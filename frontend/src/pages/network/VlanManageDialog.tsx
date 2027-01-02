@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * The step "manage this VLAN" (owner decision D4 (a)). An older VLAN record, or one whose VLAN the controller
+ * The step "manage this VLAN" (project decision D4 (a)). An older VLAN record, or one whose VLAN the controller
  * already had, is changed only in FreeSDN: FreeSDN has no record of creating that VLAN on the controller. This step
  * reads the controller's VLANs with the record's tag (GET /network/vlans/{id}/manage, a live read) and lets the
  * operator pick the one the record stands for (POST, with the controller and its revision as shown). Nothing is

@@ -22,6 +22,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.adapters.truenas.client import TrueNASLoginLimitError
 from app.adapters.truenas.models import parse_pool
 from app.modules.storage import providers
 from app.modules.storage.health import summarize_health
@@ -53,6 +54,8 @@ class _Monitor:
         )
         self.reading: StorageReading | None = None
         self.events: list[Any] = []
+        self.verdicts: list[str] = []
+        self.refuses = False
         monitor = self
 
         class _Result(list):
@@ -77,7 +80,12 @@ class _Monitor:
 
         @asynccontextmanager
         async def device_poll(**_kw: Any) -> AsyncIterator[Any]:
-            yield SimpleNamespace(skipped=False, reason=None, unreachable=lambda _why: None)
+            yield SimpleNamespace(
+                skipped=False,
+                reason=None,
+                unreachable=monitor.verdicts.append,
+                no_verdict=lambda: monitor.verdicts.append("none"),
+            )
 
         async def org(*_a: Any) -> Any:
             return uuid4()
@@ -86,6 +94,8 @@ class _Monitor:
             return set()
 
         async def read(_ctrl: Any) -> StorageReading | None:
+            if monitor.refuses:
+                raise TrueNASLoginLimitError
             return monitor.reading
 
         class _Bus:
@@ -119,6 +129,20 @@ class _Monitor:
     @property
     def known(self) -> dict[str, Any]:
         return self.ctrl.config[storage._SNAP_KEY]
+
+
+async def test_too_many_logins_say_nothing_about_the_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1877: a poll in that minute sent ``storage.appliance.unreachable`` (HIGH)."""
+    nas = _Monitor(monkeypatch)
+    await nas.turn([_pool("tank", "DEGRADED")], [])
+    known = dict(nas.known)
+    nas.refuses = True
+    assert await nas.turn([]) == {}
+    assert (nas.verdicts, nas.known) == (["none"], known)
+    nas.refuses = False
+    assert set(await nas.turn(None)) == {"storage.appliance.unreachable"}
 
 
 async def test_a_degraded_pool_missing_from_the_answer_is_not_healthy_again(

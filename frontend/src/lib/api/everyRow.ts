@@ -4,8 +4,8 @@
  * Whole lists for choosers and counts. The server answers page by page (25 controllers, 20 sites, 50 tunnels unless
  * asked for more): a chooser that reads one page hides the rest as if they did not exist.
  */
-import { controllersApi, sitesApiV2, vpnApi } from '@/lib/api';
-import { readAllPages } from './readAllPages';
+import { controllersApi, integrationsApi, sitesApiV2, vpnApi, type Integration } from '@/lib/api';
+import { readAllPages, wholeList } from './readAllPages';
 import type { Site, SiteToSiteTunnel, VPNTunnelTemplate } from './types';
 
 const PAGE = 100;
@@ -21,6 +21,10 @@ export async function everySite() {
   const items = await readAllPages<Site>(PAGE, (page) => sitesApiV2.list({ page, per_page: PAGE }));
   return { items, total: items.length };
 }
+
+/** Every integration. */
+export const everyIntegration = async () =>
+  (await wholeList<Integration>(PAGE, (_offset, page) => integrationsApi.list({ page, per_page: PAGE }))).data;
 
 const TUNNELS = 200;
 

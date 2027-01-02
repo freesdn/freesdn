@@ -172,7 +172,7 @@ async def raw_call(
     # traversal, collapse slashes, match the blocklist on the result — and forward
     # the SAME canonical value to the client below. Applies to ALL methods (GET
     # maintenance reads are blocked too, not just read-only-gated writes).
-    from urllib.parse import unquote
+    from urllib.parse import parse_qsl, unquote
 
     _decoded = body.path or ""
     for _ in range(6):
@@ -184,6 +184,9 @@ async def raw_call(
         raise HTTPException(400, detail="path has too many layers of percent-encoding")
     if ".." in _decoded:
         raise HTTPException(400, detail="path must not contain '..' segments")
+    if "." in _decoded.partition("?")[0].split("/") or "#" in _decoded:
+        # An HTTP client takes both out, after the comparison with the blocklist (E1916).
+        raise HTTPException(400, detail="path must not contain '.' segments or '#'")
     # Reject whitespace / control chars / backslash outright: no legitimate Omada
     # API path contains them, and they are exactly the characters an attacker would
     # splice between segments (``/maintenance%20/backup`` → ``/maintenance /backup``,
@@ -233,12 +236,16 @@ async def raw_call(
     svc = _RawService(session)
     ctrl = await svc._get_controller(controller_id, user.organization_id)
     client = await svc._get_client(ctrl)
+    only_path, _, query = canonical_path.partition("?")
+    params = body.params
+    if query:
+        params = {**dict(parse_qsl(query, keep_blank_values=True)), **(params or {})}
 
     try:
         response = await client.raw_call(
             method_upper,
-            canonical_path,
-            params=body.params,
+            only_path,
+            params=params,
             body=body.body,
         )
     except ValueError as exc:

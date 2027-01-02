@@ -30,6 +30,7 @@ class _FakeClient:
 
     async def raw_call(self, method, path, *, params=None, body=None):
         self.calls.append((method, path))
+        self.params = params
         return {
             "data": [
                 {
@@ -122,3 +123,24 @@ async def test_read_is_forwarded_and_secrets_are_redacted(raw):
     [row] = response.json()["response"]["data"]
     assert row["name"] == "Office"
     assert [a["extra_metadata"]["method"] for a in raw.audits] == ["GET"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/cmd/./backup", "/files/%2E/backup", "/setting/system/./sslCert", "/cmd/.", "/a#/cmd/backup"],
+)
+async def test_a_path_that_the_http_client_changes_is_refused(raw, path):
+    """E1916: a lone dot was taken out after the comparison with the blocklist."""
+    response = await _call(raw, method="GET", path=path)
+    assert (response.status_code, raw.client.calls) == (400, [])
+
+
+async def test_a_query_in_the_path_is_sent_as_one(raw):
+    path = "/sites/abc/clients?currentPage=2&searchKey=1.5.%20x"
+    refused = await _call(raw, method="GET", path=path)
+    assert refused.status_code == 400  # a blank, as before
+    path = "/sites/abc/clients?currentPage=2&searchKey=1.5/./"
+    response = await _call(raw, method="GET", path=path, params={"currentPage": 3})
+    assert response.status_code == 200, response.text
+    assert raw.client.calls == [("GET", "/sites/abc/clients")]
+    assert raw.client.params == {"currentPage": 3, "searchKey": "1.5/./"}

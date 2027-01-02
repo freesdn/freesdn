@@ -46,6 +46,7 @@ from fastapi import HTTPException
 
 from app.adapters.exceptions import AdapterError
 from app.adapters.mikrotik.own_service import is_own_service
+from app.core.file_names import utc_stamp
 from app.core.url_secrets import exception_text, reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_clears import refuse_emptied_fields
@@ -492,7 +493,7 @@ def _export_file(feature: str, payload: dict[str, Any]) -> str:
             400, detail="RouterOS keeps no comment on an export: name the file instead"
         )
     cleaned = _validate_export_config_payload(payload)
-    return str(cleaned.get("file") or f"freesdn-export-{datetime.now(UTC):%Y%m%d-%H%M%S}")
+    return str(cleaned.get("file") or f"freesdn-export-{utc_stamp()}")
 
 
 _UPLOAD_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")

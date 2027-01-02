@@ -19,7 +19,7 @@ read_only_refuses_write``):
 * non-mutating POSTs (MikroTik and pfSense ping/traceroute/DNS) are reads;
 * live device actions (camera PTZ moves and presets, patrols, two-way audio,
   FreePBX call control and queue members) are refused too, with ``force=True``
-  or not (owner, 2026-12-12; they used to pass with force).
+  or not (decided 2026-12-12; they used to pass with force).
 
 No device is contacted: HTTP layers are mocked, and refusals fire before any
 connection is attempted.

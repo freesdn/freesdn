@@ -32,6 +32,13 @@ def _the_workers_limit() -> tuple[int, Any] | None:
     return (number, handler) if callable(handler) else None
 
 
+def in_a_workers_task() -> bool:
+    """Whether a Celery task runs this, and not a request."""
+    from celery import current_task
+
+    return bool(current_task and getattr(current_task.request, "id", None))
+
+
 @asynccontextmanager
 async def soft_limit_waits() -> AsyncIterator[None]:
     """While the block runs, the worker's soft time limit waits, and comes shortly after it

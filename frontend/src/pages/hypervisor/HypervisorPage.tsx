@@ -16,7 +16,7 @@
 import { openGuestConsole } from './openGuestConsole';
 import { isDemoMode } from '@/demo/mode';
 import { taskText } from './taskText';
-import { Fragment, useState, useMemo, useEffect, useCallback } from 'react';
+import { Fragment, useState, useMemo, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { backupGuestType, newHypervisorRequestId, reviewedDiskBytes, reviewedGuestDigest } from '@/lib/api/hypervisor';
 import { useTranslation } from 'react-i18next';
@@ -208,6 +208,8 @@ import { pressable, PRESSABLE_ROW_FOCUS, PRESSABLE_FOCUS } from '@/lib/pressable
 import { cn, isBlank } from '@/lib/utils';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useKeptChoice } from '@/hooks/useKeptChoice';
+import { useStillShown } from '@/hooks/useStillShown';
+import { WindowScope } from '@/components/ui/window-scope';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
 import { everyController } from '@/lib/api/everyRow';
@@ -613,7 +615,7 @@ const NodesTab = ({
                               <Fragment key={devpath}>
                                 <TableRow
                                   className={cn('cursor-pointer', PRESSABLE_ROW_FOCUS)}
-                                  onClick={() => setExpandedDisk(isExpDisk ? null : devpath)} {...pressable(() => setExpandedDisk(isExpDisk ? null : devpath), { role: null, expanded: isExpDisk })}
+                                  onClick={() => setExpandedDisk(isExpDisk ? null : devpath)} {...pressable(() => setExpandedDisk(isExpDisk ? null : devpath), { role: null, label: devpath, expanded: isExpDisk })}
                                 >
                                   <TableCell className="px-1">
                                     {isExpDisk
@@ -911,7 +913,7 @@ const VMTable = ({
               onRowClick?.(vm);
             }}
             // Enter or Space on the focused row opens the guest, as a click does; until 2026-12-08 only a mouse could.
-            {...pressable(onRowClick && (() => onRowClick(vm)), { role: null })}
+            {...pressable(onRowClick && (() => onRowClick(vm)), { role: null, label: vm.name })}
           >
             <TableCell>
               <Checkbox disabled={!mayOperate} aria-label={t('common:DataTable.selectRowNamed', { name: vm.name })}
@@ -1885,6 +1887,17 @@ export function HypervisorPage() {
   // and apply surface the gateway pages have.
   const [pendingChangesOpen, setPendingChangesOpen] = useState(false);
 
+  // An answer can arrive when another cluster is shown. It then leaves the page alone, and its message names its cluster.
+  const stillShown = useStillShown(controllerId);
+  const thisCluster = () => ({ id: controllerId, name: controllerName });
+  const answered = (cluster: { id: string } | undefined): boolean => {
+    const here = stillShown(cluster?.id);
+    if (here) setPendingChangesOpen(true);
+    return here;
+  };
+  const about = (cluster: { id: string; name: string } | undefined, text: string) =>
+    cluster && !stillShown(cluster.id) ? `${t('HypervisorPage.toast.aboutCluster', { name: cluster.name })} ${text}` : text;
+
   // First tab is 'fleet' when multiple controllers, else 'dashboard'
   const defaultTab = proxmoxControllers.length > 1 ? 'fleet' : 'dashboard';
   const activeTab = params['tab'] || defaultTab;
@@ -1948,8 +1961,8 @@ export function HypervisorPage() {
   // ── Storage (per-node selector) ────────────────────────────────────────
   const [storageNode, setStorageNode] = useRememberedState<string>('storageNode', '');
   // The node picked is remembered; after a switch to another cluster it may not exist there.
-  const listedNode = (picked: string) => (nodes.some((n) => n.node === picked) ? picked : nodes[0]?.node || '');
-  const activeStorageNode = listedNode(storageNode);
+  const nodeNames = nodes.map((n) => n.node);
+  const activeStorageNode = useKeptChoice(nodeNames, storageNode);
   const {
     data: storageResp,
     isLoading: storageLoading,
@@ -1964,7 +1977,7 @@ export function HypervisorPage() {
 
   // ── Tasks (first node) ────────────────────────────────────────────────
   const [tasksNode, setTasksNode] = useRememberedState<string>('tasksNode', '');
-  const activeTasksNode = listedNode(tasksNode);
+  const activeTasksNode = useKeptChoice(nodeNames, tasksNode);
   const {
     data: tasksResp,
     isLoading: tasksLoading,
@@ -2084,19 +2097,20 @@ export function HypervisorPage() {
     // The cluster comes with the call: a question that was asked for one cluster is not answered for another.
     mutationFn: (params: { cluster: string; node: string; vmType: string; vmid: number; action: string }) =>
       hypervisorApi.vmAction(params.cluster, params.node, params.vmType, params.vmid, params.action),
-    onSuccess: (response, params) => {
+    onMutate: thisCluster,
+    onSuccess: (response, params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: accepted ? t(`HypervisorPage.toast.powerSent.${params.action}`, { kind: guestKind(params.vmType), vmid: params.vmid }) : t('HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.powerTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.powerTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
+      answered(cluster);
       queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.powerResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.powerResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2123,20 +2137,20 @@ export function HypervisorPage() {
         full: cloneFull,
       });
     },
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: t(accepted ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
-      setCloneDialog(null);
+      if (answered(cluster)) setCloneDialog(null);
       queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.operationResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.operationResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2157,20 +2171,20 @@ export function HypervisorPage() {
         restart: migrateDialog.vmType === 'lxc' && migrateRestart,
       });
     },
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: t(accepted ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
-      setMigrateDialog(null);
+      if (answered(cluster)) setMigrateDialog(null);
       queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.operationResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.operationResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2197,17 +2211,17 @@ export function HypervisorPage() {
         current_size_bytes: resizeCurrentBytes,
       });
     },
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const verified = response.data.provider_task?.status === 'succeeded';
-      toast({ title: t(verified ? 'HypervisorPage.toast.guestChangeVerified' : response.data.status === 'applied' ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }) });
-      setPendingChangesOpen(true);
-      setResizeDialog(null);
+      toast({ title: t(verified ? 'HypervisorPage.toast.guestChangeVerified' : response.data.status === 'applied' ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })) });
+      if (answered(cluster)) setResizeDialog(null);
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'vms'] });
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'containers'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.operationResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.operationResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2227,22 +2241,24 @@ export function HypervisorPage() {
         { snapname: snapName, description: snapDesc, request_id: snapDialog.requestId }
       );
     },
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: t(accepted ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
-      setSnapDialog(null);
-      setSnapName('');
-      setSnapDesc('');
+      if (answered(cluster)) {
+        setSnapDialog(null);
+        setSnapName('');
+        setSnapDesc('');
+      }
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'snapshots'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.recoveryResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.recoveryResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2261,19 +2277,20 @@ export function HypervisorPage() {
     retry: false,
     mutationFn: (params: { node: string; vmType: string; vmid: number; snapname: string; requestId: string }) =>
       hypervisorApi.rollbackSnapshot(controllerId, params.node, params.vmType, params.vmid, params.snapname, params.requestId),
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: t(accepted ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
+      answered(cluster);
       queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.recoveryResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.recoveryResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2281,19 +2298,20 @@ export function HypervisorPage() {
     retry: false,
     mutationFn: (params: { node: string; vmType: string; vmid: number; snapname: string; requestId: string }) =>
       hypervisorApi.deleteSnapshot(controllerId, params.node, params.vmType, params.vmid, params.snapname, params.requestId),
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: t(accepted ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
+      answered(cluster);
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'snapshots'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.recoveryResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.recoveryResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2326,20 +2344,20 @@ export function HypervisorPage() {
         compress: backupCompress,
       });
     },
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       const accepted = response.data.status === 'applied';
       toast({
         title: t(accepted ? 'HypervisorPage.toast.operationAccepted' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: t('HypervisorPage.toast.operationTracked', { id: response.data.change_id }),
+        description: about(cluster, t('HypervisorPage.toast.operationTracked', { id: response.data.change_id })),
         variant: accepted ? undefined : 'destructive',
       });
-      setPendingChangesOpen(true);
-      setBackupDialog(null);
+      if (answered(cluster)) setBackupDialog(null);
       queryClient.invalidateQueries({ queryKey: ['hypervisor', 'tasks'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.recoveryResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.recoveryResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
@@ -2425,26 +2443,30 @@ export function HypervisorPage() {
         unique: restoreUniqueMac,
       }, restoreDialog.requestId);
     },
-    onSuccess: (response) => {
+    onMutate: thisCluster,
+    onSuccess: (response, _params, cluster) => {
       toast({
         title: t(response.data.status === 'pending' ? 'HypervisorPage.toast.restoreStaged.title' : 'HypervisorPage.toast.actionNeedsReview'),
-        description: response.data.status === 'pending' ? t('HypervisorPage.toast.restoreStaged.description') : t('HypervisorPage.toast.operationTracked', { id: response.data.id }),
+        description: about(cluster, response.data.status === 'pending' ? t('HypervisorPage.toast.restoreStaged.description') : t('HypervisorPage.toast.operationTracked', { id: response.data.id })),
       });
-      closeRestore();
-      setPendingChangesOpen(true);
+      if (answered(cluster)) closeRestore();
       queryClient.invalidateQueries({ queryKey: ['pending-changes'] });
     },
-    onError: (err: any) => {
-      setPendingChangesOpen(true);
-      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: t('HypervisorPage.toast.recoveryResponseLost') + ' ' + (getApiErrorMessage(err)), variant: 'destructive' });
+    onError: (err: any, _params, cluster) => {
+      answered(cluster);
+      toast({ title: t('HypervisorPage.toast.actionNeedsReview'), description: about(cluster, t('HypervisorPage.toast.recoveryResponseLost') + ' ' + getApiErrorMessage(err)), variant: 'destructive' });
     },
   });
 
   // ── Guest detail drawer state ───────────────────────────────────────
   const [openedVM, setDetailVM] = useState<HypervisorVM | null>(null);
+
   // Another cluster is shown: the old one was removed, or another one was picked. What was selected or open belongs to
-  // the old one, and its node names and guest numbers can exist here too.
-  useEffect(() => {
+  // the old one, and its node names and guest numbers can exist here too. While rendering and not after it: a window
+  // that was drawn once more would take the new cluster for its own, and its answer would act on that one.
+  const [openedFor, setOpenedFor] = useState(controllerId);
+  if (openedFor !== controllerId) {
+    setOpenedFor(controllerId);
     setSelectedVMs(new Set());
     setConfirmState(null);
     setPendingChangesOpen(false);
@@ -2467,9 +2489,9 @@ export function HypervisorPage() {
     setEditBackupJob(null);
     setDeleteBackupJob(null);
     setUploadDialog(null);
-    setRestoreDialog(null);
+    closeRestore();
     setDetailVM(null);
-  }, [controllerId]);
+  }
 
   // The drawer follows the lists, which are read again after an action and every few seconds. A guest that moved to
   // another node is still the same one; one that is gone stays as it was last seen.
@@ -2717,6 +2739,7 @@ export function HypervisorPage() {
   // ════════════════════════════════════════════════════════════════════════
 
   return (
+    <WindowScope.Provider value={controllerId ? t('HypervisorPage.windowCluster', { name: controllerName }) : null}>
     <div className="space-y-6">
       {kioskMode && (
         <KioskMode
@@ -2795,7 +2818,10 @@ export function HypervisorPage() {
       {/* An account limited to sites may add one elsewhere and still change nothing on this one. */}
       {!mayOperate && mayAdd && <p className="text-sm text-muted-foreground">{t('HypervisorPage.viewOnlyHere')}</p>}
 
-      <AddHypervisorDialog open={showAddDialog} onOpenChange={setShowAddDialog} />
+      {/* A new cluster is none of those shown */}
+      <WindowScope.Provider value={null}>
+        <AddHypervisorDialog open={showAddDialog} onOpenChange={setShowAddDialog} />
+      </WindowScope.Provider>
 
       {controllerId && (
         <PendingChangesDrawer
@@ -2934,7 +2960,7 @@ export function HypervisorPage() {
                   nodes={nodes} activeStorageNode={activeStorageNode} setStorageNode={setStorageNode}
                   storageLoading={storageLoading} storageError={storageError} storagePools={storagePools}
                   refetchStorage={refetchStorage} setUploadDialog={setUploadDialog}
-                  onTracked={() => setPendingChangesOpen(true)}
+                  onTracked={() => { answered({ id: controllerId }); }}
                   controllerId={controllerId} setRestoreDialog={(value) => setRestoreDialog(value ? { ...value, requestId: newHypervisorRequestId() } : null)}
                 />
               ),
@@ -3040,7 +3066,7 @@ export function HypervisorPage() {
                   key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
-                  onTracked={() => setPendingChangesOpen(true)}
+                  onTracked={() => { answered({ id: controllerId }); }}
                 />
               ) : null,
             },
@@ -3497,7 +3523,7 @@ export function HypervisorPage() {
         />
       )}
       {clusterOperation && <ClusterOperationDialog controllerId={controllerId} intent={clusterOperation}
-        onClose={() => setClusterOperation(null)} onTracked={() => setPendingChangesOpen(true)} />}
+        onClose={() => setClusterOperation(null)} onTracked={() => { answered({ id: controllerId }); }} />}
 
       {/* ── Create VM / Container dialog ────────────────────────────────── */}
       {createDialog && <CreateGuestDialog controllerId={controllerId} kind={createDialog}
@@ -3632,7 +3658,7 @@ export function HypervisorPage() {
       {/* ── Edit Config Dialog ─────────────────────────────────────────── */}
       <EditConfigDialog
         key={`${controllerId}:${editConfigVM?.vm_type}:${editConfigVM?.vmid}:${!!editConfigVM}`}
-        onTracked={() => setPendingChangesOpen(true)}
+        onTracked={() => { answered({ id: controllerId }); }}
         open={!!editConfigVM}
         onClose={() => setEditConfigVM(null)}
         controllerId={controllerId}
@@ -3642,12 +3668,15 @@ export function HypervisorPage() {
       {/* ── Backup Job Dialog ──────────────────────────────────────────── */}
       {taskStopTarget && <TaskStopDialog controllerId={controllerId} target={taskStopTarget}
         onClose={() => setTaskStopTarget(null)}
-        onTracked={() => { setTaskStopTarget(null); setPendingChangesOpen(true); queryClient.invalidateQueries({ queryKey: ['hypervisor', 'tasks'] }); }} />}
+        onTracked={() => { if (answered({ id: controllerId })) setTaskStopTarget(null); queryClient.invalidateQueries({ queryKey: ['hypervisor', 'tasks'] }); }} />}
 
       <BackupJobDialog
         open={backupJobDialog || !!deleteBackupJob}
         onClose={() => { setBackupJobDialog(false); setEditBackupJob(null); setDeleteBackupJob(null); }}
-        onTracked={() => { setBackupJobDialog(false); setEditBackupJob(null); setDeleteBackupJob(null); setPendingChangesOpen(true); queryClient.invalidateQueries({ queryKey: ['hypervisor', 'backup'] }); }}
+        onTracked={() => {
+          if (answered({ id: controllerId })) { setBackupJobDialog(false); setEditBackupJob(null); setDeleteBackupJob(null); }
+          queryClient.invalidateQueries({ queryKey: ['hypervisor', 'backup'] });
+        }}
         controllerId={controllerId}
         nodes={nodes}
         editJob={editBackupJob}
@@ -3657,7 +3686,7 @@ export function HypervisorPage() {
       {/* ── Upload Dialog ──────────────────────────────────────────────── */}
       <UploadDialog
         open={!!uploadDialog}
-        onTracked={() => { setUploadDialog(null); setPendingChangesOpen(true); }}
+        onTracked={() => { if (answered({ id: controllerId })) setUploadDialog(null); }}
         onClose={() => setUploadDialog(null)}
         controllerId={controllerId}
         storage={uploadDialog?.storage || ''}
@@ -3802,6 +3831,7 @@ export function HypervisorPage() {
       />
 
     </div>
+    </WindowScope.Provider>
   );
 }
 

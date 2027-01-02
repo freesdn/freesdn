@@ -37,7 +37,7 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import takewhile
@@ -53,7 +53,7 @@ from app.adapters.apply_context import (
     count_device_write,
     read_only_refuses_write,
 )
-from app.adapters.base import OUTCOME_UNKNOWN
+from app.adapters.base import OUTCOME_UNKNOWN, kept_kind_reason
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
@@ -463,7 +463,8 @@ def _validate_path(path: str, *, allow_ipv6: bool = False) -> None:
             f"unsafe OPNsense API path: {path!r}",
             adapter_id="opnsense",
         )
-    if ".." in path:
+    # A lone "." is taken out by the HTTP client: the path then names the collection (E1916).
+    if ".." in path or "." in path.split("/"):
         raise AdapterError(
             f"path traversal segment in OPNsense API path: {path!r}",
             adapter_id="opnsense",
@@ -791,6 +792,158 @@ def _chosen(options: Any) -> list[str]:
         if mark in ("1", "True"):
             chosen.append(str(key))
     return chosen
+
+
+def _refuse_own_name(
+    alias: Mapping[str, Any], held: Mapping[str, Any] | None = None, *, network: bool = False
+) -> None:
+    """Refuse an alias with the name OPNsense gives an interface: ``lan``, ``wan``, ``opt1``,
+    and with that of an interface group (``network``: the box has one of that name).
+
+    OPNsense takes it, and from then on reads the name in its rules as the alias: a rule for
+    IPv6 from that network is one pf refuses, and no change of the rules is loaded. It refuses
+    to delete the alias then, as its own rules name it (lab 26.7). In capitals it does no harm.
+    ``held``: the alias as it is, which may keep such a name."""
+    name = str(alias.get("name") or "")
+    interface = re.fullmatch(r"lan|wan|opt[0-9]+", name) is not None
+    if not (interface or network) or (held and held.get("name") == name):
+        return
+    what = "an interface" if interface else "an interface group"
+    raise NotInEffectError(
+        f"OPNsense uses the name {name} for {what}. It would read its own rules for that "
+        "network as rules for the alias, and may then load no change of its rules. Nothing was "
+        "written: choose another name",
+        status_code=409,
+    )
+
+
+def _refuse_other_kind(held: Mapping[str, Any], alias: Mapping[str, Any]) -> None:
+    """Refuse to make an alias of addresses one of ports, or the other way round.
+
+    OPNsense saves it, and then leaves out every rule that names the alias where the other
+    kind belongs: a block rule was gone without a word (lab 26.7, E2012). Its API does not
+    say which rules name an alias, so this does not ask."""
+    was, wanted = held.get("type"), alias.get("type")
+    if isinstance(was, dict):  # as its getter answers: the options, one selected
+        was = next(iter(_chosen(was)), None)
+    if was and wanted and (was == "port") != (wanted == "port"):
+        raise NotInEffectError(
+            kept_kind_reason("OPNsense", str(was) == "port"),
+            status_code=409,
+        )
+
+
+def _refuse_mixed_versions(forward: Mapping[str, Any]) -> None:
+    """Refuse a port forward with an address of another IP version than one of its own.
+
+    OPNsense writes one line for each version of a forward for both, and pf has no valid one
+    for the version its address is not of. OPNsense saves it and answers "OK", but the rules
+    of before stay in force and no later change takes effect until the forward is gone (lab
+    26.7, E2011). For IPv4 or IPv6 alone OPNsense refuses it itself. One that is switched off
+    is not loaded, and an alias says no version here.
+    """
+    if str(forward.get("disabled") or "0") == "1":
+        return
+    version = forward.get("ipprotocol") or ""
+    if isinstance(version, dict):  # as its getter answers: the options, one selected
+        version = next(iter(_chosen(version)), "")
+    said = [forward.get("target")]
+    for side in ("source", "destination"):
+        part = forward.get(side)
+        if isinstance(part, dict):
+            said += [part.get("network"), part.get("address")]
+    found = [as_address(str(value or "").strip().split("/", 1)[0]) for value in said]
+    addresses = [address for address in found if address is not None]
+    families = {family_of(address) for address in addresses}
+    if version == "inet46" and families:
+        what = f"{addresses[0]} is an IPv{addresses[0].version} address and this port forward is"
+        what += " for IPv4 and IPv6"
+    elif not version and len(families) > 1:
+        what = "This port forward has both an IPv4 and an IPv6 address"
+    else:
+        return
+    raise NotInEffectError(
+        f"{what}. OPNsense would save it and then load no change of its rules. Nothing was "
+        "written: an address needs a port forward for its own IP version only",
+        status_code=409,
+    )
+
+
+#: Words of pf's own language (lab OPNsense 26.7, ``pfctl -nf``): OPNsense writes a tag as it
+#: is, so one of these in its place is a syntax error.
+_PF_WORDS_TEXT = (
+    "af-to all allow-opts allow-related altq anchor antispoof any bandwidth binat "
+    "binat-anchor binat-to bitmask block block-policy bridge-to buckets cbq code codelq "
+    "debug divert-reply divert-to dnpipe dnqueue drop dup-to endpoint-independent ether "
+    "fail-policy fairq fastroute file fingerprints flags floating flush for fragment "
+    "from global group hfsc hogs hostid icmp-type icmp6-type if-bound in include inet "
+    "inet6 interval keep keepcounters l3 label limit linkshare load log loginterface "
+    "map-e-portset match matches max max-mss max-pkt-rate max-pkt-size max-src-conn "
+    "max-src-conn-rate max-src-nodes max-src-states min-ttl modulate nat nat-anchor "
+    "nat-to no no-df no-route no-sync on optimization os out overload pass pflow port "
+    "prefer-ipv6-nexthop prio priority priq probability proto qlimit queue quick random "
+    "random-id rdr rdr-anchor rdr-to realtime reassemble received-on reply-to "
+    "require-order return return-icmp return-icmp6 return-rst ridentifier round-robin "
+    "route route-to rtable rule ruleset-optimization scrub set set-tos skip sloppy "
+    "source-hash source-track state state-defaults state-policy static-port "
+    "sticky-address syncookies synproxy table tag tagged target tbrsize timeout to tos "
+    "ttl upperlimit urpf-failed user"
+)
+_PF_WORDS = frozenset(_PF_WORDS_TEXT.split())
+
+
+def _picked(value: Any) -> str:
+    """One field of a rule as text. A getter answers a choice as its options."""
+    if isinstance(value, dict):
+        return ",".join(_chosen(value))
+    return str(value or "").strip()
+
+
+def _may_be_a_group(target: str) -> bool:
+    """Whether the target of a source NAT can be the name of an interface group of the box: a
+    name that is not that of an interface, or of its address."""
+    return bool(
+        re.fullmatch(r"[A-Za-z]\w*", target) and not re.fullmatch(r"(lan|wan|opt\d+)(ip)?", target)
+    )
+
+
+def _refuse_what_pf_cannot_read(kind: str, row: Mapping[str, Any], *, new: bool = False) -> None:
+    """Refuse a ``kind`` ("rule", "forward" or "nat") that OPNsense saves and pf cannot load.
+
+    OPNsense answers "OK", keeps the rules of before, and loads no later change until the row
+    is gone (lab 26.7, measured with every field that FreeSDN sends). One that is switched off
+    is not loaded: an edit may leave it so, a ``new`` one is refused all the same, as it can be
+    switched on later.
+    """
+    off = _picked(row.get("disabled")) == "1" or _picked(row.get("enabled")) == "0"
+    if off and not new:
+        return
+    target, version = _picked(row.get("target")), _picked(row.get("ipprotocol"))
+    protocol, why = _picked(row.get("protocol")).lower(), ""
+    if kind == "rule" and protocol == "ipv6-icmp" and version != "inet6":
+        why = (
+            "ICMP for IPv6 needs a rule for IPv6 only, and this one is for IPv4 too. Name an IPv6 "
+            "address or network in it, ::/0 for all of them"
+        )
+    elif kind == "forward" and target.lower() == "any":
+        why = "A port forward needs an address or an alias as its target, not any"
+    elif kind == "forward" and _picked(row.get("poolopts")) == "bitmask":
+        if not as_address(target.split("/", 1)[0]):
+            why = "The pool option bitmask needs an address or a network as the target"
+    for name in ("tag", "tagged"):
+        tag = _picked(row.get(name))
+        if len(tag) > 63 or tag in _PF_WORDS or re.search(r"^[0-9]+$|^[-.]|[/=,(){}<>!$]", tag):
+            why = (
+                f"The firewall cannot use {tag[:70]} as a tag. Take one of at most 63 letters, "
+                "digits, dashes and underscores that begins with a letter and is no word of the "
+                "firewall's own language, such as pass or any"
+            )
+    if why:
+        raise NotInEffectError(
+            f"{why}. OPNsense would save it and then load no change of its rules. Nothing was "
+            "written",
+            status_code=409,
+        )
 
 
 class ServiceLockedError(OPNsenseAPIError, AdapterRefusedError):
@@ -1759,8 +1912,9 @@ class OPNsenseClient:
                 # A write whose connection failed after it left (closed, reset, a
                 # read that timed out) may have been made.
                 sent = is_write and not never_sent(exc)
+                why = str(exc) or type(exc).__name__  # a time-out has no text of its own
                 raise (AdapterUnreadableWriteError if sent else AdapterConnectionError)(
-                    f"OPNsense connection error after {max_attempts} attempt(s): {exc}"
+                    f"OPNsense connection error after {max_attempts} attempt(s): {why}"
                     + ("; the change may have been made, check the device" if sent else ""),
                     adapter_id="opnsense",
                 ) from exc
@@ -2016,6 +2170,7 @@ class OPNsenseClient:
     async def add_firewall_rule(
         self, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        _refuse_what_pf_cannot_read("rule", rule, new=True)
         return await self.post("/api/firewall/filter/addRule", {"rule": rule}, force=force)
 
     async def update_firewall_rule(
@@ -2027,6 +2182,7 @@ class OPNsenseClient:
             uuid,
             {"rule": rule},
             force=force,
+            check=lambda held: _refuse_what_pf_cannot_read("rule", {**held, **rule}),
         )
 
     async def delete_firewall_rule(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
@@ -2928,18 +3084,39 @@ class OPNsenseClient:
         rows = raw.get("rows") if isinstance(raw, dict) else None
         return [str(row["ip"]) for row in rows or [] if isinstance(row, dict) and row.get("ip")]
 
+    async def _names_a_network(self, alias: dict[str, Any]) -> bool:
+        """Whether an interface or an interface group of the box has the alias's name: OPNsense
+        lists a built-in alias ``__<name>_network`` for each that has a network. A list that
+        cannot be read says nothing."""
+        own = f"__{alias.get('name') or ''}_network"
+        try:
+            listed = await self.get_aliases(own)
+        except (AdapterError, httpx.HTTPError):
+            return False
+        rows = listed.get("rows") if isinstance(listed, dict) else None
+        return any(isinstance(row, dict) and row.get("name") == own for row in rows or [])
+
     async def add_alias(self, alias: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
+        _refuse_own_name(alias)
+        _refuse_own_name(alias, network=await self._names_a_network(alias))
         return await self.post("/api/firewall/alias/addItem", {"alias": alias}, force=force)
 
     async def update_alias(
         self, uuid: str, alias: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        network = bool(alias.get("name")) and await self._names_a_network(alias)
+
+        def check(held: dict[str, Any]) -> None:
+            _refuse_own_name(alias, held, network=network)
+            _refuse_other_kind(held, alias)
+
         return await self._set_existing(
             "/api/firewall/alias",
             "Item",
             uuid,
             {"alias": alias},
             force=force,
+            check=check,
         )
 
     async def delete_alias(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
@@ -3375,15 +3552,47 @@ class OPNsenseClient:
                 status_code=409,
             )
 
+    async def _refuse_group_for_ipv6(
+        self, rule: Mapping[str, Any], held: Mapping[str, Any] | None = None
+    ) -> None:
+        """Refuse a source NAT for IPv6 whose target is an interface group. OPNsense saves it, and
+        when no interface of the group has an IPv6 address, it loads no change of its rules until
+        the row is gone (lab 26.7). An edit that leaves target and version is not asked."""
+        row = {**(held or {}), **rule}
+        target, version = _picked(row.get("target")), _picked(row.get("ipprotocol"))
+        if held is not None and (target, version) == (
+            _picked(held.get("target")),
+            _picked(held.get("ipprotocol")),
+        ):
+            return
+        if (
+            version == "inet6"
+            and _may_be_a_group(target)
+            and await self._names_a_network({"name": target})
+        ):
+            raise NotInEffectError(
+                f"{target} is an interface group. Without an IPv6 address in the group, OPNsense "
+                "would save this source NAT for IPv6 and then load no change of its rules. "
+                "Nothing was written: take the address of an interface instead",
+                status_code=409,
+            )
+
     async def add_source_nat_rule(
         self, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        _refuse_what_pf_cannot_read("nat", rule, new=True)
+        await self._refuse_group_for_ipv6(rule)
         await self._refuse_unused_source_nat()
         return await self.post("/api/firewall/source_nat/addRule", {"rule": rule}, force=force)
 
     async def update_source_nat_rule(
         self, uuid: str, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        target, version = _picked(rule.get("target")), _picked(rule.get("ipprotocol"))
+        if version == "inet6" or _may_be_a_group(target):
+            held = await self.get_source_nat_rule(uuid)
+            if isinstance(held, dict) and isinstance(held.get("rule"), dict):
+                await self._refuse_group_for_ipv6(rule, held["rule"])
         await self._refuse_unused_source_nat()
         return await self._set_existing(
             "/api/firewall/source_nat",
@@ -3391,6 +3600,7 @@ class OPNsenseClient:
             uuid,
             {"rule": rule},
             force=force,
+            check=lambda held: _refuse_what_pf_cannot_read("nat", {**held, **rule}),
         )
 
     async def delete_source_nat_rule(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
@@ -3430,13 +3640,28 @@ class OPNsenseClient:
     async def add_port_forward_rule(
         self, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        _refuse_mixed_versions(rule)
+        _refuse_what_pf_cannot_read("forward", rule, new=True)
         return await self.post("/api/firewall/d_nat/addRule", {"rule": rule}, force=force)
 
     async def update_port_forward_rule(
         self, uuid: str, rule: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        def _still_loads(held: dict[str, Any]) -> None:
+            merged = {**held, **rule}
+            for side in ("source", "destination"):
+                if isinstance(held.get(side), dict) and isinstance(rule.get(side), dict):
+                    merged[side] = {**held[side], **rule[side]}
+            _refuse_mixed_versions(merged)
+            _refuse_what_pf_cannot_read("forward", merged)
+
         return await self._set_existing(
-            "/api/firewall/d_nat", "Rule", uuid, {"rule": rule}, force=force
+            "/api/firewall/d_nat",
+            "Rule",
+            uuid,
+            {"rule": rule},
+            force=force,
+            check=_still_loads,
         )
 
     async def delete_port_forward_rule(self, uuid: str, *, force: bool = False) -> dict[str, Any]:

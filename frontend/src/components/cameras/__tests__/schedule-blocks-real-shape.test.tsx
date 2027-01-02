@@ -13,7 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { api } from '@/lib/api/client';
 import { demoAxiosAdapter } from '@/demo/mockApi';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import RecordingSchedulePanel from '../RecordingSchedulePanel';
 
 const spec = JSON.parse(readFileSync(join(__dirname, '../../../../openapi.json'), 'utf8'));
@@ -36,7 +36,7 @@ it('draws the real reply (blocks without ids) with no key warning', async () => 
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   renderWithProviders(<RecordingSchedulePanel cameraId={CAMERA} />);
   expect(await screen.findAllByText(/Mon|Monday/)).not.toHaveLength(0);
-  await new Promise((r) => setTimeout(r, 50));
+  await turns();
   const keyWarnings = error.mock.calls.filter((c) => String(c[0]).includes('unique "key"'));
   expect(keyWarnings).toEqual([]);
 });

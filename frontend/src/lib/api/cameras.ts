@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { api, API_URL, getWebSocketUrl } from './client';
+import { api, API_URL, getWebSocketUrl, outlivesPage } from './client';
 import { getDemoCameraSnapshotPath } from '@/demo/cameraSnapshots';
 import { isDemoMode } from '@/demo/mode';
 import type { components } from './generated/openapi';
@@ -51,6 +51,8 @@ export interface CameraUpdateRequest {
   description?: string;
   status?: string;
   camera_type?: string;
+  /** Whether the camera can be moved; only FreeSDN's own entry. */
+  has_ptz?: boolean;
   stream_encryption_key?: string;
 }
 
@@ -149,8 +151,11 @@ export const camerasApi = {
   },
 
   getPTZPresets: (id: string) => api.get(`/cameras/${e(id)}/ptz/presets`),
+  // Some cameras turn until they are told to stop, so a Stop is sent to its end also when the page is closed.
   ptzControl: (id: string, action: string, speed?: number, preset?: number) =>
-    api.post(`/cameras/${e(id)}/ptz`, null, { params: { action, speed: speed ?? 50, preset } }),
+    api.post(`/cameras/${e(id)}/ptz`, null, {
+      params: { action, speed: speed ?? 50, preset }, ...(action === 'stop' ? outlivesPage() : {}),
+    }),
   setPTZPreset: (id: string, preset: number, name: string) =>
     api.post(`/cameras/${e(id)}/ptz/presets`, null, { params: { preset, name } }),
 

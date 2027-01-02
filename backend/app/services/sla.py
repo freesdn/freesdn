@@ -103,12 +103,13 @@ def unmeasured_threshold_error(scope: str, thresholds: Any) -> str | None:
             "(health score) or a camera or NVR policy (uptime)."
         )
     allowed = ", ".join(sorted(measured))
+    article = "an" if scope[:1] in "aeiou" else "a"
     if not named:
-        return f"Set a threshold: a {scope} policy measures {allowed}."
+        return f"Set a threshold: {article} {scope} policy measures {allowed}."
     unmeasured = [k for k in named if k not in measured]
     if unmeasured:
         return (
-            f"A {scope} policy measures {allowed}; {', '.join(unmeasured)} "
+            f"{article.capitalize()} {scope} policy measures {allowed}; {', '.join(unmeasured)} "
             "is not measured for it yet."
         )
     return None

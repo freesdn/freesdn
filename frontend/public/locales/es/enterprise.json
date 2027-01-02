@@ -229,7 +229,8 @@
         "conditions_unreadable": "sus condiciones no se pueden leer, así que no genera ninguna alerta. Una regla de umbral o de anomalía necesita una métrica: introduce una y guarda la regla",
         "comparison_unreadable": "su comparación no se puede leer, así que no genera ninguna alerta. Elige >, >=, <, <=, == o != y un número, y guarda la regla",
         "targets_gone": "todos los sitios, dispositivos o grupos que nombra están eliminados, así que no genera ninguna alerta. Elige otro y guarda la regla, o elimínala",
-        "event_never_recorded": "cuenta un evento que FreeSDN nunca registra, así que no genera ninguna alerta. Elige otro evento y guarda la regla, o elimínala"
+        "event_never_recorded": "cuenta un evento que FreeSDN nunca registra, así que no genera ninguna alerta. Elige otro evento y guarda la regla, o elimínala",
+        "pattern_unreadable": "su recuento mínimo o su ventana de tiempo no se puede leer, así que no genera ninguna alerta. Escribe un número entero en ambos campos, con una ventana de 1 segundo o más, y guarda la regla"
       },
       "banner": "En pausa: {{reason}}. Sus alertas siguen abiertas hasta que vuelva a ejecutarse. Guárdala para que vuelva a ejecutarse."
     },
@@ -366,7 +367,6 @@
     "toasts": {
       "unknownError": "Error desconocido",
       "error": "Error",
-      "invalidJson": "JSON no válido",
       "createFailed": "Error al crear la operación masiva",
       "cancelFailed": "Error al cancelar la operación masiva",
       "cancelRequested": "Cancelación solicitada",
@@ -419,7 +419,7 @@
     "lastUpdated": "Última actualización"
   },
   "DeviceHealthTable": {
-    "title": "Estado de los dispositivos",
+    "title": "Salud de los dispositivos",
     "common": {
       "notAvailable": "N/D"
     },
@@ -432,7 +432,7 @@
       "critical": "Crítico",
       "unknown": "Desconocido"
     },
-    "errorLoading": "No se pudieron cargar los datos de estado de los dispositivos.",
+    "errorLoading": "No se pudieron cargar los datos de salud de los dispositivos.",
     "empty": "Ningún dispositivo coincide con los filtros actuales.",
     "headers": {
       "device": "Dispositivo",
@@ -479,8 +479,8 @@
     }
   },
   "InfrastructureHealthPanel": {
-    "title": "Estado de la infraestructura",
-    "loadError": "No se pudo cargar el estado de la infraestructura.",
+    "title": "Salud de la infraestructura",
+    "loadError": "No se pudo cargar la salud de la infraestructura.",
     "systemStatus": "Sistema {{status}}",
     "uptime": "Tiempo activo: {{hours}} h {{minutes}} min",
     "latencyLabel": "Latencia:",
@@ -490,8 +490,8 @@
     }
   },
   "ModuleHealthGrid": {
-    "title": "Estado de los módulos",
-    "error": "No se pudo cargar el estado de los módulos.",
+    "title": "Salud de los módulos",
+    "error": "No se pudo cargar la salud de los módulos.",
     "empty": "No hay datos de módulos disponibles.",
     "deviceCount_one": "{{count}} dispositivo",
     "deviceCount_other": "{{count}} dispositivos",
@@ -519,7 +519,7 @@
     "columns": {
       "site": "Sitio",
       "healthScore": "Puntuación de salud",
-      "uptimePercent": "Tiempo activo %",
+      "uptimePercent": "Disponibilidad %",
       "devices": "Dispositivos",
       "trend": "Tendencia"
     }
@@ -538,12 +538,12 @@
   "TopIssuesPanel": {
     "title": "Problemas principales",
     "error": "No se pudieron cargar los problemas principales.",
-    "empty": "No se detectaron problemas de estado.",
+    "empty": "No se detectaron problemas de salud.",
     "componentScore": "{{name}}: {{score}}"
   },
   "WANHealthPanel": {
     "title": "Puertas de enlace, routers y firewalls",
-    "error": "No se pudo cargar el estado de las puertas de enlace.",
+    "error": "No se pudo cargar la salud de las puertas de enlace.",
     "empty": "No se encontraron puertas de enlace, routers ni firewalls.",
     "columns": {
       "device": "Dispositivo",
@@ -555,14 +555,14 @@
     }
   },
   "HealthDashboardPage": {
-    "title": "Estado de la red",
+    "title": "Salud de la red",
     "description": {
-      "site": "Supervisión del estado del sitio · {{devices}} dispositivos",
-      "site_one": "Supervisión del estado del sitio · {{devices}} dispositivo",
-      "org": "Supervisión del estado de toda la organización · {{sites}}, {{devices}}"
+      "site": "Supervisión de la salud del sitio · {{devices}} dispositivos",
+      "site_one": "Supervisión de la salud del sitio · {{devices}} dispositivo",
+      "org": "Supervisión de la salud de toda la organización · {{sites}}, {{devices}}"
     },
     "error": {
-      "loadFailed": "No se pudieron cargar los datos de estado. Inténtalo de nuevo."
+      "loadFailed": "No se pudieron cargar los datos de salud. Inténtalo de nuevo."
     },
     "stats": {
       "overallScore": "Puntuación general",
@@ -579,11 +579,11 @@
     "siteCard": {
       "deviceCount": "{{count}} dispositivos",
       "deviceCount_one": "{{count}} dispositivo",
-      "uptime": "{{percent}}% de tiempo activo"
+      "uptime": "{{percent}}% de disponibilidad"
     },
     "orgHealth": {
-      "heading": "Estado de la organización",
-      "summary": "Estado agregado de {{sites}} y {{devices}}. Hoy una puntuación tiene en cuenta una sola cosa: si se puede acceder al dispositivo."
+      "heading": "Salud de la organización",
+      "summary": "Salud agregada de {{sites}} y {{devices}}. Hoy una puntuación tiene en cuenta una sola cosa: si se puede acceder al dispositivo."
     },
     "actions": {
       "reconcileAll": "Reconciliar todo",
@@ -608,7 +608,7 @@
       "scores": "Información de puntuación"
     },
     "empty": {
-      "noData": "Aún no hay datos de estado disponibles."
+      "noData": "Aún no hay datos de salud disponibles."
     },
     "scoreInfo": {
       "title": "Componentes de la puntuación de salud",
@@ -719,7 +719,7 @@
       "runCorrelation": "Ejecutar correlación",
       "newRule": "Nueva regla",
       "investigate": "Investigar",
-      "acknowledge": "Confirmar",
+      "acknowledge": "Reconocer",
       "assign": "Asignar",
       "close": "Cerrar",
       "startInvestigation": "Iniciar investigación",
@@ -762,7 +762,6 @@
     "validation": {
       "nameRequired": "El nombre es obligatorio",
       "patternsRequired": "Los patrones de eventos son obligatorios",
-      "invalidJson": "JSON no válido",
       "windowRange": "Introduce de 30 a 86400 segundos"
     },
     "errors": {
@@ -965,8 +964,8 @@
         "desc": "Probar y depurar proveedores"
       },
       "health": {
-        "label": "Estado y diagnóstico",
-        "desc": "Resumen del estado de los proveedores"
+        "label": "Salud y diagnóstico",
+        "desc": "Resumen de la salud de los proveedores"
       }
     },
     "header": {
@@ -1130,7 +1129,7 @@
       "statusFailing": "Con fallas",
       "statusNotConfigured": "Sin configurar",
       "enabledVerified": "{{enabled}} habilitados · {{verified}} verificados",
-      "healthDetails": "Detalles del estado de los proveedores",
+      "healthDetails": "Detalles de la salud de los proveedores",
       "providersCount": "{{count}} proveedores",
       "providersCount_one": "{{count}} proveedor",
       "noProviders": "No hay proveedores configurados.",
@@ -1367,7 +1366,6 @@
     },
     "validation": {
       "nameRequired": "El nombre es obligatorio",
-      "invalidJson": "JSON no válido",
       "siteRequired": "Elige un sitio"
     },
     "errors": {
@@ -1520,7 +1518,7 @@
       "scopeNotMeasured": "FreeSDN todavía no mide las políticas de {{scope}}. Puedes cambiar el nombre de esta; sus umbrales se quedan como están.",
       "thresholdsNotMeasured": "FreeSDN no mide esto para este alcance: {{metrics}}. Al guardar un umbral se quitan."
     },
-    "measurementScope": "El porcentaje de cumplimiento necesita datos de todos los objetivos de la política. Las políticas de sitio y de organización miden por ahora el estado de los dispositivos; las de cámaras y NVR también pueden medir el tiempo de actividad por muestreo. Donde faltan datos, la página muestra N/D y no lo cuenta como cumplido. Los informes de períodos pasados no son una garantía contractual de disponibilidad.",
+    "measurementScope": "El porcentaje de cumplimiento necesita datos de todos los objetivos de la política. Las políticas de sitio y de organización miden por ahora la salud de los dispositivos; las de cámaras y NVR también pueden medir la disponibilidad por muestreo. Donde faltan datos, la página muestra N/D y no lo cuenta como cumplido. Los informes de periodos pasados no son una garantía contractual de disponibilidad.",
     "confirm": {
       "deleteOne": {
         "title": "¿Eliminar la política de SLA \"{{name}}\"?",
@@ -1647,7 +1645,6 @@
     },
     "validation": {
       "nameRequired": "El nombre es obligatorio",
-      "invalidJson": "JSON no válido",
       "targetRequired": "Elige para qué es la plantilla"
     },
     "errors": {
@@ -1662,7 +1659,7 @@
   "TopologyPage": {
     "header": {
       "title": "Topología de red",
-      "description": "Gráfico de red interactivo con relaciones entre dispositivos y superposición de estado"
+      "description": "Gráfico de red interactivo con relaciones entre dispositivos y superposición de salud"
     },
     "stats": {
       "cut": "No todos los dispositivos están en este mapa. Admite {{max}} como máximo, con las puertas de enlace, los switches y los puntos de acceso primero. Los números cuentan solo lo que se muestra, y un dispositivo puede parecer sin conexión porque su vecino no está en el mapa.",
@@ -1674,7 +1671,7 @@
     "toolbar": {
       "layoutDisabledHint": "Selecciona un sitio para elegir un diseño",
       "searchPlaceholder": "Buscar dispositivos…",
-      "health": "Estado",
+      "health": "Salud",
       "exportPng": "Exportar como PNG",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
@@ -1704,12 +1701,12 @@
     },
     "status": {
       "online": "En línea",
-      "offline": "Fuera de línea",
+      "offline": "Sin conexión",
       "degraded": "Degradado",
       "unknown": "Desconocido"
     },
     "node": {
-      "health": "Estado: {{value}}%",
+      "health": "Salud: {{value}}%",
       "layer": "Capa: {{layer}}",
       "keys": "Pulsa Intro para abrir el dispositivo. Pulsa Espacio para seleccionarlo y muévelo con las flechas."
     },
@@ -1721,7 +1718,7 @@
       "model": "Modelo",
       "networkLayer": "Capa de red",
       "site": "Sitio",
-      "healthScore": "Puntuación de estado",
+      "healthScore": "Puntuación de salud",
       "connectedDevices": "Dispositivos conectados ({{n}})",
       "quickActions": "Acciones rápidas"
     },
@@ -1750,6 +1747,8 @@
         "description": "Elige un sitio en el selector de sitios antes de guardar un diseño."
       },
       "layoutSaved": "Diseño guardado",
+      "pictureOfView": "La imagen muestra la parte visible del mapa",
+      "pictureOfViewHint": "Este mapa es demasiado grande para una sola imagen. Acerca y mueve el mapa para el resto.",
       "exportFailed": "No se pudo crear la imagen"
     },
     "deviceTypes": {

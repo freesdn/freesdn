@@ -9,6 +9,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { turns } from '@/test-utils';
 import { guest, guests, installHypervisorFixture, node } from './hypervisorPageFixture';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -86,7 +87,8 @@ it('a question from the panel of a guest is not answered for another cluster', a
   const { queryClient } = mount('vms');
   await user.click(await screen.findByText('web-home'));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^Shutdown/ }));
-  await screen.findByRole('alertdialog');
+  const question = await screen.findByRole('alertdialog');
+  expect(question).toHaveAccessibleDescription(/Cluster: Home$/);
   state.controllers = [OTHER];
   await act(async () => { await queryClient.invalidateQueries({ queryKey: ['controllers'] }); });
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /^Shutdown/ }));
@@ -143,4 +145,15 @@ it.each([['vms', 'qemu'], ['containers', 'lxc']])('the open menu of a row on the
   // "Start" asks nothing: in a menu that stayed open it started the guest with the same number on the other cluster.
   await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Start' })).not.toBeInTheDocument());
   expect(sent('post', /./)).toEqual([]);
+});
+
+it.each(['tasks', 'storage', 'monitoring'])('the %s tab stays on the node it shows when the nodes come in another order', async (tab) => {
+  state.answers['GET /hypervisor/controllers/home/nodes'] = [node('pve1'), node('pve2')];
+  const { queryClient } = mount(tab);
+  const picker = await screen.findByRole('combobox', { name: 'Node:' });
+  await waitFor(() => expect(picker).toHaveTextContent('pve1'));
+  state.answers['GET /hypervisor/controllers/home/nodes'] = [node('pve2'), node('pve1')];
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['hypervisor'] }); });
+  await turns(); // The page draws the new list a moment after it was read.
+  expect(screen.getByRole('combobox', { name: 'Node:' })).toHaveTextContent('pve1');
 });

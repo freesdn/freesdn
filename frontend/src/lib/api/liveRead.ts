@@ -116,11 +116,23 @@ export function isFinalAnswer(error: unknown): boolean {
  * answer that asking again cannot change (``isFinalAnswer``), then stop. A
  * read the device does not offer (501) was asked again every 15-60 s for as
  * long as the page stayed open. A later success, a window refocus or Retry
- * starts it again.
+ * starts it again. A read that worked before and is refused now (403) goes on:
+ * a right that was taken away can come back, and nobody operates a wall.
  */
 export function pollUntilFinal(ms: number) {
   // Generic so the query's own data type still comes from queryFn, not from this callback.
-  return <Q extends { state: { error: unknown } }>(query: Q): number | false => (isFinalAnswer(query.state.error) ? false : ms);
+  return <Q extends { state: { error: unknown } }>(query: Q): number | false => {
+    const { error, data } = query.state as { error: unknown; data?: unknown };
+    return isFinalAnswer(error) && !(isAccessGone(error) && data !== undefined) ? false : ms;
+  };
+}
+
+/**
+ * True when the server refuses a read because of who asks (403). What an earlier read brought is then no longer this
+ * person's to see. After any other failure it stays on screen as the last thing known.
+ */
+export function isAccessGone(error: unknown): boolean {
+  return isDict(error) && isDict(error.response) && parseApiError(error).status === 403;
 }
 
 /**

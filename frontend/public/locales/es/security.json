@@ -11,7 +11,8 @@
     },
     "export": {
       "successTitle": "Exportación completada",
-      "successDescription": "Se descargó el registro de auditoría. Se le aplica el filtro de acción, no la búsqueda ni el sitio.",
+      "successDescription": "Se descargó el registro de auditoría. El archivo contiene las filas que dejan la búsqueda, la acción y el sitio.",
+      "successWhole": "Se descargó todo el registro de auditoría. Para exportar solo una parte, pon un filtro en la pestaña Registros de auditoría y exporta desde allí.",
       "truncatedTitle": "Exportación truncada",
       "truncatedDescription": "Se exportaron las primeras {{limit}} de {{total}} filas coincidentes. Elige una acción en la pestaña Registros de auditoría para exportar menos filas.",
       "errorTitle": "Error en la exportación",

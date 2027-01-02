@@ -507,7 +507,7 @@ export default function ControllersPage() {
             </span>
             {total > 0 && (
               // In words: "33 / 2" told its meaning by colour alone.
-              <span className={cn('min-w-20 text-xs', notOnline > 0 ? 'text-warning' : 'text-muted-foreground')}>{keepPhrases(split)}</span>
+              <span className={cn('text-xs', notOnline > 0 ? 'text-warning' : 'text-muted-foreground')}>{keepPhrases(split)}</span>
             )}
           </div>
         );
@@ -522,7 +522,7 @@ export default function ControllersPage() {
           | undefined;
         const version = runtime?.version as string | undefined;
         return (
-          <span className="text-sm text-muted-foreground font-mono">{version || '-'}</span>
+          <span className="text-xs text-muted-foreground font-mono">{version || '-'}</span>
         );
       },
     },
@@ -663,7 +663,7 @@ export default function ControllersPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('ControllersPage.actions.export'), icon: Download, onClick: handleExport },
+          { label: t('ControllersPage.actions.export'), icon: Download, onClick: handleExport, disabled: controllers.length === 0 },
         ]}
         primaryAction={{
           label: t('ControllersPage.actions.addController'),

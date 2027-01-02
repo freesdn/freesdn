@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
 from app.core.dependencies import is_unscoped_org_admin, org_scope_or_platform
+from app.core.file_names import utc_stamp
 from app.core.security_utils import csv_safe, escape_like
 from app.db import get_session
 from app.models import Site, User
@@ -918,8 +919,7 @@ async def export_logs(
         file.close()
         raise
 
-    now_str = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-    headers = {"Content-Disposition": f"attachment; filename=freesdn_logs_{now_str}.{fmt}"}
+    headers = {"Content-Disposition": f"attachment; filename=freesdn_logs_{utc_stamp()}.{fmt}"}
     if truncated:
         headers["X-Export-Truncated"] = "true"
     return StreamingResponse(

@@ -88,7 +88,8 @@ if _raw:
                 # container over one wrong character.
                 logging.getLogger(__name__).error(
                     "ALLOWED_CAMERA_SUBNETS: %r is not a network such as 192.168.10.0/24 and "
-                    "is ignored. Correct it in the environment file and start FreeSDN again.",
+                    "is ignored. Correct it in the env file, then run install.sh again or "
+                    "docker compose up -d. A restart does not read the file.",
                     _cidr,
                 )
 
@@ -642,8 +643,8 @@ class CameraResponse(BaseModel):
     updated_at: datetime | None = None
     # Which PTZ controls the camera offers (pan and tilt, zoom, presets), from the
     # camera's own answer; None until it has been read. A camera with a motorized lens
-    # and no pan or tilt (lab .22) reads zoom only. The UI trusts this when it is set
-    # and falls back to has_ptz when it is None.
+    # and no pan or tilt (lab .22) reads zoom only. The UI shows these controls when it is
+    # set, and all of them by has_ptz when it is None.
     ptz_controls: PTZControls | None = None
 
     @field_validator("rtsp_main_stream", "rtsp_sub_stream", mode="before")

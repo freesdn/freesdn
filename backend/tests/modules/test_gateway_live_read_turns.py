@@ -144,8 +144,8 @@ async def test_the_remembered_copy_holds_no_secret(monkeypatch):
         slot_key="host:192.0.2.90", cache_key=key, fetch=fetch, holder="UI read"
     )
     assert out["servers"][0]["private_key"] == "owned-wg-private-key"  # the live answer
-    stored = device_live_read._load_sync(key)
-    assert "owned-wg-private-key" not in str(stored)
+    stored = device_live_read._load_sync(key, "host:192.0.2.90")
+    assert stored is not None and "owned-wg-private-key" not in str(stored)
 
 
 async def test_a_read_inside_a_read_of_the_same_device_does_not_wait_for_itself(monkeypatch):
@@ -196,7 +196,7 @@ async def test_the_remembered_copy_masks_credentials_inside_urls():
         slot_key="host:192.0.2.91", cache_key=key, fetch=fetch, holder="UI read"
     )
     assert "owned-pass" in str(out)  # the live answer is unchanged
-    stored = str(device_live_read._load_sync(key))
+    stored = str(device_live_read._load_sync(key, "host:192.0.2.91"))
     assert "owned-pass" not in stored and "owned-query" not in stored
     # Only the strings that may hold a credential are hidden, whole.
     assert "'central'" in stored and "'backup'" in stored

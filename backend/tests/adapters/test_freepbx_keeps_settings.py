@@ -456,7 +456,7 @@ def _adapter(pbx: FakeFreePbx, monkeypatch: pytest.MonkeyPatch, **login: str) ->
 
 @pytest.mark.parametrize("read", [True, False])
 async def test_an_extension_with_an_emergency_caller_id_is_not_changed(pbx, read) -> None:
-    """E587, owner rule: also when FreeSDN cannot read whether it has one."""
+    """E587, project rule: also when FreeSDN cannot read whether it has one."""
     _with_extension(pbx)
     if read:
         pbx.devices["7921"]["emergency_cid"] = "5550100"
@@ -472,7 +472,7 @@ async def test_an_extension_with_an_emergency_caller_id_is_not_changed(pbx, read
 
 @pytest.mark.parametrize("read", [True, False])
 async def test_an_extension_with_an_emergency_caller_id_is_not_deleted(pbx, read) -> None:
-    """E587, review, owner rule: FreePBX removes the emergency caller ID with it."""
+    """E587, review, project rule: FreePBX removes the emergency caller ID with it."""
     _with_extension(pbx)
     if read:
         pbx.devices["7921"]["emergency_cid"] = "5550100"

@@ -48,6 +48,7 @@ class TestValidateMac:
             "aa:bb:cc:dd:ee:ff\x00/etc",  # null byte
             "aa.bb.cc.dd.ee.ff",  # dot-separated (some vendors use; not Omada)
             "aa:bb:cc:dd:ee:ff ",  # trailing space
+            "aa:bb:cc:dd:ee:ff\n",  # and the line break that "$" lets through
             " aa:bb:cc:dd:ee:ff",  # leading space
         ],
     )
@@ -105,6 +106,8 @@ class TestValidateId:
             "foo\x00",  # null byte
             "foo\nbar",
             "foo\rbar",  # CR (header injection)
+            "foo\n",
+            ".",  # the HTTP client takes it out, and the path names the collection (E1916)
             "abc%2F..%2Fadmin",  # URL-encoded traversal — must be
             # rejected too because the Omada client doesn't decode
             # path segments

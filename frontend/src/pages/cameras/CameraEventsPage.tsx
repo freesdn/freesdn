@@ -218,20 +218,21 @@ export default function CameraEventsPage() {
     }
   };
 
-  // The tabs, the search and the site look only through the events read so far: say how many that are, above all when
-  // none of them fits, and offer the next ones.
-  const more = total > read.length && (
-    <div className="flex flex-col items-center gap-2 pt-2 text-center text-xs text-muted-foreground">
-      <p>
-        {limit >= MAX_EVENT_LIMIT
-          ? t('CameraEventsPage.maxEventsReached', { max: MAX_EVENT_LIMIT })
-          : t('CameraEventsPage.newestOnly', { count: total, n: read.length, total })}
-      </p>
-      {limit < MAX_EVENT_LIMIT && (
-        <Button variant="outline" size="sm" busy={isFetching} onClick={() => setLimit((l) => Math.min(l + 100, MAX_EVENT_LIMIT))}>
-          {t('CameraEventsPage.loadMore')}
-        </Button>
-      )}
+  // The tabs and their counts, the search and the site look only through the events read so far: say how many that are
+  // beside the counts, not under a hundred rows, and offer the next ones at the end.
+  const isCut = total > read.length;
+  const cutNote = isCut && (
+    <p role="note" className="text-xs text-muted-foreground">
+      {limit >= MAX_EVENT_LIMIT
+        ? t('CameraEventsPage.maxEventsReached', { max: MAX_EVENT_LIMIT })
+        : t('CameraEventsPage.newestOnly', { count: total, n: read.length, total })}
+    </p>
+  );
+  const more = isCut && limit < MAX_EVENT_LIMIT && (
+    <div className="flex justify-center pt-2">
+      <Button variant="outline" size="sm" busy={isFetching} onClick={() => setLimit((l) => Math.min(l + 100, MAX_EVENT_LIMIT))}>
+        {t('CameraEventsPage.loadMore')}
+      </Button>
     </div>
   );
 
@@ -348,6 +349,7 @@ export default function CameraEventsPage() {
           );
         })}
       </div>
+      {cutNote}
 
       {all.isError && <ErrorState variant="compact" error={all.error} message={t('CameraEventsPage.namesFailed')} onRetry={() => all.refetch()} />}
 

@@ -12,6 +12,24 @@ import { useHorizontalOverflow } from "@/hooks/useHorizontalOverflow"
 function TableScroller({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   const ref = React.useRef<HTMLDivElement>(null)
   const overflowing = useHorizontalOverflow(ref)
+  // The pinned last column covers what lies under it, and the browser counts that as seen: it scrolls only to what it
+  // cannot show. Keyboard focus under the column is moved clear of it. A mouse press moves nothing, or its click would
+  // miss.
+  React.useEffect(() => {
+    const el = ref.current
+    if (!el || !overflowing) return
+    const moveClear = ({ target }: FocusEvent) => {
+      if (!(target instanceof HTMLElement) || !target.matches(":focus-visible")) return
+      const pinned = target.closest("tr")?.lastElementChild
+      if (!pinned || pinned.contains(target) || target.contains(pinned) || getComputedStyle(pinned).position !== "sticky") return
+      const box = target.getBoundingClientRect()
+      const under = box.right - pinned.getBoundingClientRect().left
+      // Never so far that its beginning leaves on the left.
+      if (under > 0) el.scrollLeft += Math.min(under + 8, Math.max(0, box.left - el.getBoundingClientRect().left))
+    }
+    el.addEventListener("focusin", moveClear)
+    return () => el.removeEventListener("focusin", moveClear)
+  }, [overflowing])
   return <div ref={ref} data-x-overflow={overflowing || undefined} className={cn("relative w-full overflow-x-auto", className)} {...props} />
 }
 

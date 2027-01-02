@@ -1008,6 +1008,21 @@ async def test_import_says_why_it_cannot_open_a_file(source, monkeypatch) -> Non
     assert "made by another installation" in await refused(snapshot)
 
 
+@pytest.mark.parametrize("saved_as", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le"])
+@pytest.mark.parametrize("packed", [False, True])
+async def test_import_reads_an_export_that_an_editor_saved(source, saved_as, packed) -> None:
+    """E1932: with a mark in front or in UTF-16 it was a damaged .fsdn file."""
+    f = source
+    await f.db.commit()
+    export = json.loads(await _export(f))
+    export["data"]["sites"][0]["name"] = "Büro 前门"
+    text = json.dumps(export, ensure_ascii=False)
+    file = (("\n" if saved_as == "utf-8" else "") + text).encode(saved_as)
+    answer = await _import(f, gzip.compress(file) if packed else file, dry_run=True)
+    plain = await _import(f, text.encode(), dry_run=True)
+    assert answer == plain
+
+
 async def test_import_reads_only_an_export_it_knows(source) -> None:
     """E508: damaged, too deep, of another layout, no export, another organization's."""
     f = source

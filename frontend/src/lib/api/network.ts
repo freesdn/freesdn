@@ -6,7 +6,7 @@ import type {
   SwitchSummary, SwitchPort, PortUpdate, SwitchPortProfile, SwitchLAG,
   STPConfig, ACLRule, StaticRoute,
   DHCPSnoopingConfig, QoSConfig, MACTableEntry, LLDPNeighbor,
-  SwitchEvent, SwitchClient, BandwidthControl, StormControl,
+  SwitchEvent, SwitchClient,
   CableTestResult, PingResult, TracerouteResult,
   OUIVlanApplyRequest, OUIVlanApplyResult, CLIProfileApplyRequest, CLIProfileApplyResult,
   AccessPointSummary, AccessPointDetail, APRadio, APSsidOverride, APClient, APFirmwareInfo,
@@ -181,6 +181,10 @@ export const switchesApi = {
   togglePort: (switchId: string, portIndex: number, enabled: boolean) =>
     api.post(`/switches/${switchId}/ports/${portIndex}/toggle`, { enabled, force: true }),
 
+  /** Off, a wait and on, in one request: the server also switches the port on when the page is closed meanwhile. */
+  bouncePort: (switchId: string, portIndex: number) =>
+    api.post(`/switches/${switchId}/ports/${portIndex}/bounce`, { force: true }),
+
   togglePoe: (switchId: string, portIndex: number, enabled: boolean) =>
     api.post(`/switches/${switchId}/ports/${portIndex}/poe`, { enabled, force: true }),
 
@@ -202,10 +206,6 @@ export const switchesApi = {
     api.put(`/switches/${switchId}/acl/${ruleId}`, config),
   deleteAclRule: (switchId: string, ruleId: string) =>
     api.delete(`/switches/${switchId}/acl/${ruleId}`),
-
-  // Port Isolation
-  setPortIsolation: (switchId: string, portIndex: number, enabled: boolean) =>
-    api.post(`/switches/${switchId}/ports/${portIndex}/isolation`, { enabled }),
 
   // Static Routes
   getStaticRoutes: (switchId: string) =>
@@ -241,10 +241,6 @@ export const switchesApi = {
   setPortLldp: (switchId: string, portIndex: number, enabled: boolean) =>
     api.post(`/switches/${switchId}/ports/${portIndex}/lldp`, { enabled }),
 
-  // Port Flow Control
-  setPortFlowControl: (switchId: string, portIndex: number, enabled: boolean, confirmSwitchOff = false) =>
-    api.post(`/switches/${switchId}/ports/${portIndex}/flow-control`, { enabled, ...(confirmSwitchOff ? { confirm_switch_off: true } : {}) }),
-
   // Port Speed/Duplex
   setPortSpeedDuplex: (switchId: string, portIndex: number, speed: string, duplex: string) =>
     api.post(`/switches/${switchId}/ports/${portIndex}/speed`, { speed, duplex }),
@@ -262,14 +258,6 @@ export const switchesApi = {
   // Connected Clients
   getClients: (switchId: string) =>
     api.get<SwitchClient[]>(`/switches/${switchId}/clients`),
-
-  // Bandwidth Control
-  setPortBandwidth: (switchId: string, portIndex: number, config: BandwidthControl) =>
-    api.post(`/switches/${switchId}/ports/${portIndex}/bandwidth`, config),
-
-  // Storm Control
-  setPortStormControl: (switchId: string, portIndex: number, config: StormControl) =>
-    api.post(`/switches/${switchId}/ports/${portIndex}/storm-control`, config),
 
   // PoE Schedules (via adapter/controller)
   getPoESchedules: (switchId: string) =>

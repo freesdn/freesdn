@@ -1165,8 +1165,10 @@ async def test_a_firewall_change_fw4_refuses_is_not_reported_as_done(tmp_path, m
     async def scenario(adapter: Any) -> None:
         box.refuse_load = True
         created = await adapter.create_firewall_rule(rule)
-        assert not created.success and created.error_code == "FIREWALL_NOT_LOADED", created
-        assert "saved on the router" in created.error
+        # Refused without the rule too: taken back, and the reason was there before.
+        assert not created.success and created.error_code == "CONFLICT", created
+        assert "took the change back" in created.error
+        assert rule["name"] not in [r.get("name") for r in box.config["firewall"].values()]
         restarted = await adapter.restart_service("firewall")
         assert not restarted.success and restarted.error_code == "FIREWALL_NOT_LOADED"
         handle = box.fw4_handle
@@ -1175,6 +1177,8 @@ async def test_a_firewall_change_fw4_refuses_is_not_reported_as_done(tmp_path, m
         restarted = await adapter.restart_service("firewall")
         assert restarted.success, restarted.error
         assert box.fw4_handle == handle + 1
+        created = await adapter.create_firewall_rule(rule)
+        assert created.success, created.error
         [row] = [
             r
             for r in (await adapter.get_firewall_rules()).data["rules"]

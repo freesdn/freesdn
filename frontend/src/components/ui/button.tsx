@@ -32,6 +32,41 @@ const buttonVariants = cva(
   }
 );
 
+/**
+ * A button that starts a change is switched off while it works, and the browser takes the keyboard focus from it: after
+ * "Save" the focus was nowhere. The button gets it back when it is on again, unless something else has had it meanwhile;
+ * the page stays where it was scrolled to.
+ *
+ * On the last page "Next" stays off for good: the focus goes to the button beside it that turns back.
+ */
+function useFocusBack(off: boolean, turnsPage: boolean) {
+  const own = React.useRef<HTMLButtonElement | null>(null);
+  const dropped = React.useRef(false);
+  React.useLayoutEffect(() => {
+    const el = own.current;
+    if (!el) return;
+    if (off) {
+      dropped.current = document.activeElement === el && el.matches(':focus-visible');
+      if (!dropped.current) return;
+      if (turnsPage) {
+        const pages = el.parentElement?.querySelectorAll<HTMLButtonElement>('button[data-turns-page]') ?? [];
+        const back = [...pages].find((button) => button !== el && !button.disabled);
+        if (back) {
+          dropped.current = false;
+          back.focus({ preventScroll: true });
+          return;
+        }
+      }
+      const movedOn = (e: FocusEvent) => { if (e.target !== el) dropped.current = false; };
+      document.addEventListener('focusin', movedOn);
+      return () => document.removeEventListener('focusin', movedOn);
+    }
+    if (dropped.current && (!document.activeElement || document.activeElement === document.body)) el.focus({ preventScroll: true });
+    dropped.current = false;
+  }, [off, turnsPage]);
+  return own;
+}
+
 export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
@@ -42,6 +77,8 @@ export interface ButtonProps
    * reader lost the button (every five seconds in a panel that reads by itself). A change takes `disabled`.
    */
   busy?: boolean;
+  /** "Previous" or "Next" of a list: when it is switched off at the end, the other one takes the keyboard focus. */
+  turnsPage?: boolean;
 }
 
 /**
@@ -49,14 +86,24 @@ export interface ButtonProps
  * sent the form. Button is `type="button"` unless told otherwise: a form's submit button says `type="submit"`.
  */
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, type, busy = false, onClick, ...props }, ref) => {
+  ({ className, variant, size, asChild = false, type, busy = false, turnsPage = false, onClick, ...props }, ref) => {
     const Comp = asChild ? Slot : 'button';
+    const own = useFocusBack(Boolean(props.disabled), turnsPage);
+    const both = React.useCallback(
+      (el: HTMLButtonElement | null) => {
+        own.current = el;
+        if (typeof ref === 'function') return ref(el);
+        if (ref) ref.current = el;
+      },
+      [own, ref]
+    );
     return (
       <Comp
         className={cn(buttonVariants({ variant, size, className }), busy && 'cursor-default opacity-50')}
-        ref={ref}
+        ref={both}
         type={asChild ? type : (type ?? 'button')}
         aria-busy={busy || undefined}
+        data-turns-page={turnsPage || undefined}
         onClick={busy ? (e: React.MouseEvent<HTMLButtonElement>) => e.preventDefault() : onClick}
         {...props}
       />

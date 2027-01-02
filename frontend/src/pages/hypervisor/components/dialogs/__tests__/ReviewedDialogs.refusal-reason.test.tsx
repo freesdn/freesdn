@@ -82,14 +82,16 @@ it('a refused certificate review says why and keeps what was pasted, to correct'
   vi.mocked(hypervisorApi.reviewCertificate).mockRejectedValue(refused());
   const user = userEvent.setup();
   renderWithProviders(<CertificateOperationDialog controllerId="controller" node="pve1" action="upload" onClose={vi.fn()} onTracked={vi.fn()} />);
-  await user.type(document.getElementById('certificate-pem')!, 'test-certificate');
+  const pasted = '-----BEGIN CERTIFICATE-----\ntest-certificate\n-----END CERTIFICATE-----';
+  await user.click(document.getElementById('certificate-pem')!);
+  await user.paste(pasted);
   await user.click(screen.getByRole('button', { name: 'Validate and review' }));
   expect(await screen.findByText(REASON)).toBeInTheDocument();
-  expect(document.getElementById('certificate-pem')).toHaveValue('test-certificate');
+  expect(document.getElementById('certificate-pem')).toHaveValue(pasted);
   await user.click(document.getElementById('certificate-overwrite')!);
   await user.click(screen.getByRole('button', { name: 'Validate and review' }));
   await waitFor(() => expect(hypervisorApi.reviewCertificate).toHaveBeenCalledTimes(2));
-  expect(vi.mocked(hypervisorApi.reviewCertificate).mock.calls[1][2]).toEqual(expect.objectContaining({ certificates: 'test-certificate', overwrite: true }));
+  expect(vi.mocked(hypervisorApi.reviewCertificate).mock.calls[1][2]).toEqual(expect.objectContaining({ certificates: pasted, overwrite: true }));
 });
 
 it('a refused upload review says why and lets another file be picked', async () => {

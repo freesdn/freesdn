@@ -17,8 +17,11 @@ from sqlalchemy.exc import DBAPIError
 
 import app.db
 from app.adapters.registry import adapter_registry
+from app.adapters.truenas.client import TrueNASLoginLimitError
+from app.adapters.unifi.exceptions import UniFiRateLimitError
 from app.api.v1.endpoints import controllers
 from app.core.dependencies import CurrentUser
+from app.core.login_backoff import LOGIN_LIMIT_WORDS
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller, Organization, Site, User
 from app.schemas.core import ControllerCreate
@@ -104,6 +107,10 @@ async def onboarding(monkeypatch):
                 await f.during_io()
             if f.outcome == "exception":
                 raise RuntimeError(MARKER)
+            if f.outcome == "no more logins":
+                raise TrueNASLoginLimitError
+            if f.outcome == "wait 120 seconds":
+                raise UniFiRateLimitError(LOGIN_LIMIT_WORDS, retry_after=120.0)
             return SimpleNamespace(success=f.outcome == "success", error=MARKER)
 
     def adapter(**kwargs):
@@ -326,6 +333,27 @@ async def test_unchanged_controller_records_current_result(onboarding, result, s
     actual, error = await outcome(f)
     assert actual == status and MARKER not in (error or "") + caplog.text
     assert f.publish.call_count == int(result == "success")
+
+
+async def test_a_console_that_takes_no_more_logins_is_not_marked_as_failed(onboarding):
+    """Added in the minute in which it takes no more logins (E1880): the status said
+    "error", and its devices were not looked for."""
+    f = onboarding
+    f.outcome = "no more logins"
+    await f.run()
+    actual, error = await outcome(f)
+    assert actual == "unknown"
+    assert "20 logins in a minute" in error
+    [look] = f.publish.call_args_list
+    assert look.kwargs["countdown"] == 90
+
+
+async def test_a_new_console_is_looked_at_once_its_own_wait_is_over(onboarding):
+    f = onboarding
+    f.outcome = "wait 120 seconds"
+    await f.run()
+    [look] = f.publish.call_args_list
+    assert look.kwargs["countdown"] == 150
 
 
 @pytest.mark.asyncio

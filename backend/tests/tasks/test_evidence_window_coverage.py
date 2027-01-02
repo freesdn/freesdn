@@ -136,7 +136,7 @@ async def test_a_clip_covering_the_window_is_sealed(db_session, evidence):
 async def test_the_hold_keeps_how_its_window_allowed_for_the_recorder_clock(
     db_session, evidence, monkeypatch
 ):
-    """Owner decision 2026-12-07: a window moved for the recorder's clock is never moved
+    """Project decision 2026-12-07: a window moved for the recorder's clock is never moved
     silently. The office NVR ran 809 s slow."""
     measured = datetime.now(UTC) - timedelta(seconds=5)
     monkeypatch.setattr(

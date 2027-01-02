@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select
@@ -20,6 +23,29 @@ from app.db.session import security_session_factory
 from app.models.core import TokenRevocation
 
 logger = logging.getLogger(__name__)
+
+
+_away: ContextVar[list[str] | None] = ContextVar("token_revocations_away", default=None)
+
+
+@contextmanager
+def noting_storage_failures() -> Iterator[list[str]]:
+    """Collects the lookups and claims of the block that failed because the storage did not
+    answer. They refuse the token like a revoked one, and only this tells "the sign-in is
+    over" from "the database is away for a moment". Asking the database afterwards does not:
+    it can be back by then (E1888)."""
+    seen: list[str] = []
+    token = _away.set(seen)
+    try:
+        yield seen
+    finally:
+        _away.reset(token)
+
+
+def _note(what: str, exc: Exception) -> None:
+    seen = _away.get()
+    if seen is not None and not isinstance(exc, ValueError):  # a malformed token stays one
+        seen.append(what)
 
 
 class TokenRevocationUnavailable(RuntimeError):
@@ -84,8 +110,9 @@ async def claim_token_jti(jti: str, exp: int | datetime) -> bool:
         # The INSERT or commit may have waited beyond the earlier expiry check.
         # Keep the committed tombstone even when this request is now too late.
         return won and expiry > datetime.now(UTC)
-    except Exception:
+    except Exception as exc:
         logger.exception("Durable token claim failed; refusing token reuse")
+        _note("claim", exc)
         return False
 
 
@@ -99,8 +126,9 @@ async def is_token_blacklisted(jti: str) -> bool:
                     select(TokenRevocation.jti_hash).where(TokenRevocation.jti_hash == identity)
                 )
             ).scalar_one_or_none() is not None
-    except Exception:
+    except Exception as exc:
         logger.exception("Durable token lookup failed; treating token as revoked")
+        _note("lookup", exc)
         return True
 
 

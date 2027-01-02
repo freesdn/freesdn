@@ -50,6 +50,7 @@ async def _fabric_storage_health_handler(ctx: Any) -> Any:
 
     from sqlalchemy import select
 
+    from app.adapters.truenas.client import TrueNASLoginLimitError
     from app.core.fabric.execution import OperationResult
     from app.models.core import Controller, Site
     from app.modules.storage.health import summarize_health
@@ -103,7 +104,10 @@ async def _fabric_storage_health_handler(ctx: Any) -> Any:
             # these is degraded" is not actionable without knowing which box.
             "vendor": ctrl.controller_type,
         }
-        reading = await read_controller_storage(ctrl)
+        try:
+            reading = await read_controller_storage(ctrl)
+        except TrueNASLoginLimitError:
+            reading = None
         if reading is None:
             # Unreachable, or a controller type no provider claims. Reported
             # rather than dropped -- an appliance silently missing from the

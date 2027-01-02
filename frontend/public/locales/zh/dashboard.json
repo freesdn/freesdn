@@ -16,7 +16,7 @@
   "stats": {
     "totalDevices": "设备总数",
     "onlineDevices": "在线设备",
-    "offlineDevices": "离线设备",
+    "offlineDevices": "离线",
     "activeAlerts": "活动告警",
     "criticalAlerts": "严重告警",
     "totalClients": "客户端总数",
@@ -147,7 +147,7 @@
       },
       "network-health": {
         "label": "网络健康",
-        "description": "延迟、吞吐量、丢包率和正常运行时间"
+        "description": "延迟、吞吐量、丢包率和可用率"
       },
       "top-cpu": {
         "label": "CPU 占用最高",

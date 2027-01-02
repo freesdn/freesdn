@@ -6,13 +6,13 @@
  * painted those checks red with an uptime of 0%.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import OverlayDiscoveryTab from '@/components/vpn/OverlayDiscoveryTab';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import VPNPage from '../VPNPage';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -89,7 +89,7 @@ it('gives no uptime when no check looked at the tunnel', async () => {
   const c = await card();
   await user.click(c.getByRole('button', { name: /Show health history|health/i }));
   await waitFor(() => expect(queryClient.getQueryData(['vpnHealthHistory', 'v1', 24])).toHaveLength(1));
-  await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  await turns();
   expect(c.getByText('Health history')).toBeInTheDocument();
   expect(c.queryByText('Uptime:', { exact: false, selector: 'span' })).not.toBeInTheDocument();
 });

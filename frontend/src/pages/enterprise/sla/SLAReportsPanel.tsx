@@ -19,7 +19,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ReadProblem } from "@/components/ui/empty-state";
 import { Label } from "@/components/ui/label";
+import { mailAddresses } from "@/lib/listText";
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { saveServerCsv } from '@/lib/csv';
+import { saveFile } from '@/lib/saveFile';
 import { useStepBack } from '@/hooks/useStepBack';
 import { formatDateTime } from '@/lib/formatLocale';
 
@@ -283,14 +286,8 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
     setDownloadError(null);
     try {
       const { data } = await slaReportsApi.download(report.id);
-      const url = URL.createObjectURL(data);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `sla-report-${report.id}.${data.type.includes("csv") ? "csv" : "pdf"}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (data.type.includes("csv")) await saveServerCsv(`sla-report-${report.id}.csv`, data);
+      else saveFile(`sla-report-${report.id}.pdf`, data);
     } catch (error) {
       setDownloadError(errorMessage(error, t("SLAReportsPanel.errors.fallback")));
     }
@@ -299,10 +296,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
     event.preventDefault();
     save.mutate({
       ...form,
-      recipients: recipients
-        .split(/[,;\n]/)
-        .map((v) => v.trim())
-        .filter(Boolean),
+      recipients: mailAddresses(recipients),
     });
   }
   // Each problem stands where it belongs: above the first card, one of the form far below was off the screen.

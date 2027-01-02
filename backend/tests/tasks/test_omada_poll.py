@@ -30,7 +30,9 @@ from app.tasks.omada_monitor import _omada_snapshot, _omada_transitions
 
 
 def _ctrl():
-    return SimpleNamespace(id=uuid.uuid4(), name="OmadaV2", host="192.168.1.250")
+    return SimpleNamespace(
+        id=uuid.uuid4(), name="OmadaV2", host="192.168.1.250", status="connected"
+    )
 
 
 def _types(evs) -> set[str]:
@@ -403,6 +405,7 @@ async def _poll(
 
     class _Turn:
         reason = "busy"
+        skip_kind = "busy"
 
         def __init__(self) -> None:
             self.skipped = skipped

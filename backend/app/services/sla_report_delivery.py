@@ -42,11 +42,13 @@ class ReportDeliveryError(ValueError):
 REFUSALS = {
     "delivery_epoch_required": (
         "Reports are not mailed on this server yet. Set SLA_REPORT_DELIVERY_EPOCH in the env "
-        "file to a new UUID (the command uuidgen makes one) and restart FreeSDN."
+        "file to a new UUID (the command uuidgen makes one), then run install.sh again or "
+        "docker compose up -d. A restart does not read the file."
     ),
     "https_frontend_origin_required": (
         "The mail holds a link to FreeSDN: set FRONTEND_URL in the env file to its https "
-        "address, without a path, and restart FreeSDN."
+        "address, without a path, then run install.sh again or docker compose up -d. A "
+        "restart does not read the file."
     ),
     "verified_smtp_provider_required": (
         "Choose an SMTP or Gmail SMTP provider of your organization that is switched on and "

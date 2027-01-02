@@ -41,7 +41,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.adapters.opnsense.client import ConfigRestorePoint, SourceNatModeError
+from app.adapters.opnsense.client import ConfigRestorePoint, NotInEffectError
 from app.adapters.validation import validate_id
 from app.core.url_secrets import reply_text
 from app.services.adapter_opnsense_firewall import (
@@ -259,7 +259,7 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
 
                     return await self._guarded_load(c.controller_id, _load, client)
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
-            except SourceNatModeError as exc:
+            except NotInEffectError as exc:
                 # Nothing was written: say why, not only the class name.
                 raise HTTPException(409, detail=reply_text(exc)) from exc
 

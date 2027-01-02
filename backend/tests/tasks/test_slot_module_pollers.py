@@ -21,6 +21,10 @@ import pytest
 from app.core.crypto import encrypt_credential
 from app.core.device_breaker import controller_key, phone_key
 from app.core.device_slot import device_slots, nvr_slot_key
+from app.db.models import ControllerStatus
+from app.tasks import sync as sync_tasks
+from tests.tasks.test_controller_health_recovery import _Controller, _row
+from tests.tasks.test_controller_health_recovery import env as env
 
 
 def _hold(key: str, holder: str = "another poller"):
@@ -29,12 +33,17 @@ def _hold(key: str, holder: str = "another poller"):
     return lease
 
 
+class _Rows(list):
+    def all(self):
+        return list(self)
+
+
 class _MonitorResult:
     def __init__(self, rows):
         self._rows = rows
 
     def scalars(self):
-        return SimpleNamespace(all=lambda: list(self._rows))
+        return _Rows(self._rows)
 
     def all(self):
         return []  # no organization has the module switched off
@@ -49,6 +58,7 @@ def test_the_omada_monitor_leaves_an_unreachable_controller_alone(monkeypatch):
         name="omada",
         host="192.0.2.50",
         connection_mode="local",
+        status="connected",
         site=SimpleNamespace(organization_id=uuid4()),
     )
 
@@ -79,6 +89,141 @@ def test_the_omada_monitor_leaves_an_unreachable_controller_alone(monkeypatch):
     assert len(built) == 2, "two failed cycles, then the breaker holds it off"
     assert [r["skipped"] for r in results] == [0, 0, 1, 1]
     assert controller_breaker.peek(controller_key(ctrl.id)) == "open"
+
+
+def _monitor(monkeypatch, which: str, ctrl, asked: list):
+    """One of the three monitors of controllers, whose device notes that it was asked."""
+    from app.modules import poll_gate
+    from app.modules.storage import providers
+    from app.services import adapter_proxmox_vm
+    from app.tasks import hypervisor, omada_monitor, storage
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def execute(self, _stmt):
+            return _MonitorResult([ctrl])
+
+        async def commit(self):
+            return None
+
+    async def _none_off(*_a, **_kw):
+        return set()
+
+    async def _org(*_a, **_kw):
+        return uuid4()
+
+    async def _nothing(*_a, **_kw):
+        asked.append(which)
+        raise httpx.ConnectTimeout("no answer")
+
+    monkeypatch.setattr(poll_gate, "orgs_with_module_disabled", _none_off)
+    monkeypatch.setattr(omada_monitor, "_forget_removed", lambda _kept: None)
+    monkeypatch.setattr(omada_monitor, "_build_omada_adapter", lambda _c: asked.append(which))
+    monkeypatch.setattr(providers, "read_controller_storage", _nothing)
+    monkeypatch.setattr(adapter_proxmox_vm, "build_proxmox_adapter", _nothing)
+    for module in (hypervisor, omada_monitor, storage):
+        monkeypatch.setattr(module, "CelerySessionLocal", _Session)
+    for module in (hypervisor, storage):
+        monkeypatch.setattr(module, "_org_for_controller", _org)
+        monkeypatch.setattr(module, "flag_modified", lambda *_a: None)
+    return {
+        "omada": omada_monitor._poll_omada_health,
+        "proxmox": hypervisor._poll_hypervisor_health,
+        "storage": storage._poll_storage_health,
+    }[which]
+
+
+def _controller_of(which: str, status: str = "connected") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid4(),
+        name=which,
+        host="192.0.2.51",
+        connection_mode="local",
+        config={},
+        controller_type=which,
+        status=status,
+        site=SimpleNamespace(organization_id=uuid4()),
+    )
+
+
+def _pause_is_over(controller_id) -> None:
+    """Two failed polls, and the pause after them has just ended."""
+    from app.core.device_breaker import controller_breaker
+
+    key = controller_key(controller_id)
+    for _ in range(controller_breaker.failure_threshold):
+        controller_breaker.record_failure(key, "ConnectTimeout")
+    state = controller_breaker.status(key)
+    controller_breaker._store(key, {**state, "opened_until": 1.0})
+    assert controller_breaker.peek(key) == "half_open"
+
+
+@pytest.mark.parametrize("which", ["omada", "proxmox", "storage"])
+def test_a_monitor_asks_no_controller_that_was_silent_before_the_health_check(monkeypatch, which):
+    """Only that check stores "unreachable" and "connected". With a monitor taking the one
+    probe after each pause, it did not come to its turn in 7 hours (E1886)."""
+    from app.core.device_breaker import controller_breaker
+
+    ctrl = _controller_of(which)
+    asked: list = []
+    monitor = _monitor(monkeypatch, which, ctrl, asked)
+    _pause_is_over(ctrl.id)
+    asyncio.run(monitor())
+    assert asked == []
+    assert controller_breaker.check(controller_key(ctrl.id)).probe
+
+
+@pytest.mark.parametrize(
+    ("which", "event"),
+    [
+        ("omada", "omada.event.controller_unreachable"),
+        ("proxmox", "hypervisor.controller.unreachable"),
+        ("storage", "storage.appliance.unreachable"),
+    ],
+)
+def test_a_monitor_announces_an_outage_the_health_check_found_first(monkeypatch, which, event):
+    """It asked no more until the controller was back, and its own event, the one that
+    automations use, was never sent (E1886)."""
+    from app.core import events
+
+    sent: list = []
+
+    class _Bus:
+        async def publish(self, ev, **_kw):
+            sent.append(str(getattr(ev, "event_type", ev)))
+
+    monkeypatch.setattr(events, "get_event_bus", _Bus)
+    ctrl = _controller_of(which)
+    asked: list = []
+    monitor = _monitor(monkeypatch, which, ctrl, asked)
+    _pause_is_over(ctrl.id)
+    asyncio.run(monitor())
+    assert sent == [], "the check has not found it silent: nothing is known"
+    ctrl.status = "unreachable"
+    for _ in range(3):
+        asyncio.run(monitor())
+    assert sent == [event], "once for one outage"
+    assert asked == []
+
+
+def test_the_health_check_comes_to_its_turn_beside_a_monitor(monkeypatch, env):  # noqa: F811
+    """One beat starts both, and the monitor had the box each time the pause was over."""
+    row = _row(ControllerStatus.CONNECTED, name="nas")
+    env([(row, lambda w: _Controller(w, fail=httpx.ConnectTimeout("no answer")))])
+    row.config = {}
+    monitor = _monitor(monkeypatch, "storage", row, [])
+    _pause_is_over(row.id)
+
+    async def one_tick():
+        await asyncio.gather(monitor(), sync_tasks._check_controller_health())
+
+    asyncio.run(one_tick())
+    assert row.status == ControllerStatus.UNREACHABLE
 
 
 def test_the_camera_health_poll_leaves_an_nvr_the_alert_ingest_is_reading(monkeypatch):

@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import SSOLoginButtons from '@/components/auth/SSOLoginButtons';
 import { ssoApi, type SSOProviderPublic } from '@/lib/ssoApi';
 import { useAuthStore } from '@/stores/authStore';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 
 const provider = (protocol: string) => ({ id: protocol, name: `Test ${protocol}`, slug: protocol, protocol }) as SSOProviderPublic;
 const providers = vi.spyOn(ssoApi, 'getPublicProviders');
@@ -100,7 +100,7 @@ describe('SSOLoginButtons', () => {
     providers.mockResolvedValue({ data: [provider('saml')] } as never);
     renderWithProviders(<SSOLoginButtons onError={vi.fn()} />);
     await waitFor(() => expect(providers).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turns();
     expect(screen.queryByText(/or continue with/i)).not.toBeInTheDocument();
   });
 });

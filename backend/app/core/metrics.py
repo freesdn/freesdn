@@ -458,7 +458,7 @@ def setup_metrics(app: FastAPI) -> None:
         async def metrics_endpoint_dev() -> Response:
             return await _render_metrics()
     # If ENABLE_METRICS is True but no token is set and ENVIRONMENT is not
-    # development, we fall through WITHOUT exposing /metrics at all (fail-closed,
-    # ) — no unauthenticated telemetry leak in production/staging. An
-    # operator who wants prod scraping sets FREESDN_METRICS_AUTH_TOKEN, which
-    # routes to the authenticated branch above; config.py logs a nudge meanwhile.
+    # development, we fall through WITHOUT exposing /metrics at all (fail-closed:
+    # no unauthenticated telemetry in production/staging). An operator who wants
+    # scraping there sets METRICS_AUTH_TOKEN, which routes to the authenticated
+    # branch above; config.py logs a nudge meanwhile.

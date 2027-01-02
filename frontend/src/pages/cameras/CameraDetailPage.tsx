@@ -72,6 +72,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { fileNamePart, fileNameTime, saveFile } from '@/lib/saveFile';
 import { camerasApi, evidenceApi, getApiErrorMessage, type EvidenceArchive } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import { EventFeedPanel } from '@/components/cameras/CameraEventAlerts';
@@ -84,6 +85,8 @@ import PTZToursPanel from '@/components/cameras/PTZToursPanel';
 import { useCameraControlPermissions, useMayChangeEvidence, useMayKeepEvidence, useMayReadEvidence } from '@/components/cameras/cameraPermissions';
 import { PtzPresetNotice } from '@/components/cameras/PtzPresetNotice';
 import { usePtzPad } from '@/components/cameras/usePtzPad';
+import { ptzOffers, type PtzControlsReport } from '@/components/cameras/ptzOffers';
+import { PtzSwitch } from '@/components/cameras/PtzSwitch';
 import CameraHealthPanel from '@/components/cameras/CameraHealthPanel';
 import { CameraClockCard } from '@/components/cameras/CameraClockCard';
 import { CameraAccessPanel } from '@/components/cameras/CameraAccessPanel';
@@ -102,10 +105,11 @@ import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { humanizeValue } from '@/lib/statusText';
 import { Checkbox } from '@/components/ui/checkbox';
 import type { ImageSettingsResponse } from '@/lib/api/cameras';
-import { toLocalInput } from '@/lib/localInput';
+import { LocalTimeInput } from '@/components/ui/local-time-input';
+import { TimeZoneNote } from '@/components/ui/time-zone-note';
 import { IMAGE_LEVELS, WDR_MODES, changedImageSettings, type ImageLevel, type WdrMode } from './imageLevels';
 import { CameraNotOffered } from '@/components/cameras/CameraNotOffered';
-import { isNotSupportedError, pollUntilFinal } from '@/lib/api/liveRead';
+import { isAccessGone, isNotSupportedError, pollUntilFinal } from '@/lib/api/liveRead';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -125,6 +129,7 @@ interface CameraDetail {
   status: 'online' | 'offline' | 'recording' | 'error' | 'unknown';
   is_recording: boolean;
   has_ptz: boolean;
+  ptz_controls?: PtzControlsReport;
   has_audio: boolean;
   has_two_way_audio: boolean;
   has_ir: boolean;
@@ -287,7 +292,7 @@ export default function CameraDetailPage() {
 
   // ── Error / Not Found ──────────────────────────────────
   // Only a 404 means it does not exist; any other failure is a load error with a retry.
-  if (isError && !camera && !isNotFoundError(error)) {
+  if (isError && (!camera || isAccessGone(error)) && !isNotFoundError(error)) {
     return <ErrorState error={error} onRetry={() => void refetch()} back={{ label: t('CameraDetailPage.notFound.backToCameras'), to: '/cameras' }} />;
   }
 
@@ -576,7 +581,9 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <CapabilityRow label={t('CameraDetailPage.overview.capabilities.ptz')} enabled={camera.has_ptz} />
+            {mayManage
+              ? <PtzSwitch cameraId={camera.id} on={camera.has_ptz} />
+              : <CapabilityRow label={t('CameraDetailPage.overview.capabilities.ptz')} enabled={camera.has_ptz} />}
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.audio')} enabled={camera.has_audio} />
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.twoWayAudio')} enabled={camera.has_two_way_audio} />
             <CapabilityRow label={t('CameraDetailPage.overview.capabilities.infrared')} enabled={camera.has_ir} />
@@ -872,15 +879,7 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
     try {
       setIsSnapshotSaving(true);
       const res = await camerasApi.getSnapshot(camera.id);
-      const blob = res.data as Blob;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${camera.name.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}.jpg`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      saveFile(`${fileNamePart(camera.name, 'camera')}_${fileNameTime()}.jpg`, res.data as Blob);
     } catch (err) {
       toast({ title: t('CameraLiveViewModal.snapshotFailed', { ns: 'common' }), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
@@ -1043,13 +1042,14 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
   // Read-only mode refuses moves and presets; Stop still goes through, so it only needs the permission.
   const canMove = isOnline && canPtz && !liveBlocked;
   const canStop = isOnline && canPtz;
+  const offers = ptzOffers(camera);
 
   // Fetch presets
   const { data: presetsRes, isLoading: presetsLoading, isError: presetsFailed, error: presetsError, refetch: refetchPresets } = useQuery({
     queryKey: ['camera-ptz-presets', camera.id],
     queryFn: () => camerasApi.getPTZPresets(camera.id),
     // The read needs cameras.ptz too: a viewer would only get a refusal.
-    enabled: isOnline && camera.has_ptz && canPtz,
+    enabled: isOnline && camera.has_ptz && offers.presets && canPtz,
   });
 
   const presets: PTZPreset[] = presetsRes?.data?.items || [];
@@ -1082,14 +1082,15 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-6">
-            {!canPtz && (
+            {!canPtz && !offers.none && (
               <p className="text-xs text-muted-foreground">{t('CameraPermissions.needsPtz', { ns: 'common' })}</p>
             )}
-            {canPtz && liveBlocked && (
+            {canPtz && liveBlocked && !offers.none && (
               <p role="status" className="text-xs text-muted-foreground">{t('CameraPermissions.readOnlyLive', { ns: 'common' })}</p>
             )}
+            {offers.none && <p className="text-sm text-muted-foreground">{t('CameraLiveViewModal.ptz.none', { ns: 'common' })}</p>}
             {/* Direction pad: always three columns, it is a compass */}
-            <div className="flex justify-center">
+            {offers.panTilt && <div className="flex justify-center">
               <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('CameraDetailPage.ptz.control')}>
                 <div />
                 <Button
@@ -1146,10 +1147,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 </Button>
                 <div />
               </div>
-            </div>
+            </div>}
 
             {/* Zoom */}
-            <div className="flex items-center justify-center gap-3">
+            {offers.zoom && <div className="flex items-center justify-center gap-3">
               <Button
                 variant="outline"
                 size="icon"
@@ -1171,12 +1172,20 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
               >
                 <ZoomIn className="h-5 w-5" />
               </Button>
-            </div>
+            </div>}
 
-            <Separator />
+            {/* Without the arrows their middle, Stop, is missing too. */}
+            {!offers.panTilt && !offers.none && <div className="flex justify-center">
+              <Button variant="secondary" size="sm" className="gap-1.5" disabled={!canStop} onClick={stop}>
+                <Square className="h-3.5 w-3.5" />
+                {t('PTZToursPanel.actions.stop', { ns: 'common' })}
+              </Button>
+            </div>}
+
+            {!offers.none && <Separator />}
 
             {/* Speed slider */}
-            <div className="space-y-2">
+            {!offers.none && <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label className="text-sm">{t('CameraDetailPage.ptz.speed')}</Label>
                 <span className="text-sm text-muted-foreground font-mono">{formatPercent(speed)}</span>
@@ -1189,12 +1198,12 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 step={1}
                 onValueChange={([v]) => setSpeed(v)}
               />
-            </div>
+            </div>}
           </CardContent>
         </Card>
 
         {/* Presets: read and used with cameras.ptz only */}
-        {canPtz && <Card>
+        {canPtz && offers.presets && <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <Home className="h-4 w-4" />
@@ -1232,7 +1241,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
         </Card>}
 
         {/* PTZ Tours: read with cameras.ptz, like the presets */}
-        {canPtz && <PTZToursPanel cameraId={camera.id} isOnline={isOnline} />}
+        {canPtz && offers.presets && <PTZToursPanel cameraId={camera.id} isOnline={isOnline} />}
       </div>
     </div>
   );
@@ -1547,8 +1556,8 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const [endDate, setEndDate] = useState('');
 
   // Export clip state
-  const [exportStart, setExportStart] = useState('');
-  const [exportEnd, setExportEnd] = useState('');
+  const [exportStart, setExportStart] = useState<number | null>(null);
+  const [exportEnd, setExportEnd] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState(false);
@@ -1569,8 +1578,8 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
     mutationFn: () =>
       evidenceApi.create({
         camera_id: camera.id,
-        start_time: new Date(exportStart).toISOString(),
-        end_time: new Date(exportEnd).toISOString(),
+        start_time: new Date(exportStart ?? NaN).toISOString(),
+        end_time: new Date(exportEnd ?? NaN).toISOString(),
         watermark: exportWatermark,
       }),
     onSuccess: () => {
@@ -1641,19 +1650,21 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
   // Pre-fill export range from a recording row
   const prefillExport = useCallback((rec: any) => {
     if (rec.start_time) {
-      const start = new Date(rec.start_time);
-      setExportStart(toLocalInput(start));
+      // The exact borders. As texts of a field they lost their seconds: a clip within one minute could not be exported,
+      // every other one missed its last seconds.
+      const start = new Date(rec.start_time).getTime();
+      setExportStart(start);
       if (rec.end_time) {
-        setExportEnd(toLocalInput(rec.end_time));
+        setExportEnd(new Date(rec.end_time).getTime());
       } else if (rec.duration) {
-        setExportEnd(toLocalInput(start.getTime() + rec.duration * 1000));
+        setExportEnd(start + rec.duration * 1000);
       }
     }
   }, []);
 
   // Export handler · downloads clip as .mp4
   const handleExport = useCallback(async () => {
-    if (!exportStart || !exportEnd) return;
+    if (exportStart === null || exportEnd === null) return;
     setExporting(true);
     setExportError(null);
     setExportSuccess(false);
@@ -1680,15 +1691,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
 
       // Download blob as file
       const blob = resp.data instanceof Blob ? resp.data : new Blob([resp.data]);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const ts = exportStart.replace(/[:.]/g, '-');
-      a.download = `${camera.name.replace(/\s+/g, '_')}_${ts}.mp4`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      saveFile(`${fileNamePart(camera.name, 'camera')}_${fileNameTime(exportStart)}.mp4`, blob);
       setExportSuccess(true);
       clearTimeout(exportSuccessTimerRef.current);
       exportSuccessTimerRef.current = setTimeout(() => setExportSuccess(false), 5000);
@@ -1711,22 +1714,22 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-wrap items-start gap-3">
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">{t('CameraDetailPage.recordings.exportClip.start')}</label>
-              <Input aria-label={t('CameraDetailPage.recordings.exportClip.start')}
-                type="datetime-local"
+              <LocalTimeInput aria-label={t('CameraDetailPage.recordings.exportClip.start')}
+                seconds
                 value={exportStart}
-                onChange={(e) => { setExportStart(e.target.value); setExportError(null); }}
+                onChange={(ms) => { setExportStart(ms); setExportError(null); }}
                 className="h-9 text-xs w-52"
               />
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground">{t('CameraDetailPage.recordings.exportClip.end')}</label>
-              <Input aria-label={t('CameraDetailPage.recordings.exportClip.end')}
-                type="datetime-local"
+              <LocalTimeInput aria-label={t('CameraDetailPage.recordings.exportClip.end')}
+                seconds
                 value={exportEnd}
-                onChange={(e) => { setExportEnd(e.target.value); setExportError(null); }}
+                onChange={(ms) => { setExportEnd(ms); setExportError(null); }}
                 className="h-9 text-xs w-52"
               />
             </div>
@@ -1734,7 +1737,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
               size="sm"
               disabled={!mayExport || !exportStart || !exportEnd || exporting}
               onClick={handleExport}
-              className="gap-1.5"
+              className="gap-1.5 sm:mt-5"
             >
               {exporting ? (
                 <>
@@ -1753,13 +1756,13 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
               variant="outline"
               disabled={!mayChangeEvidence('write', camera.site_id) || !exportStart || !exportEnd || holdMut.isPending}
               onClick={() => holdMut.mutate()}
-              className="gap-1.5"
+              className="gap-1.5 sm:mt-5"
               title={t('CameraDetailPage.recordings.evidence.holdHint')}
             >
               {holdMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
               {t('CameraDetailPage.recordings.evidence.hold')}
             </Button>
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+            <label className="flex min-h-9 items-center gap-1.5 text-xs sm:mt-5 text-muted-foreground cursor-pointer select-none">
               <Checkbox
                 checked={exportWatermark}
                 onCheckedChange={(v) => setExportWatermark(v === true)}
@@ -1767,7 +1770,8 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
               {t('CameraDetailPage.recordings.exportClip.watermark')}
             </label>
           </div>
-          <p className="text-[11px] text-muted-foreground mt-2">
+          <TimeZoneNote className="mt-2" />
+          <p className="text-[11px] text-muted-foreground mt-1">
             {t('CameraDetailPage.recordings.exportClip.custodyHint')}
           </p>
           {exportError && (
@@ -1779,10 +1783,9 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
           {exportStart && exportEnd && !exportError && (
             <p className="text-xs text-muted-foreground mt-2">
               {t('CameraDetailPage.recordings.exportClip.duration')}: {(() => {
-                const diffMs = new Date(exportEnd).getTime() - new Date(exportStart).getTime();
+                const diffMs = exportEnd - exportStart;
                 if (diffMs <= 0) return '-';
-                const mins = Math.round(diffMs / 60000);
-                return formatSpan(mins * 60);
+                return formatSpan(diffMs < 60_000 ? Math.ceil(diffMs / 1000) : Math.round(diffMs / 60_000) * 60);
               })()}
               {' '}{t('CameraDetailPage.recordings.exportClip.maxHours')}
             </p>

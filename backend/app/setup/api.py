@@ -16,15 +16,15 @@ from typing import Annotated, Any
 from fastapi import (
     APIRouter,
     Depends,
-    File,
-    Form,
     HTTPException,
     Query,
     Request,
-    UploadFile,
     status,
 )
+from pydantic import BaseModel, Field
 
+from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES
+from app.core.upload_form import file_and_fields, form_schema, read_upload_form
 from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
@@ -196,14 +196,24 @@ async def get_setup_status(
 # ===========================================================================
 
 
+class _VaultFields(BaseModel):
+    """The form's fields besides the backup file."""
+
+    passphrase: str = Field(min_length=1)
+    org_name: str | None = None
+
+
 @router.post(
     "/restore",
     summary="First-install restore: rebuild this instance from a .fsdnvault full backup",
+    openapi_extra=form_schema(
+        required=("file", "passphrase"),
+        passphrase={"type": "string", "minLength": 1},
+        org_name={"type": "string"},
+    ),
 )
 async def restore_from_vault(
-    file: UploadFile = File(...),
-    passphrase: str = Form(...),
-    org_name: str | None = Form(None),
+    request: Request,
     service: SetupService = Depends(require_setup_incomplete),
 ) -> dict[str, Any]:
     """Restore a fresh install from an uploaded secure (``.fsdnvault``) backup.
@@ -216,11 +226,22 @@ async def restore_from_vault(
     instance). The restored ``super_admin`` makes setup complete and the operator's
     old login works.
     """
-    # Bound the upload (a config + secrets archive is small — tens of KB to a few MB).
-    raw = await file.read(64 * 1024 * 1024 + 1)
-    if len(raw) > 64 * 1024 * 1024:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "backup file too large")
+    # The setup is open and its code is right: only now is the file read (E1910). A slow
+    # upload does not hold the transaction of that check.
+    await service.db.rollback()
+    form = await read_upload_form(request, None, limit=MAX_BACKUP_IMPORT_BYTES)
+    try:
+        file, fields = file_and_fields(form, _VaultFields)
+        raw = await file.read()
+    finally:
+        # The temp directory of the container is memory: free it before the decryption.
+        await form.close()
+    return await _rebuild_from_vault(raw, fields.passphrase, fields.org_name or None, service)
 
+
+async def _rebuild_from_vault(
+    raw: bytes, passphrase: str, org_name: str | None, service: SetupService
+) -> dict[str, Any]:
     from app.services.backup import (
         BackupRecoveryError,
         BackupService,

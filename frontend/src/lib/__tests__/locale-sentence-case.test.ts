@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * English UI text is in sentence case (owner decision, 2026-12-06): "Add gateway", "Last seen", "API key". Only page
+ * English UI text is in sentence case (project decision, 2026-12-06): "Add gateway", "Last seen", "API key". Only page
  * titles, the sidebar's page names and product names keep their capitals ("Firewall Gateways", "Agent Releases",
  * "Celery Beat"). The labels were split almost evenly, sometimes on one page ("All Sites" beside "All statuses"), and
  * 3,023 strings were converted in one pass.

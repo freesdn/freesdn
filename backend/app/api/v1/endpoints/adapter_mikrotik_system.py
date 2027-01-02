@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints.staging_guards import assert_may_stage_firmware
 from app.core.dependencies import CurrentUser, require_min_role, require_permissions
+from app.core.device_slot import changed_since
 from app.db.session import get_session
 from app.schemas.gateway_mikrotik import (
     MikroTikBackupFile,
@@ -72,7 +73,8 @@ router = APIRouter(
 # site got the list (E260).
 _PAGINATE_CACHE_MAX = 256
 _PAGINATE_CACHE_TTL = 30.0  # seconds
-_paginate_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+#: Until when it is kept, when it was read (Unix time), and the answer.
+_paginate_cache: dict[tuple[str, str, str, str], tuple[float, float, dict[str, Any]]] = {}
 
 
 def _paginate_cache_key(
@@ -96,6 +98,7 @@ async def _paginate_cached(
     fetch: Any,
     limit: int,
     offset: int,
+    ctrl: Any = None,
 ) -> dict[str, Any]:
     """Page-flip-friendly variant of the original ``_paginate``.
 
@@ -106,13 +109,15 @@ async def _paginate_cached(
 
     ``fetch`` is an awaitable that returns the full ``{items: [...]}``
     response shape — same as the original ``_paginate`` consumed.
+
+    ``ctrl``, the router: what was read before the last change of it is not served.
     """
     now = time.monotonic()
     key = _paginate_cache_key(organization_id, controller_id, endpoint_key, query_hash)
     cached = _paginate_cache.get(key)
     if cached is not None:
-        expires_at, response = cached
-        if expires_at > now:
+        expires_at, read_at, response = cached
+        if expires_at > now and not (ctrl and await changed_since(ctrl, read_at)):
             items = response.get("items") or []
             total = len(items)
             return {
@@ -122,17 +127,18 @@ async def _paginate_cached(
                 "offset": offset,
                 "total": total,
             }
-        # TTL expired — drop the stale entry below.
+        # TTL expired, or changed since: drop the stale entry below.
         _paginate_cache.pop(key, None)
 
     # Miss / expired: fetch fresh.
+    read_at = time.time()
     response = await fetch()
     # Bounded cache size — evict the oldest 25% when full.
     if len(_paginate_cache) >= _PAGINATE_CACHE_MAX:
         cutoff = sorted(_paginate_cache.items(), key=lambda kv: kv[1][0])
         for stale_key, _ in cutoff[: _PAGINATE_CACHE_MAX // 4]:
             _paginate_cache.pop(stale_key, None)
-    _paginate_cache[key] = (now + _PAGINATE_CACHE_TTL, response)
+    _paginate_cache[key] = (now + _PAGINATE_CACHE_TTL, read_at, response)
 
     items = response.get("items") or []
     total = len(items)
@@ -200,7 +206,7 @@ async def list_services(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -215,6 +221,7 @@ async def list_services(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -227,7 +234,7 @@ async def list_files(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -242,6 +249,7 @@ async def list_files(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -254,7 +262,7 @@ async def list_logs(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -269,6 +277,7 @@ async def list_logs(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -281,7 +290,7 @@ async def list_switch_chips(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -296,6 +305,7 @@ async def list_switch_chips(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -308,7 +318,7 @@ async def list_switch_ports(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -323,6 +333,7 @@ async def list_switch_ports(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -335,7 +346,7 @@ async def list_switch_vlans(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -350,6 +361,7 @@ async def list_switch_vlans(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -362,7 +374,7 @@ async def list_switch_rules(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -377,6 +389,7 @@ async def list_switch_rules(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 

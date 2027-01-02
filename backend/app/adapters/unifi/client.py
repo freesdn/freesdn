@@ -40,13 +40,14 @@ other reference adapter:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from math import ceil, isfinite
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -80,6 +81,7 @@ from app.adapters.unifi.exceptions import (
     UniFiUnsettledWriteError,
 )
 from app.core.http_client import build_async_client
+from app.core.task_time_limit import in_a_workers_task
 from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
@@ -151,6 +153,14 @@ def _retry_after(header: str | None) -> float | None:
     return seconds if isfinite(seconds) else None
 
 
+def _classic_login_refused(status: int, payload: Any) -> bool:
+    """Whether the classic login says that the user name or the password is wrong: 400 with
+    ``api.err.Invalid``, where UniFi OS answers 401 or 403. Any other 400 stays an address
+    that is none of this login."""
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    return status == 400 and isinstance(meta, dict) and meta.get("msg") == "api.err.Invalid"
+
+
 def _has_no_unifi_os(status: int, payload: Any) -> bool:
     """Whether this answer to a UniFi OS login comes from a Network application without
     UniFi OS (self-hosted, seen on 10.6.109).
@@ -182,6 +192,47 @@ def _norm_login_response(payload: Any) -> bool:
         return True
     # UniFi OS — presence of a unique_id is the strongest signal.
     return bool(payload.get("unique_id") or payload.get("id"))
+
+
+class _KeptSession(NamedTuple):
+    cookies: list[tuple[str, str]]
+    csrf_token: str | None
+    is_unifi_os: bool
+    base_url: str
+    verify_ssl: bool
+    used_at: float
+
+    async def log_out(self) -> None:
+        """End it on the console. Best effort: an ended one, or no answer, is no matter."""
+        with contextlib.suppress(Exception):
+            async with build_async_client(
+                base_url=self.base_url, verify=self.verify_ssl, timeout=3.0
+            ) as client:
+                for name, value in self.cookies:
+                    client.cookies.set(name, value)
+                await client.post(
+                    "/api/auth/logout" if self.is_unifi_os else "/api/logout",
+                    headers={"X-CSRF-Token": self.csrf_token} if self.csrf_token else None,
+                )
+
+
+#: The session a worker process goes on with in its next task, by login. A UniFi OS console
+#: takes five logins a minute, all of them together, and the polls that start in the same
+#: minute each sent one, so the last ones were refused. In this process's memory on purpose:
+#: a session cookie is a credential and is never written to Valkey (as for Omada,
+#: ``tasks/sync.py``).
+_KEPT_SESSIONS: dict[str, _KeptSession] = {}
+#: How long a session nobody used stays open, in seconds: its console was removed, or got
+#: another address or login. The polls of a console come every few minutes.
+_KEPT_UNUSED_FOR = 30 * 60.0
+
+
+async def end_kept_sessions(unused_for: float = 0.0) -> None:
+    """Log out what this worker process kept and did not use for so long; all of it as the
+    process ends. A UniFi OS session outlives it by hours."""
+    before = time.monotonic() - unused_for
+    old = [key for key, kept in _KEPT_SESSIONS.items() if kept.used_at <= before]
+    await asyncio.gather(*(_KEPT_SESSIONS.pop(key).log_out() for key in old))
 
 
 class UniFiClient:
@@ -221,6 +272,7 @@ class UniFiClient:
         self._explicit_os_mode: bool | None = is_unifi_os
         self.is_unifi_os: bool = bool(is_unifi_os) if is_unifi_os is not None else False
         self._timeout = timeout
+        self._verify_ssl = verify_ssl
 
         scheme = "https" if use_ssl else "http"
         # The name is looked up at each new connection by the shared client, which connects
@@ -260,6 +312,7 @@ class UniFiClient:
         )
         self._authenticated = False
         self._csrf_token: str | None = None
+        self._went_on_with: _KeptSession | None = None
         # Lock so two concurrent calls don't race to re-login during
         # session expiry recovery (would also race the CSRF token).
         self._auth_lock = asyncio.Lock()
@@ -279,6 +332,8 @@ class UniFiClient:
         # while it ran took it for one before its own time and sent the credentials
         # again after it failed (12-17 evening logic review, Medium).
         self._login_tries = 0
+        #: What the login pages tried last answered (HTTP status).
+        self._login_answers: list[int] = []
         # Entered around a 401 re-login: raises when the controller's saved settings
         # are no longer the ones this session logged in with, and keeps a save off
         # until the login is over, so a request past the helper's checks never sends
@@ -390,7 +445,101 @@ class UniFiClient:
             # the single source of truth for session liveness.
             if self._authenticated:
                 return True
+            if not force and await self._go_on_with_the_kept_session():
+                return True
             return await self._guarded_login(force=force)
+
+    async def _go_on_with_the_kept_session(self) -> bool:
+        """Take the session the last task of this worker process left open (``_KEPT_SESSIONS``),
+        when the console says that it still holds. Asked first: a write is not sent again
+        after a 401, so an ended session must be known before one. Nothing kept, an ended
+        session or any other answer means a login."""
+        from app.core.login_backoff import in_operator_login_test
+
+        if not in_a_workers_task() or in_operator_login_test():
+            return False
+        key = self._login_backoff_key()
+        kept = _KEPT_SESSIONS.get(key)
+        if kept is None or self._explicit_os_mode not in (None, kept.is_unifi_os):
+            return False
+        prefix = "/proxy/network" if kept.is_unifi_os else ""
+        try:
+            for name, value in kept.cookies:
+                self._client.cookies.set(name, value)
+            resp = await self._client.get(f"{prefix}/api/self")
+        except httpx.HTTPError as exc:
+            # No answer says nothing about the session: it stays kept for the next task.
+            raise self._no_answer(exc) from exc
+        if resp.status_code != 200:
+            self._client.cookies.clear()
+            _KEPT_SESSIONS.pop(key, None)
+            if resp.status_code not in (401, 403):
+                await kept.log_out()  # not said to be ended: it would stay open
+            return False
+        # In use from now on, so another client that closes meanwhile does not end it as old.
+        kept = _KEPT_SESSIONS[key] = kept._replace(used_at=time.monotonic())
+        self._went_on_with = kept
+        self.is_unifi_os = kept.is_unifi_os
+        self._csrf_token = resp.headers.get("x-csrf-token") or kept.csrf_token
+        self._authenticated = True
+        self._auth_generation += 1
+        self._breaker.record_success()
+        return True
+
+    def _no_answer(self, exc: httpx.HTTPError) -> AdapterConnectionError | AdapterTimeoutError:
+        """The error of a request the console did not answer, counted by the breaker."""
+        self._breaker.record_failure()
+        if isinstance(exc, httpx.TimeoutException):
+            return AdapterTimeoutError(
+                f"UniFi request timed out after {self._timeout}s",
+                adapter_id="unifi",
+                timeout=self._timeout,
+            )
+        why = str(exc) or type(exc).__name__  # some have no text of their own
+        return AdapterConnectionError(f"UniFi request network error: {why}", adapter_id="unifi")
+
+    async def ask_without_a_login(self) -> None:
+        """One read that needs no login: any answer will do, none raises. While the wait
+        after a login limit is remembered no login is sent, for up to 15 minutes, and a
+        console that went down meanwhile stayed "connected" (E1884). One that is away loses
+        that wait, so the first check after it is back logs in."""
+        from app.core.login_backoff import login_backoff
+
+        try:
+            await self._client.get(f"{self._api_prefix}/api/self")
+        except httpx.HTTPError as exc:
+            await login_backoff.aforget_limit(self._login_backoff_key())
+            raise self._no_answer(exc) from exc
+
+    async def _the_session_holds(self) -> bool:
+        """Whether the console still knows this session, asked after a refused read."""
+        try:
+            resp = await self._client.get(f"{self._api_prefix}/api/self")
+        except httpx.HTTPError:
+            return False
+        return resp.status_code == 200
+
+    def _keep_the_session(self) -> bool:
+        """Leave the session open for the next task of this worker process, not logged out.
+        One is enough: a second login of this process is logged out as it closes."""
+        if not self._authenticated or not in_a_workers_task():
+            return False
+        key = self._login_backoff_key()
+        cookies = [(c.name, c.value or "") for c in self._client.cookies.jar]
+        kept = _KEPT_SESSIONS.get(key)
+        if not cookies or not (kept is None or kept is self._went_on_with or kept[0] == cookies):
+            return False
+        _KEPT_SESSIONS[key] = _KeptSession(
+            cookies,
+            self._csrf_token,
+            self.is_unifi_os,
+            self.base_url,
+            self._verify_ssl,
+            time.monotonic(),
+        )
+        self._authenticated = False
+        self._csrf_token = None
+        return True
 
     def _login_backoff_key(self) -> str:
         from app.core.login_backoff import login_key
@@ -433,7 +582,16 @@ class UniFiClient:
         # The store's calls run off the event loop (row 126); a login ending in a
         # cancellation or the like hands its release over without waiting.
         try:
+            self._login_answers.clear()
             ok = await self._do_login()
+            if not ok and set(self._login_answers) == {404}:
+                # Told as a refused login, it sent people to look at a password that was
+                # right (E1793).
+                raise UniFiConnectionError(
+                    f"No UniFi console answers at {self.base_url}: it has no UniFi login "
+                    "page. Check the address and the port.",
+                    adapter_id="unifi",
+                )
         except UniFiAuthError:
             await login_backoff.arefused(key)
             raise
@@ -548,12 +706,13 @@ class UniFiClient:
         except httpx.HTTPError as exc:
             self._breaker.record_failure()
             raise AdapterConnectionError(
-                f"UniFi login network error: {exc}",
+                f"UniFi login network error: {str(exc) or type(exc).__name__}",
                 adapter_id="unifi",
             ) from exc
 
+        self._login_answers.append(resp.status_code)
         if resp.status_code in (401, 403):
-            # Credentials rejected — definitive failure, breaker
+            # Credentials rejected: definitive failure, breaker
             # stays closed (this is an app-layer 4xx not a
             # transport-layer outage).
             try:
@@ -567,6 +726,19 @@ class UniFiClient:
                 f"{body.get('meta', {}).get('msg') or resp.text[:200]}",
                 adapter_id="unifi",
             )
+
+        if resp.status_code == 400 and not udm:
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+            if _classic_login_refused(resp.status_code, body):
+                # Told as "no such login", it was sent again with every poll, and the page
+                # did not say that the login was the reason (E1829).
+                raise UniFiAuthError(
+                    f"UniFi credentials rejected by {self.base_url}: api.err.Invalid",
+                    adapter_id="unifi",
+                )
 
         if resp.status_code in (404, 400):
             # Wrong API generation — caller will retry with the
@@ -638,9 +810,14 @@ class UniFiClient:
         Idempotent — safe to call multiple times. Matches the
         ``httpx.AsyncClient.aclose`` naming so resource hygiene
         looks the same across every reference adapter.
+
+        In a worker's task the session stays open for the next one (``_KEPT_SESSIONS``).
         """
         try:
-            await self.logout()
+            if self._keep_the_session():
+                await end_kept_sessions(_KEPT_UNUSED_FOR)
+            else:
+                await self.logout()
         finally:
             try:
                 await self._client.aclose()
@@ -709,6 +886,12 @@ class UniFiClient:
                 "ADAPTER_READ_ONLY=false to permit direct live writes.",
             )
 
+        # The HTTP client takes dot segments out, and "?" and "#" end the path: it then
+        # names another resource, or the whole collection (E1916).
+        named, more, _ = path.partition("?")
+        if not {".", ".."}.isdisjoint(named.split("/")) or "#" in path or (more and writes):
+            raise UniFiAPIError(f"unsafe UniFi API path: {path!r}")
+
         if not self._breaker.allow_request():
             raise UniFiConnectionError(
                 f"UniFi circuit breaker OPEN for {self.base_url}",
@@ -749,7 +932,7 @@ class UniFiClient:
         except httpx.HTTPError as exc:
             self._breaker.record_failure()
             raise AdapterConnectionError(
-                f"UniFi request network error: {exc}",
+                f"UniFi request network error: {str(exc) or type(exc).__name__}",
                 adapter_id="unifi",
             ) from exc
 
@@ -765,6 +948,21 @@ class UniFiClient:
             elapsed_ms,
         )
 
+        if (
+            resp.status_code == 403
+            and method.upper() == "GET"
+            and self._auth_generation == session_gen
+            and await self._the_session_holds()
+        ):
+            # This account may not read it: each poll logged in again for the same answer,
+            # and a console takes five logins a minute (E1884). A POST goes on below, also
+            # one that only reads: its refusal can be about the session's CSRF token.
+            raise UniFiAuthError(
+                f"UniFi refused {method} {path}: HTTP 403. The login is right, but this "
+                "account has no permission for it.",
+                adapter_id="unifi",
+            )
+
         if resp.status_code in (401, 403):
             # Session expired — try to recover once.
             if _retried_auth >= _AUTH_RETRY_LIMIT:
@@ -777,6 +975,8 @@ class UniFiClient:
                 "UniFi session expired (%s) — re-authenticating",
                 resp.status_code,
             )
+            if in_a_workers_task():
+                _KEPT_SESSIONS.pop(self._login_backoff_key(), None)  # it was that one
             # Serialize re-auth: the adapter pool hands the SAME client to many
             # concurrent requests, so a session expiry yields a burst of 401s.
             # Without the lock each would call _do_login() in parallel, hammering
@@ -1078,17 +1278,17 @@ class UniFiClient:
         """The site's recent alarms.
 
         Classic controllers (7.x and earlier) serve ``/stat/alarm``; Network 10.x serves
-        ``/list/alarm`` (seen on a UCG Fiber, 10.4.57). Network 11 (the lab's 11.1.61)
-        answers ``api.err.InvalidObject`` to ``/list/alarm`` and 404 to ``/stat/alarm``: its
-        alarms are the System Log's Critical list, a POST query over a time window.
+        ``/list/alarm`` (seen on a UCG Fiber, 10.4.57), also without UniFi OS (E1830).
+        Network 11 (the lab's 11.1.61) answers ``api.err.InvalidObject`` to ``/list/alarm``
+        and 404 to ``/stat/alarm``: its alarms are the System Log's Critical list, a POST
+        query over a time window.
         """
-        if not self.is_unifi_os:
-            return await self.get(f"/stat/alarm?_limit={int(limit)}")
-        try:
-            return await self.get(f"/list/alarm?_limit={int(limit)}")
-        except UniFiAPIError as exc:
-            if exc.status_code not in (400, 404):
-                raise
+        for path in ("/list/alarm",) if self.is_unifi_os else ("/stat/alarm", "/list/alarm"):
+            try:
+                return await self.get(f"{path}?_limit={int(limit)}")
+            except UniFiAPIError as exc:
+                if exc.status_code not in (400, 404):
+                    raise
         now = int(time.time() * 1000)
         result = await self._request(
             "POST",

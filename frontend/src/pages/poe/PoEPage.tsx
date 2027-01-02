@@ -30,8 +30,10 @@ import { useAuthStore } from '@/stores/authStore';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { TimeZoneSelect } from '@/components/ui/time-zone-select';
+import { browserZone } from '@/lib/timezones';
 import { Input } from '@/components/ui/input';
-import { DefaultEmptyState } from '@/components/ui/data-table';
+import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
@@ -68,17 +70,10 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Progress } from '@/components/ui/progress';
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { poeApi, getApiErrorMessage, type PoEPortStatus } from '@/lib/api';
@@ -86,12 +81,11 @@ import { forgetPorts } from '@/lib/api/deviceLists';
 import { useToastHelpers } from '@/components/ui/toast';
 import { useDeviceCapabilities } from '@/hooks/useDeviceCapabilities';
 import { useConfirm } from '@/hooks';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { statusText, humanizeValue } from '@/lib/statusText';
 import { PortFacts } from '@/pages/switches/PortFacts';
 import { formatDecimal } from '@/lib/number';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
-import { Skeleton } from '@/components/ui/skeleton';
 
 // Types
 // Null for what the switch did not say, as for its budget and use.
@@ -158,9 +152,6 @@ const getModeLabel = (t: TFunc, mode: string | null) => {
 
 /** Watts, or "-" when the switch did not report them: "0.0W" would be a reading. */
 const watts = (value: number | null | undefined) => (value == null ? '-' : `${formatDecimal(value, 1)} W`);
-
-/** The browser's IANA time zone. */
-const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 export default function PoEPage() {
   const { t } = useTranslation('poe');
@@ -453,12 +444,13 @@ export default function PoEPage() {
         power_off_time: scheduleForm.start_time,
         power_on_time: scheduleForm.end_time,
         days_of_week: scheduleForm.days_of_week,
+        // Without a zone the server reads the times as UTC.
+        timezone: scheduleForm.timezone,
       };
       if (editingScheduleId) {
         await poeApi.updateSchedule(editingScheduleId, payload as never);
       } else {
-        // Without a zone the server reads the times as UTC. An edit keeps the stored one.
-        await poeApi.createSchedule(selectedSiteId || '', { ...payload, timezone: scheduleForm.timezone } as never);
+        await poeApi.createSchedule(selectedSiteId || '', payload as never);
       }
       queryClient.invalidateQueries({ queryKey: ['poe-schedules'] });
       setScheduleDialogOpen(false);
@@ -507,6 +499,149 @@ export default function PoEPage() {
       toast.error(t('PoEPage.toast.updateFailed'), getApiErrorMessage(error));
     }
   };
+
+  /** A page of rows at a time: a site with 300 switches has thousands of ports, and drawing them all held the page for seconds. */
+  const portColumns: DataTableColumn<PoEPort>[] = [
+    ...(bulkSelectMode ? [{
+      id: 'select',
+      header: '',
+      menuLabel: t('PoEPage.ports.bulk.select'),
+      className: 'w-12',
+      cell: (port: PoEPort) => (
+        <Checkbox
+          aria-label={t('PoEPage.ports.bulk.selectPort', { port: port.port_name, device: port.device_name })}
+          checked={selectedPorts.includes(port.port_id)}
+          onCheckedChange={(on) => setSelectedPorts(on === true
+            ? [...selectedPorts, port.port_id]
+            : selectedPorts.filter((id) => id !== port.port_id))}
+        />
+      ),
+    }] : []),
+    {
+      id: 'port',
+      header: t('PoEPage.ports.table.port'),
+      accessorFn: (port) => port.port_name,
+      cell: (port) => <span className="font-medium">{port.port_name}</span>,
+    },
+    {
+      id: 'device',
+      header: t('PoEPage.ports.table.device'),
+      accessorFn: (port) => port.device_name,
+      cell: (port) => <span className="text-muted-foreground">{port.device_name}</span>,
+    },
+    {
+      id: 'status',
+      header: t('PoEPage.ports.table.status'),
+      accessorFn: (port) => port.poe_status,
+      cell: (port) => (
+        <div className="flex items-center gap-2">
+          <div className={`h-2 w-2 rounded-full ${getStatusColor(port.poe_status)}`} />
+          <span className="break-keep">
+            {t(`PoEPage.ports.statuses.${port.poe_status}`, { defaultValue: humanizeValue(String(port.poe_status)) })}
+          </span>
+        </div>
+      ),
+    },
+    {
+      id: 'mode',
+      header: t('PoEPage.ports.table.mode'),
+      accessorFn: (port) => port.poe_mode,
+      cell: (port) => <Badge variant="outline">{getModeLabel(t, port.poe_mode)}</Badge>,
+    },
+    {
+      id: 'power',
+      header: t('PoEPage.ports.table.power'),
+      accessorFn: (port) => port.power_draw ?? -1,
+      cell: (port) => port.poe_status === 'delivering' ? (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <TooltipStop as="div" className="flex items-center gap-2 whitespace-nowrap">
+                <Zap className="h-4 w-4 text-warning" />
+                <span>{watts(port.power_draw)}</span>
+                {port.power_limit != null && (
+                  <span className="text-muted-foreground">
+                    / {port.power_limit} W
+                  </span>
+                )}
+              </TooltipStop>
+            </TooltipTrigger>
+            <TooltipContent>
+              {port.power_class != null && <p>{t('PoEPage.ports.tooltip.class', { value: port.power_class })}</p>}
+              {port.voltage != null && <p>{t('PoEPage.ports.tooltip.voltage', { value: port.voltage })}</p>}
+              {port.power_class == null && port.voltage == null && <p>{t('PoEPage.portDialog.notReported')}</p>}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : (
+        <span className="text-muted-foreground">-</span>
+      ),
+    },
+    {
+      id: 'pd',
+      header: t('PoEPage.ports.table.connectedDevice'),
+      accessorFn: (port) => port.pd_type ?? '',
+      cell: (port) => port.pd_type ? (
+        <Badge variant="secondary">
+          {getPdTypeLabel(t, port.pd_type)}
+        </Badge>
+      ) : (
+        <span className="text-muted-foreground">-</span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: t('PoEPage.ports.table.actions'),
+      align: 'right',
+      cell: (port) => showPoeControls ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button aria-label={t('PoEPage.ports.menuFor', { name: `${port.port_name} ${port.device_name}` })} variant="ghost" size="icon">
+              <MoreVertical className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortEdit(port)}>
+              <Settings className="mr-2 h-4 w-4" />
+              {t('PoEPage.ports.menu.configure')}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortReset(port.port_id)}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              {t('PoEPage.ports.menu.powerCycle')}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortPoeToggle(port)}>
+              {port.poe_enabled ? (
+                <>
+                  <ToggleLeft className="mr-2 h-4 w-4" />
+                  {t('PoEPage.ports.menu.disablePoe')}
+                </>
+              ) : (
+                <>
+                  <ToggleRight className="mr-2 h-4 w-4" />
+                  {t('PoEPage.ports.menu.enablePoe')}
+                </>
+              )}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        /* PoE controls hidden - show info icon with reason */
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button aria-label={poeDisabledReason || t('PoEPage.ports.notSupported')} variant="ghost" size="icon" disabled>
+                <Info className="h-4 w-4 text-muted-foreground" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p>{poeDisabledReason || t('PoEPage.ports.notSupported')}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -569,7 +704,7 @@ export default function PoEPage() {
             variant: totalPower !== null && totalBudget > 0 && totalPower / totalBudget > 0.9 ? 'destructive' : 'warning',
             description: totalPower !== null && totalBudget > 0
               ? t('PoEPage.stats.totalPower.description', {
-                  budget: totalBudget,
+                  budget: formatCount(totalBudget),
                   percent: ((totalPower / totalBudget) * 100).toFixed(0),
                 })
               : totalPower !== null && usesKnown.length < devices.length
@@ -790,148 +925,19 @@ export default function PoEPage() {
 
           {/* Ports Table */}
           <Card>
-            {/* Beside the table, not in it: the table is wider than a phone, and its middle is off the screen. */}
-            {filteredPorts.length === 0 && !portsLoading ? (
-              isErrorPorts
-                ? <ErrorState error={portsError} onRetry={() => void refetchPorts()} />
-                : <DefaultEmptyState searchQuery={searchQuery} itemName={t('PoEPage.ports.itemName')} />
-            ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {bulkSelectMode && <TableHead className="w-12" />}
-                  <TableHead>{t('PoEPage.ports.table.port')}</TableHead>
-                  <TableHead>{t('PoEPage.ports.table.device')}</TableHead>
-                  <TableHead>{t('PoEPage.ports.table.status')}</TableHead>
-                  <TableHead>{t('PoEPage.ports.table.mode')}</TableHead>
-                  <TableHead>{t('PoEPage.ports.table.power')}</TableHead>
-                  <TableHead>{t('PoEPage.ports.table.connectedDevice')}</TableHead>
-                  <TableHead className="text-right">{t('PoEPage.ports.table.actions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredPorts.length === 0 && portsLoading && (
-                  <TableRow>
-                    <TableCell colSpan={bulkSelectMode ? 8 : 7} aria-busy="true">
-                      <Skeleton className="h-8 w-full" />
-                    </TableCell>
-                  </TableRow>
-                )}
-                {filteredPorts.map((port) => (
-                  <TableRow key={port.port_id}>
-                    {bulkSelectMode && (
-                      <TableCell>
-                        <Checkbox
-                          aria-label={t('PoEPage.ports.bulk.selectPort', { port: port.port_name, device: port.device_name })}
-                          checked={selectedPorts.includes(port.port_id)}
-                          onCheckedChange={(on) => setSelectedPorts(on === true
-                            ? [...selectedPorts, port.port_id]
-                            : selectedPorts.filter((id) => id !== port.port_id))}
-                        />
-                      </TableCell>
-                    )}
-                    <TableCell className="font-medium">{port.port_name}</TableCell>
-                    <TableCell className="text-muted-foreground">{port.device_name}</TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <div className={`h-2 w-2 rounded-full ${getStatusColor(port.poe_status)}`} />
-                        <span className="break-keep">
-                          {t(`PoEPage.ports.statuses.${port.poe_status}`, { defaultValue: humanizeValue(String(port.poe_status)) })}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{getModeLabel(t, port.poe_mode)}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      {port.poe_status === 'delivering' ? (
-                        <TooltipProvider>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <div tabIndex={0} className="flex items-center gap-2 whitespace-nowrap">
-                                <Zap className="h-4 w-4 text-warning" />
-                                <span>{watts(port.power_draw)}</span>
-                                {port.power_limit != null && (
-                                  <span className="text-muted-foreground">
-                                    / {port.power_limit} W
-                                  </span>
-                                )}
-                              </div>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {port.power_class != null && <p>{t('PoEPage.ports.tooltip.class', { value: port.power_class })}</p>}
-                              {port.voltage != null && <p>{t('PoEPage.ports.tooltip.voltage', { value: port.voltage })}</p>}
-                              {port.power_class == null && port.voltage == null && <p>{t('PoEPage.portDialog.notReported')}</p>}
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      ) : (
-                        <span className="text-muted-foreground">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {port.pd_type ? (
-                        <Badge variant="secondary">
-                          {getPdTypeLabel(t, port.pd_type)}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {showPoeControls ? (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button aria-label={t('PoEPage.ports.menuFor', { name: `${port.port_name} ${port.device_name}` })} variant="ghost" size="icon">
-                              <MoreVertical className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortEdit(port)}>
-                              <Settings className="mr-2 h-4 w-4" />
-                              {t('PoEPage.ports.menu.configure')}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortReset(port.port_id)}>
-                              <RefreshCw className="mr-2 h-4 w-4" />
-                              {t('PoEPage.ports.menu.powerCycle')}
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortPoeToggle(port)}>
-                              {port.poe_enabled ? (
-                                <>
-                                  <ToggleLeft className="mr-2 h-4 w-4" />
-                                  {t('PoEPage.ports.menu.disablePoe')}
-                                </>
-                              ) : (
-                                <>
-                                  <ToggleRight className="mr-2 h-4 w-4" />
-                                  {t('PoEPage.ports.menu.enablePoe')}
-                                </>
-                              )}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      ) : (
-                        /* PoE controls hidden - show info icon with reason */
-                        <TooltipProvider>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button aria-label={poeDisabledReason || t('PoEPage.ports.notSupported')} variant="ghost" size="icon" disabled>
-                                <Info className="h-4 w-4 text-muted-foreground" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              <p>{poeDisabledReason || t('PoEPage.ports.notSupported')}</p>
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            )}
+            <DataTable
+              embedded density="compact"
+              data={filteredPorts} searchQuery={searchQuery}
+              columns={portColumns}
+              getRowId={(port) => port.port_id}
+              isLoading={portsLoading}
+              error={isErrorPorts ? portsError : undefined}
+              onRetry={() => void refetchPorts()}
+              itemName={t('PoEPage.ports.itemName')}
+              searchable={false}
+              paginated
+              defaultPageSize={25}
+            />
           </Card>
               </div>
             ),
@@ -1227,9 +1233,13 @@ export default function PoEPage() {
                   onChange={(e) => setScheduleForm({ ...scheduleForm, end_time: e.target.value })}
                 />
               </div>
-              <p className="col-span-2 text-xs text-muted-foreground">
-                {t('PoEPage.scheduleDialog.timezoneNote', { zone: scheduleForm.timezone })}
-              </p>
+              <div className="col-span-2 space-y-2">
+                <Label>{t('common:timeZone')}</Label>
+                <TimeZoneSelect label={t('common:timeZone')} value={scheduleForm.timezone} onChange={(timezone) => setScheduleForm({ ...scheduleForm, timezone })} />
+                <p className="text-xs text-muted-foreground">
+                  {t('PoEPage.scheduleDialog.timezoneNote', { zone: scheduleForm.timezone })}
+                </p>
+              </div>
             </div>
 
             <div className="space-y-2">

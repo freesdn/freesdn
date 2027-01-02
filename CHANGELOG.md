@@ -9,6 +9,427 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.10] - 2027-01-02 - Cameras that can move, serious faults closed, and pages for the keyboard
+
+The tenth public beta of FreeSDN 27.01. Cameras that can move have their controls, a restore no
+longer clashes with running jobs, and the pages work with the keyboard alone. It closes serious
+security faults that somebody without an account could use to bring FreeSDN down or to keep
+everybody else out. They gave nobody a sign-in, data or a device.
+**Everybody on any earlier version needs this update: the 27.01 betas up to beta.9, 26.12.0,
+26.11.3 and older.** If you cannot update today, let only your own network or your VPN reach the
+web address of FreeSDN.
+
+It is a beta: **back up your data before upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **No database migration and no new setting since 27.01.0-beta.9.** Coming from an older
+  version, the upgrade notes of the betas below apply as well.
+- **Edge agents need no update.** Version 1.0.7 works with this server.
+- **pfSense: look for a rule with an IPv6 address that is marked IPv4.** An earlier version may
+  have made one, as a firewall rule or a port forward. While it is there, pfSense loads no change
+  of its rules, and its system log says "There were error(s) loading the rules". Delete it, and
+  make it again with this version if you need it. A rule whose description ends in a backslash
+  does the same: take the backslash out. So does an alias named like an interface in capital
+  letters: delete it, and make it again with another name.
+- **OPNsense and pfSense: look into the system log once.** A recent line "There were error(s)
+  loading the rules" names an entry that the firewall refuses, and until it is corrected or
+  deleted, no change of its rules is loaded. Without such a line there is nothing to do.
+- **OPNsense: look for a port forward for IPv4 and IPv6 that holds an address.** OPNsense shows
+  its version as IPv4+IPv6, and its source, its destination or its target is one address or one
+  network, not an alias. While it is switched on, OPNsense loads no change of its rules. Delete
+  it, and make it again for one version.
+- **OPNsense: look for an alias named `lan`, `wan` or `opt1`, like an interface, or like an
+  interface group of your own.** OPNsense then reads that name in its rules as the alias, and may
+  load no change of its rules. Give the alias another name, set the source or destination of each
+  rule that names it back to the network of the interface or group, and delete it. After the new
+  name, such a rule lets in only what the alias holds until it is set back, so do both steps one
+  after the other.
+- **OpenWrt: run `fw4 check` on the router once.** When it ends with "Ruleset passes nftables
+  check", there is nothing to do. When it reports an error, an entry is saved that the router
+  refuses, and no change of its firewall is loaded. Correct or delete that entry.
+- **Alert mails and chat messages** say what was measured in words, such as "CPU usage is 93%
+  (threshold: > 90%)". A script of yours that looks for the old text needs the change.
+- **API, stricter requests:** a request of more than 64 KB without a valid sign-in, API key or
+  agent key answers 401. An Omada 6.3 reboot schedule that names `nextExecute` is refused. 0 in
+  the rate limit of a switch port means "no limit" for that direction. While a controller takes
+  no more logins, the answer is 429 instead of 502.
+
+### Security
+
+- **Somebody who is not signed in can no longer bring FreeSDN down.** What it takes from a caller
+  whom it does not know yet is limited now, in the web server and in the server itself, and every
+  upload checks who sends the file first: the setup code for a first restore, the sign-in and the
+  role for all others. Please update.
+- **Somebody who is not signed in can no longer keep everybody else out.** A caller whom FreeSDN
+  does not know yet can take up only a small part of the server at a time now.
+- Requests that change something are checked against forgery for every plugin. A plugin can no
+  longer be named `ws`.
+
+### Changed
+
+- The records of failed sign-ins and of security events keep up to 500 characters of the name
+  that a browser gives itself.
+- A request of more than 64 KB to the API needs a valid sign-in, API key or agent key, and
+  answers 401 without one. A signed call to a plugin may be larger, as before.
+- A request whose first 64 KB, or all of a shorter one, do not arrive within 20 seconds is
+  ended with 408. An upload may take as long as it needs after that.
+- At most 500 connections of the live updates and the edge agents from one address, and 1,000
+  for a server process, may be open before their sign-in. Pages and agents sign in as soon as
+  they are connected, and try again when they are refused.
+- An answer of the health checks (`/health` and `/health/ready` of the API) can be a second old.
+- The Storage page says Beta instead of Experimental. Every read and every change FreeSDN
+  offers on TrueNAS is recorded on a real TrueNAS 25.10.8, and a backup kept there was saved,
+  read back and restored. The badge names what is not covered yet: pool and dataset changes on
+  physical disks and on other versions.
+
+### Fixed
+
+- **pfSense: a rule with an IPv6 address no longer stops all later rules from loading.** FreeSDN
+  made every new rule an IPv4 rule. pfSense stored it with the IPv6 address, loaded no change of
+  its rules from then on, and FreeSDN said that each one was applied. A new rule takes the IP
+  version of its address now, on OPNsense too, which refused such a rule. A rule or a port forward
+  for pfSense that mixes IPv4 and IPv6 is refused before anything is written, also when an edit or
+  a pending change would make it one.
+- FreeSDN refuses a rule on a pfSense whose description ends in a backslash, and says why.
+  pfSense saves such a rule, but loads no later change of its rules until it is gone; FreeSDN
+  called each of them applied.
+- FreeSDN refuses an alias whose name the firewall uses for something of its own, and says why:
+  on a pfSense the name of an interface in capital letters, on an OPNsense `lan`, `wan`, `opt1`
+  or the name of an interface group. The firewall saves such an alias, but may then load no later
+  change of its rules; FreeSDN called each of them applied.
+- FreeSDN refuses a port forward on an OPNsense that is for both IP versions and holds an address
+  of one of them, and says why. OPNsense saves such a forward, but loads no later change of its
+  rules until it is gone; FreeSDN called each of them applied.
+- FreeSDN refuses four more things on an OPNsense that it saves and its firewall cannot load, and
+  says why: a rule for IPv6 ICMP that is not for IPv6 only, a port forward whose target is `any`,
+  a tag or pool option that the firewall cannot use, and a source NAT for IPv6 to an interface
+  group. Until such an entry was gone, OPNsense could load no later change of its rules.
+- FreeSDN refuses the same kind of entry on a pfSense: a port forward of a range that would end
+  above port 65535 at its target, an ICMP type or a gateway that does not fit the IP version of
+  the rule, a port alias without a port as the port of a rule or as the outside or source port of
+  a port forward, NAT reflection in proxy mode to a port alias that begins with the name of a
+  service, and a VLAN named like an alias in capital letters. Until such an entry was gone,
+  pfSense loaded no later change of its rules, or left the rule out.
+- **An alias of addresses can no longer become an alias of ports, or the other way round,** on an
+  OPNsense or a pfSense. The firewall could not load the rules that use it. FreeSDN says to make
+  a new alias instead.
+- **OpenWrt: FreeSDN no longer saves a firewall entry that the router cannot load.** One such
+  entry was enough, and the router loaded no later change of its rules. It could be an alias
+  named like a word of the firewall, such as `vlan`, a name or description that is too long, a
+  range that ends before it begins, a network like /33, an unknown protocol or a limit of 0.
+  FreeSDN refuses it now and says why. When the router refuses an entry for another reason,
+  FreeSDN puts back what was there before. Pending Changes shows the reason too.
+- **A new installation can be restored from a full backup of more than 50 MB.** Such a file
+  (`.fsdnvault`) can have up to 200 MB, but the web server stopped a first restore at 50 MB
+  without a word, and the server at 64 MB. The message for a file that is too large names the
+  limit now.
+- **A backup needs less memory, and says when there is too little.** A
+  very large one could end the server while it was written. It is refused before that now, with
+  the memory it needs, the memory there is, and the setting to raise. Opening one says the same.
+- **Firmware files of more than 50 MB can be uploaded,** up to the 500 MB that were always
+  announced. The web server refused them. The file is written to its volume as it arrives, no
+  longer kept in the memory of the server. It is refused before it is read when the volume has no
+  room for it, and it does not stay there when its entry could not be made.
+- A page no longer shows the state of a device from before a change that FreeSDN has just made.
+  While a poll had the device, the page's list came from memory: the change was missing, and
+  most pages did not say so. It waits for the device now, up to 15 seconds. Except on the
+  gateway pages, which say how old an answer is, one older than 15 minutes comes from memory
+  only when that wait was in vain; it could be a day old. The lists
+  of MikroTik and OPNsense and the overview of a Proxmox cluster, which are kept for up to 30
+  seconds, are read again after a change too.
+- A change to one item of a device is refused when its ID is not a valid one. It could have gone
+  to the whole list.
+- The system log of a Proxmox node is never kept in memory, like the other logs.
+- An OpenVPN config for a client that names no server is refused when it is saved, and one that
+  holds only blanks counts as empty. Both were kept, and the tunnel never came up.
+- The API reads a configuration export that an editor saved in UTF-16, or with a mark in front.
+  It was refused as an invalid `.fsdn` file.
+- A plugin with a route that cannot be built no longer breaks the pages of other plugins. The
+  route is left out, and the log names it.
+- Names in an SLA report as PDF keep their letters: Polish, Czech, Hungarian, Turkish, Romanian,
+  Vietnamese, Greek and Russian ones came out as black boxes, and a Korean name was left out. A
+  character that no font has, such as Hebrew, Arabic or an emoji, is a question mark.
+- The audit log's export takes the search and the site of its page (`search` and `site_id` of
+  `POST /api/v1/audit/export`). The file held the rows of all sites and all words. Its CSV has
+  the name of the resource too, in a new column `resource_name`.
+- Files that the server names with a time say that it is UTC, with a Z at the end: the exports
+  of the audit log, the logs, the security data and the configuration, backups, the saved
+  configuration of a device, clips and evidence.
+- A formula in the CSV files of the logs, the audit log, the security data and the SLA report is
+  text also when a blank or a semicolon stands before it, or when its sign is in the full width
+  that a Chinese keyboard types.
+- A server process that was just started did not answer for up to 2.6 seconds with 1,000
+  devices, and on Pro and Max one is started every 1,000 requests. It read all devices and their
+  firmware
+  first; a worker does that now, at most once in 15 minutes. The first request to a late
+  address, such as `/metrics`, waited 1.9 seconds for all routes to be built; the start does it.
+  And a regular clean-up of memory stopped each process for half a second now and then. It
+  leaves out the program itself now.
+- With two or more server processes (Pro and Max) nobody answered for up to 13 seconds every few
+  thousand requests. The processes are replaced after 1,000 requests each, and as they share the
+  work evenly, all left at the same time. They leave one after the other now, and only while the
+  others answer.
+- The switch list and the PoE page took two and a half and three seconds with 1,000 devices and
+  12,000 ports. They read only what they show of a port now, not whole ports with all that was
+  stored of them.
+- A restart of the database no longer signs everybody out. While it was away, the renewal of a
+  sign-in was answered like a wrong one, so every open page went to the sign-in form and what
+  was typed there was gone. It answers "try again in a moment" now, and the pages stay as they
+  are.
+- A firmware schedule refuses a time zone, a time or a day that does not exist. An unknown zone
+  was saved and the schedule then ran on UTC, hours off. A monthly schedule on day 29, 30 or 31
+  runs on that day, or on the last day of a shorter month; it ran on the 28th.
+- An export says when a list is cut. It stopped at 10,000 rows of each kind without a word, and
+  a network of 500 switches has more ports than that. Up to 100,000 ports are in the file now,
+  with their speed, which was always empty.
+- The Switches page holds up with many switches: with 451 of them and live events a slow phone
+  stopped for seconds at a time, because every switch was drawn again with each reading.
+- Configuration templates (500 at most) and the daily camera reports (the newest 60) say when
+  they show only a part of the list.
+- Large counts carry a thousands sign on more pages, such as the dashboard, devices, network and
+  switches, and pages that ask the same question under live events share one read.
+- A Proxmox, TrueNAS or Omada controller that stopped answering could keep its old status for
+  hours, and the alert that a controller is unreachable, or back, was not sent. The monitor of
+  that controller took the turn of the status check after every pause. The status check asks
+  first now, the two wait for each other for up to 15 seconds, and the status follows within a
+  few minutes.
+- A failed backup or download says when the storage gave no answer, or when its certificate was
+  not accepted. It only said that the backup had failed.
+- Logs: a TrueNAS whose certificate is not checked is named once for each process instead of on
+  every connection, a FreePBX whose sign-in fails is no longer called reachable, and a broken
+  connection to UniFi or OPNsense always has a reason.
+- A login limit no longer replaces the reason of a controller in the state "Error".
+- UniFi: an account that may not read one part of the console no longer logs in again for each
+  such read.
+- The webhook event `discovery.failed` has the reason `LoginLimit` when the device took no more
+  logins for now. The next run asks again.
+- A list on a page keeps up on a busy network. With live events arriving all the time, a list
+  that needed more than two seconds to load was started again before it was ready and kept its
+  old rows. A running read may finish now, each list is read at most once in five seconds, and
+  the last event always gets its read.
+- **Pages with thousands of rows no longer freeze.** The PoE ports of a site with 300 switches
+  were all drawn at once: the page stood still for two to three seconds when it opened and while
+  you typed in the search. It draws one page of rows now, and its columns can be sorted. The
+  topology draws only what is in view with more than 150 devices or links; with 600 devices at
+  one site the browser could end the tab.
+- Alerts: "Active alerts" and "Critical" count every firing alert. They counted only the rows
+  that the page had read, at most 200. Where a list is cut and nothing counts the rest, the
+  figure has a plus.
+- A PBX with more than 500 extensions or ring groups says that the list holds only the first
+  500, and the camera review says beside its tabs that it looked only through the newest events.
+- A download that the server refuses says why, and so does the restore window when a backup
+  cannot be read. Both showed a general sentence only.
+- Spanish and Chinese: one word for one thing in 106 more texts, among them health, snapshots,
+  acknowledged alerts and the camera wall.
+- **UniFi: the server no longer uses up the logins of the console.** A UniFi OS console takes
+  five logins a minute from everybody together, and refuses the rest. Every job of FreeSDN's
+  server logged in and out again, four times in each round of polls, and each server process
+  with a page open came on top. When they fell into the same minute, the console refused the
+  last ones: a poll was left out, or a page said that it has to wait. A process of the worker
+  now goes on with its session from one job to the next, asks the console first whether it still
+  holds, and logs out when the process ends. Pages, a connection test and changed credentials
+  log in as before.
+- A console that takes no more logins for the moment is no longer marked as failed. A new
+  console got the status "error" and its devices were not looked for, a connection test set
+  "disconnected", a search for devices reported a failed sync, and the status check called the
+  console unreachable until the wait was over, up to 15 minutes. The status stays as it was
+  now, and FreeSDN asks again when the console takes logins. The pages of storage, switches,
+  access points and devices say so too, instead of "Controller error". In the API their requests
+  are answered with 429 and that reason in such a minute; it was 502.
+- **A TrueNAS that a backup storage location is on is not deleted**. It went without a
+  word: a schedule there failed on every run, and the backups on it could be neither restored
+  nor deleted. Now the answer names the location, which has to go first.
+- **Many backups to one TrueNAS in the same minute all arrive**. TrueNAS takes 20 logins
+  in a minute and refuses the others, and FreeSDN logs in for each step of a backup. So when
+  about seven or more ran at the same time the later ones failed, and a scheduled one was tried
+  again on its next day only. A scheduled backup waits for the next minute now. The page says
+  what it is instead of "review storage access", and it no longer offers to forget a backup that
+  TrueNAS was not asked for. A status check in such a minute called the appliance unreachable,
+  and a connection test called it disconnected. When more schedules are due than one run can
+  finish, the next run a minute later takes the rest; one that was cut off counted as done.
+- A backup whose dataset was removed on TrueNAS is reported as missing on the storage, and one
+  in a locked dataset as locked. The message was "Backup archive is empty or exceeds its size
+  limit".
+- **Hypervisor and Storage:** an answer that comes when another cluster or appliance is shown
+  leaves the page alone. It opened "Pending changes" of the one shown, where the change is
+  not, and on the Hypervisor page it could close a window that had been opened for the other
+  cluster. The message there names the cluster it is about. The restore window starts empty when
+  its cluster was removed; VMID, node and store were carried over.
+- Camera wall: the arrow keys move in the recording while you are in the controls of a replay.
+  They turned the page of the wall.
+- **A rate limit for one direction of a switch port takes the other one off**. The port
+  window says that 0 means no limit. That 0 was left out of the request, the answer was "saved",
+  and a limit that the controller had for that direction stayed. In the API, 0 in `ingress_rate`
+  or `egress_rate` means no limit that way too; it was refused.
+- **A moving camera stops when you leave:** after you let go of a PTZ button, the stop reaches
+  the camera also when you close the tab or open another address at that moment. The browser
+  dropped it, and a Hikvision camera moved on to the end of its range.
+- **Bounce port on an Omada switch is one request, and the page asks first**. The page
+  sent "off", waited and sent "on": closed in between, it left the port off, and a port that
+  somebody had switched off was on afterwards. The server does all of it now, tries again when
+  the port does not come on, says so when it stayed off, and refuses a port that is switched
+  off. New route: `POST /api/v1/switches/{id}/ports/{n}/bounce` with `{"force": true}`.
+- **The port window of a switch saves everything in one change**. It sent up to seven
+  requests, and after a refusal or a closed page the port could have a part of the settings.
+  `PATCH /api/v1/switches/{id}/ports/{n}` takes `port_isolation`, `rate_limit` and
+  `storm_control` too. "PoE off" for a port that has no PoE is refused with that reason. The
+  page said "saved", and nothing was sent.
+- A camera that nobody stops is stopped by the server. A Hikvision camera moves until it is
+  told to stop, and a browser that crashed, a lost network, an API call or an automation rule
+  without a stop left it turning. Now the server sends the stop 15 seconds after a move when no
+  other command followed, and at once when FreeSDN itself is shut down meanwhile. A trip to a
+  preset and a patrol are not cut short. ONVIF cameras got a limit of 5 seconds with the move
+  before and keep it. This stop was not tried on a real moving camera yet, only against a
+  simulated one: that test comes with the next beta. Until then, look at the picture after a
+  move.
+- **New entries stay with the site they were typed for.** When that site was removed while the
+  form was open, a new phone, PBX system or phone template went to the oldest site, and so did
+  the phones a search found. A switch profile and a correlation run went to all sites; with one
+  site left, a new VLAN or Wi-Fi network went to that one. Now the form asks for a site or
+  closes, or the server refuses the removed one. What was typed into an alert rule or a new
+  recorder stays.
+- A site that was removed takes nothing new: an administrator could still add an incident, a
+  door, a phone scan or a correlation run to it, for example from a form that was open when
+  somebody removed the site.
+- After Ctrl-C while `install.sh` or `scripts/start.sh` replaced the containers, the next run
+  brings the stack up. It ended with "The stack did not start" or "up failed", or one service
+  stayed down, and only the run after it went through.
+- **Hypervisor with more than one cluster:** every window of the page names the cluster it
+  works on. The tabs Tasks, Storage and Monitoring stay on the node they show when the nodes
+  come in another order.
+- **Storage page:** it stays on the TrueNAS appliance it shows. A window of an appliance that
+  was removed staged its change for the next one, where it waited in Pending Changes.
+- **Camera wall:** the red frame of an event goes with its camera and ends after ten seconds.
+  When the cameras on the wall changed meanwhile, it stayed for good, on the camera that got
+  the tile.
+- **Camera wall:** a replay ends when another camera gets its tile. The recording of the camera
+  before played on under the new name. A replay closed while its clip was still loading no
+  longer opens again by itself.
+- **Long lists stay on screen while their next page loads,** paler, and the keyboard focus
+  stays on "Next": cameras and their events, logs, security events, the audit log, firmware,
+  the marketplace and the AI call log. With more than 100 cameras, "Previous" in the card view
+  goes to the last cards of the hundred before. It went to the first ones.
+- **Camera wall and detection areas with the keyboard.** A chosen camera got into a tile of the
+  wall only by dragging it there, and the replay of the last minutes was in a menu of the right
+  mouse button. Each tile has a button for that menu now, and the menu offers the other cameras
+  too. The points of a line, an area or a privacy mask can be set, moved and removed with the
+  keys.
+- A power cut while the images of one tier were built is also seen when you go on with another
+  tier. Lite, Pro and Max build the same images from one cache, and `install.sh` looked only
+  for the note of its own tier.
+- **Pages keep the keyboard focus.** After the last page of a list, an arrow key along the tabs
+  of Firmware or Hypervisor, or the closing of a window such as "Adopt device", nothing on the
+  page had the focus. It stays where it was, or goes to what is next to it.
+- **More can be read and reached without a mouse.** The buttons of the camera display wall hid
+  after three seconds, and the Tab key went through them unseen. The charts and the notes on
+  the Modules page had no name for a screen reader, and the figures of the log chart showed
+  only under the mouse: the arrow keys go along its bars now. On the sign-in page the password
+  follows the user name. "Forgot password?" stood between them.
+- **Zoomed pages and low windows:** the top bar no longer covers the field or button that has
+  the focus, and the list of notifications and the choices of a field stay inside the window.
+  The head of the Storage page follows a large font size set in the browser.
+- **Tables at a width of 1440 pixels:** the buttons at the right end no longer cover figures.
+  On Roles, 14 users read as 1, and on SLA breaches the start time lost its end. A text that
+  does not fit into a field ends in "…".
+- **A good state is green** on eight more pages and tabs, such as the gateway monitoring and
+  the storage locations. It had the blue of a plain label. The axis texts of the charts can be
+  read in the dark theme.
+- **Texts:** the hints beside the certificate check of Proxmox, TrueNAS, a PBX and other
+  devices say what is lost when it is off. Spanish has one word for a device that is offline
+  and Chinese one for blocking a client. Several stood for the same thing.
+- `install.sh` goes on after five minutes at most when a network drive of the machine does not
+  answer. Before it starts the new version it waits until the images are written to the disk,
+  and that wait had no end on such a machine.
+- **UniFi without UniFi OS: a wrong password is told as such.** A self-hosted Network
+  application refuses it with another answer than a console. The connection test said only that
+  the operation failed, and FreeSDN sent the refused login again with every check. It waits
+  longer after each refusal now, as with a console.
+- Alarms of a self-hosted UniFi Network application of version 10 are read. FreeSDN asked for
+  them only at the address of older versions.
+- **Cameras:** saving the stream key of a camera or recorder, or the settings of the plate
+  reader, no longer loses a preset or a reading that was stored at the same moment.
+- When a device refuses a change and repeats a password or key of it in its answer, that part
+  is hidden in the reply, in Pending Changes and in the server log.
+- API: sending a message from a template without one of its values is refused with 422, and the
+  answer names the value. It ended as a server error.
+- A pattern rule stored by an older version with a count or a time window that is no number is
+  shown as paused, with the reason. It was never counted, and the page showed it as active. In
+  the API its `paused_reason_code` is `pattern_unreadable`.
+- Omada: a refused SNMP community or password says what the controller wants: at least 10
+  characters, with letters, numbers and symbols, and no character twice in a row. It said
+  "error -30105".
+- **Cameras: a camera that can be moved gets its PTZ controls.** A PTZ camera that was added by
+  hand, also with the type "PTZ camera", had no controls on its page, and neither had many
+  imported ones. Every PTZ request was refused: only a change through the API could switch them
+  on. A camera gets them now when it is added with the type "PTZ camera" or is changed to it.
+  So does a single Hikvision camera that answers that it can pan and tilt or zoom, also one
+  that was added before, and a single ONVIF camera that names a PTZ configuration when it is
+  imported. For any other, such as one behind a recorder, the switch is on the camera's page.
+  What you set there stays.
+- A Hikvision camera shows only the PTZ controls it has, such as zoom alone, and the page says
+  so when it has none.
+- **Recorder page:** it shows the clock of the recorder as the recorder tells it, with its
+  offset from UTC. It showed your local time beside the recorder's time zone.
+- A part of a call that the PBX reported after its first part had been imported, as after a
+  transfer, is kept in the call history. It was taken for the first part, whose id it has.
+- API: a new reboot schedule for Omada 6.3 that names `nextExecute`, or a change that sets
+  another one, is refused before anything is sent. The controller works that time out itself,
+  and the schedule it had made was told as a failure.
+- **VLAN drift: an event is open again when "Re-apply canonical" put nothing back.** It was
+  closed as soon as the distribution was queued. When that failed or was refused, no event was
+  open until the next check, up to 15 minutes later.
+- **Messages that sent you to a restart name what helps.** A changed env file is read only when
+  the containers are made again, by `install.sh` or `docker compose up -d`. The messages about
+  read-only mode, about mailing reports, about a full backup with another key and about the
+  networks of cameras said to restart. The hint about the certificate of an Omada controller
+  now also says what is lost when the check is off.
+- **OpenWrt and TrueNAS: a refused change says why.** The page and Pending Changes named only
+  an error class. They show the router's answer now, and the reason of TrueNAS, such as
+  "[EEXIST] ... already exists", also when a scrub, an upload or a new pool fails in its job.
+- A restore and the import of a configuration file no longer clash with a job that writes the
+  same devices at that moment: a status check, the sync of a controller, the report of an
+  agent's scan, or the deletion of a controller. Each held rows the other waited for, and the
+  database ended one of them: a section of the restore was reported as failed, or the other job
+  was left out until its next run.
+- The same goes for a gateway saved or deleted during a restore, the rollback of an import, and
+  the checks of Proxmox clusters and storage systems. When a restore stops the setup or the
+  removal of a site-to-site tunnel, FreeSDN says so and undoes the side that was already
+  changed.
+- Details of a device that change while FreeSDN waits for its controller are kept. The sync
+  wrote them back as they were before.
+- The import of a module with several kinds of devices no longer clashes with a status check of
+  the same devices.
+- **An alert says what it measured in words:** "CPU usage is 93% (threshold: > 90%)" or "The
+  device is offline". Mails and chat messages said "device.cpu_usage is 93" and "device.status
+  is 0". Metrics that you send in yourself keep their names.
+- A UniFi controller whose address leads to a web server without a UniFi login page is told as
+  not reached, with a hint to check the address and the port. The connection test said only
+  that the operation failed.
+- `install.sh` also finds a Prometheus configuration whose path follows `--config.file` as a
+  word of its own in your Compose file. It looked only at `--config.file=<path>` when it
+  checked for target searches that FreeSDN no longer builds in.
+- Saving a MikroTik firewall or NAT rule, or a user, without a change says that nothing was
+  changed. The window closed without a word.
+- In the form of a pattern rule that has no time window of its own, the window follows the
+  check interval until you type one. It counts over that interval, and the form went on showing
+  the one it was opened with.
+- Newer OpenTelemetry libraries (1.48.0) in the builds of Caddy and Prometheus.
+- **A request that arrived while a server process was being replaced is answered.** The process
+  that left closed connections before it had read them, new ones and those that the web server
+  uses again, and the page showed an error.
+- **A signed call to a plugin works with the four headers that the docs name.** It was refused
+  as a possible forgery, unless it had an API key or a Bearer header too. A slash too many or
+  too few at the end of its address does no harm any more.
+- **A change that the web server answered in place of FreeSDN says that it may have been made.**
+  This happens when the server stops in the middle of it, or takes too long. The page said "try
+  again shortly", and a second try could make a second entry. The lists are read again now. The
+  same goes for a password, a profile, a second factor and a sign-in provider.
+- A network typed with its mask, such as `10.0.0.0 255.255.255.0`, is read as one network.
+- A number too large for a browser, such as 1e400, is named with its line. It was sent as empty.
+- The window of a configuration import can be closed with its buttons while the server does not
+  answer. The page says then that the import may be done or not.
+
 ## [27.01.0-beta.9] - 2026-12-30 - Old history cleaned up, and an empty list is no longer an all clear
 
 The ninth public beta of FreeSDN 27.01. Old history is cleaned up after one year, an empty

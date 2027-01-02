@@ -77,6 +77,22 @@ describe('useSiteStore', () => {
     expect(useSiteStore.getState().selectedSiteId).toBe('b');
   });
 
+  it('setSites() never moves the header from a removed site to the one that is left', () => {
+    const { setSites, selectSite } = useSiteStore.getState();
+    setSites([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }]);
+    selectSite('a');
+    for (let read = 0; read < 3; read += 1) {
+      setSites([{ id: 'b', name: 'B' }]);
+      expect(useSiteStore.getState().selectedSiteId).toBeNull();
+    }
+  });
+
+  it('setSites() chooses the only site at the first read, also over a remembered one that is gone', () => {
+    useSiteStore.setState({ selectedSiteId: 'gone', sites: [] });
+    useSiteStore.getState().setSites([{ id: 'only', name: 'Only Site' }]);
+    expect(useSiteStore.getState().selectedSiteId).toBe('only');
+  });
+
   it('setLoading() toggles isLoading', () => {
     useSiteStore.getState().setLoading(true);
     expect(useSiteStore.getState().isLoading).toBe(true);

@@ -168,7 +168,7 @@ describe('useAuthStore.logout', () => {
   it('calls POST /auth/logout', async () => {
     mockedPost.mockResolvedValueOnce({ data: {} });
     await useAuthStore.getState().logout();
-    expect(mockedPost).toHaveBeenCalledWith('/auth/logout');
+    expect(mockedPost).toHaveBeenCalledWith('/auth/logout', undefined, { signal: expect.any(AbortSignal) });
   });
 });
 

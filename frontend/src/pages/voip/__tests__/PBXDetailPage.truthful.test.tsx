@@ -9,7 +9,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useUIStore } from '@/stores';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import PBXDetailPage from '../PBXDetailPage';
 import { failWith, fakeApi } from './fakeApi';
 
@@ -210,7 +210,7 @@ describe('active calls', () => {
     open('active-calls');
     expect(await screen.findByText(/Calls cannot be seen/)).toBeInTheDocument();
     await waitFor(() => expect(sent.filter((r) => r.path.endsWith('/active-calls')).length).toBeGreaterThan(0));
-    await new Promise((r) => setTimeout(r, 50));
+    await turns();
     expect(screen.queryByText(/could not be read: AMI/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry|Try again/ })).not.toBeInTheDocument();
   });

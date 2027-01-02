@@ -11,7 +11,7 @@ staged reboot, firmware update, backup restore, or a rule/alias/NAT/route delete
 This module adds the missing op-aware checkpoint, mirroring
 ``adapter_proxmox_preflight``: it classifies a staged change's destructiveness
 and BLOCKS a CATASTROPHIC / irreversible operation unless the staged payload
-carries an explicit ``confirmed=true``. Per the owner's rule the catastrophic
+carries an explicit ``confirmed=true``. Per the project's rule the catastrophic
 set is **system ops + ALL deletes** (a stray rule/route/NAT delete on a prod
 firewall can cut access just as surely as a reboot). DESTRUCTIVE ops (service
 stop/restart, IDS rule-disable, IPsec disconnect, alert-log drop) warn but are
@@ -70,7 +70,7 @@ _DESTRUCTIVE_FEATURES: frozenset[str] = frozenset(
 def classify(feature: str, operation: str) -> Risk:
     """Base destructiveness of an OPNsense ``(feature, operation)`` pair.
 
-    Owner rule: system ops + ANY delete require confirmation (CATASTROPHIC).
+    Project rule: system ops + ANY delete require confirmation (CATASTROPHIC).
     """
     if feature in _CATASTROPHIC_FEATURES:
         return Risk.CATASTROPHIC

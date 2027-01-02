@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * A node power change, and a certificate change on a node FreeSDN does not connect to, always end unverified, and
- * until the row is marked resolved every later write to that Proxmox controller is refused (409, main agent's lab
+ * until the row is marked resolved every later write to that Proxmox controller is refused (409, our lab
  * runs 2026-12-08). Until then neither the Pending Changes text nor the node power review said so, and the
  * certificate case fell back to the generic "activation is not fully verified" text.
  */

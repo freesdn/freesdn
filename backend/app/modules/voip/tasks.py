@@ -252,6 +252,9 @@ async def _phone_refused_login(session, phone) -> None:
         phone.status = "online"
     if (phone.settings or {}).get("_health_fail_count"):
         await merge_settings(session, phone, {"_health_fail_count": 0})
+    # The phone first and by itself, as ``update_phone`` saves it: a restore holds the devices
+    # and then asks for the phones.
+    await session.commit()
     await _sync_phone_shadow_status(session, phone.id, phone.status, phone.last_seen)
     await session.commit()
 
@@ -624,7 +627,7 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
 
     from app.db.session import celery_session_factory
     from app.modules.voip.models import CallLog, Extension
-    from app.modules.voip.service import VoIPService, pbx_now
+    from app.modules.voip.service import VoIPService, pbx_now, stored_ones_first
 
     async with celery_session_factory() as session:
         service = VoIPService(session)
@@ -716,6 +719,7 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
                         stamp = day.isoformat()
                         offset, failed, new = 0, False, 0
                         seen: set[str] = set()
+                        taken: set[Any] = set()  # the stored calls its records stand for
                         # Release gate 09: one request per day stopped at its cap and
                         # the checkpoint moved past the rest of that day. A page that
                         # fails leaves the day unread.
@@ -746,11 +750,12 @@ async def _sync_cdr_for_pbx(pbx_id: str) -> dict:
                             fresh = [dict(r) for key, r in page if key not in seen]
                             seen.update(key for key, _r in page)
                             stored = await service.stored_call_logs(pbx.id, fresh)
-                            for record in fresh:
+                            for record in stored_ones_first(fresh, stored):
                                 record.setdefault("direction", _call_direction(record, extensions))
                                 call = await service.create_call_log(
-                                    pbx_id=pbx.id, stored=stored, **record
+                                    pbx_id=pbx.id, stored=stored, taken=taken, **record
                                 )
+                                taken.add(call)
                                 if call in session.new:
                                     new += 1
                                 elif call.direction == "inbound":

@@ -32,7 +32,8 @@ describe('olderChangeFirst', () => {
     expect(olderChangeFirst(on(base, node, { node: 'pve1' }), [on(older, node, { node: 'pve2' })])).toBeNull();
     expect(olderChangeFirst(on(base, node, { node: 'pve1' }), [on(older, node, { node: 'pve1' })])?.id).toBe('old');
     const port = 'switch.port.poe';
-    expect(olderChangeFirst(on(base, port, { port_index: 3 }), [on(older, port, { port_index: 4 })])).toBeNull();
+    for (const feature of [port, 'switch.port.enabled', 'switch.port.bounce'])
+      expect(olderChangeFirst(on(base, feature, { port_index: 3 }), [on(older, feature, { port_index: 4 })])).toBeNull();
     expect(olderChangeFirst(on(base, port, { port_index: 3 }), [on(older, port, { port_index: '3' })])?.id).toBe('old');
     // A number that is missing or not written plainly may be the same port: the newer change is held.
     for (const index of ['03', 3.5, '', null, undefined])

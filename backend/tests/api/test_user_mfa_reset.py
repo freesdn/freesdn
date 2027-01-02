@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""An administrator's MFA reset (owner decision D1, 2026-12-11), on the real app and database.
+"""An administrator's MFA reset (project decision D1, 2026-12-11), on the real app and database.
 
 A user who lost the authenticator and the backup codes stayed locked out until someone
 edited the database: turning MFA off needs the account's own password (an SSO-only user

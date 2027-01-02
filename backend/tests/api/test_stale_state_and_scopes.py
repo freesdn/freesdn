@@ -203,7 +203,7 @@ def test_reorder_is_not_truncated_by_the_default_page_size() -> None:
 
 def test_the_reorder_endpoint_is_retired_not_reordering() -> None:
     """
-    The endpoint no longer reorders: the rule book is read-only since 27.01 (owner
+    The endpoint no longer reorders: the rule book is read-only since 27.01 (project
     decision, 2026-12-08; ``tests/modules/test_firewall_rule_book_read_only.py``). The
     service keeps its fixed reorder for the upgrade path that removes the rule book.
     """

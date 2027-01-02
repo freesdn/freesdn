@@ -112,8 +112,11 @@ describe('a filter with nothing in the events read so far', () => {
     const page = Array.from({ length: 100 }, (_, i) => event(i, DOOR.id, 'motion'));
     stub.answers['/cameras/events/'] = (c: { params?: { limit?: number } }) => ({ items: page.slice(0, c.params?.limit), total: 240 });
     eventsPage();
+    // Beside the tabs, whose counts cover only those: under the rows nobody saw it before scrolling to the end.
+    const note = await screen.findByText('Only the newest 100 of 240 events were looked through.');
+    expect(screen.getAllByText('New')[0].compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
     fireEvent.click(await screen.findByRole('button', { name: /^Face/ }));
-    expect(await screen.findByText('Only the newest 100 of 240 events were looked through.')).toBeInTheDocument();
+    expect(screen.getByText('Only the newest 100 of 240 events were looked through.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     await waitFor(() => expect(eventReads().slice(-1)[0]?.params.limit).toBe(200));
     await settle();

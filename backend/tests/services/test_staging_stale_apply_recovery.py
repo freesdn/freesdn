@@ -93,7 +93,8 @@ async def test_recovery_reason_tells_the_operator_the_outcome_is_unknown() -> No
         if isinstance(v, str) and len(v) > 30
     ]
     assert reasons, "no failure_reason recorded"
-    reason = reasons[0].lower()
+    # A restart of a switch port has a text of its own (E1858); this is every other change's.
+    reason = next((r.lower() for r in reasons if "on the controller" in r), "")
     assert "unknown" in reason, f"reason should flag the unknown outcome: {reason!r}"
     assert "verify" in reason, f"reason should tell the operator to verify: {reason!r}"
 

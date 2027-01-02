@@ -101,17 +101,12 @@ roadmap and how to build it correctly.
 
 If you have hardware from a supported vendor and you run FreeSDN against
 it - even just to try it - filing a report of what works and what does not
-is genuinely useful. The adapter tier list at
+is genuinely useful. The table of adapters in the [README](README.md) grades, for
+each one, what was read and what was changed on a real device, and
 [docs.freesdn.org/adapters/overview](https://docs.freesdn.org/adapters/overview/)
-documents what each adapter is claimed to do. A report that contradicts that
-document is exactly the kind of signal that drives fixes.
-
-Production-tier adapters (Omada, OPNsense, MikroTik, Proxmox, Hikvision) have
-their read/monitoring paths live-validated on real hardware; most write paths
-are contract- and mock-tested rather than field-proven (see the per-adapter
-maturity record). Beta-tier (FreePBX, Grandstream, UniFi, pfSense) and
-Preview-tier (OpenWrt, TrueNAS, ONVIF generic) adapters need more coverage -
-your reports help.
+has the details. A report that contradicts them is exactly the kind of signal
+that drives fixes. It helps most where the table does not say that changes were
+tried in full, and for models and firmware that nobody has named yet.
 
 ### Your own plugins via the SDK
 

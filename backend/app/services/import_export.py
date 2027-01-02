@@ -48,8 +48,11 @@ logger = logging.getLogger(__name__)
 DATA_DIR = Path("/tmp/freesdn_data")
 
 
-# Maximum rows exported per entity type to prevent OOM on large databases
+# Maximum rows exported per entity type to prevent OOM on large databases. A list that
+# is cut says so among the warnings of the file, which an import shows.
 EXPORT_ROW_LIMIT = 10_000
+# 500 switches have more ports than that; read as plain columns, not as whole records.
+EXPORT_PORT_LIMIT = 100_000
 
 # The file of an export limited to some sites starts with this. Until 27.01.0-beta.2 such
 # a file held the whole organization and was named like any other, so a file without it is
@@ -298,6 +301,26 @@ class DataImportExportService:
             raise
 
     @staticmethod
+    async def _capped(
+        session: AsyncSession,
+        data: dict[str, Any],
+        what: str,
+        stmt: Any,
+        limit: int | None = None,
+    ) -> list[Any]:
+        """The rows of ``stmt``, at most ``limit``. A cut list was written like a whole
+        one, and an import of it left the rest out without a word (E1895)."""
+        limit = EXPORT_ROW_LIMIT if limit is None else limit
+        found = (await session.execute(stmt.limit(limit + 1))).all()
+        rows = [row[0] if len(row) == 1 else row for row in found]
+        if len(rows) > limit:
+            there = await session.scalar(select(func.count()).select_from(stmt.subquery()))
+            data.setdefault("warnings", []).insert(
+                0, f"Only {limit} of {there} {what} are in this file"
+            )
+        return rows[:limit]
+
+    @staticmethod
     async def _collect_export_data(
         session: AsyncSession,
         job: ExportJob,
@@ -367,8 +390,9 @@ class DataImportExportService:
 
         # --- Sites ---
         if scope in ("full", "sites", "custom") and (scope != "custom" or "sites" in entity_types):
-            stmt = select(Site).where(*in_scope).limit(EXPORT_ROW_LIMIT)
-            sites = (await session.execute(stmt)).scalars().all()
+            sites = await DataImportExportService._capped(
+                session, data, "sites", select(Site).where(*in_scope).order_by(Site.id)
+            )
             data["entities"]["sites"] = [
                 {
                     "id": str(s.id),
@@ -385,19 +409,13 @@ class DataImportExportService:
         if scope in ("full", "controllers", "custom") and (
             scope != "custom" or "controllers" in entity_types
         ):
-            controllers = (
-                (
-                    await session.execute(
-                        select(Controller)
-                        .where(
-                            Controller.site_id.in_(org_sites_subq),
-                            Controller.deleted_at.is_(None),
-                        )
-                        .limit(EXPORT_ROW_LIMIT)
-                    )
-                )
-                .scalars()
-                .all()
+            controllers = await DataImportExportService._capped(
+                session,
+                data,
+                "controllers",
+                select(Controller)
+                .where(Controller.site_id.in_(org_sites_subq), Controller.deleted_at.is_(None))
+                .order_by(Controller.id),
             )
             data["entities"]["controllers"] = [
                 {
@@ -417,16 +435,13 @@ class DataImportExportService:
         if scope in ("full", "devices", "custom") and (
             scope != "custom" or "devices" in entity_types
         ):
-            devices = (
-                (
-                    await session.execute(
-                        select(Device)
-                        .where(Device.site_id.in_(org_sites_subq), Device.deleted_at.is_(None))
-                        .limit(EXPORT_ROW_LIMIT)
-                    )
-                )
-                .scalars()
-                .all()
+            devices = await DataImportExportService._capped(
+                session,
+                data,
+                "devices",
+                select(Device)
+                .where(Device.site_id.in_(org_sites_subq), Device.deleted_at.is_(None))
+                .order_by(Device.id),
             )
             data["entities"]["devices"] = [
                 {
@@ -453,19 +468,26 @@ class DataImportExportService:
                     session, job, in_scope[0], [d.controller_id for d in devices], only_sites
                 )
                 if left_behind:
-                    data["warnings"] = left_behind
+                    data.setdefault("warnings", []).extend(left_behind)
 
             # Ports
-            ports = (
-                (
-                    await session.execute(
-                        select(DevicePort)
-                        .where(DevicePort.device_id.in_(org_devices_subq))
-                        .limit(EXPORT_ROW_LIMIT)
-                    )
+            ports = await DataImportExportService._capped(
+                session,
+                data,
+                "ports",
+                select(
+                    DevicePort.id,
+                    DevicePort.device_id,
+                    DevicePort.port_number,
+                    DevicePort.name,
+                    DevicePort.port_type,
+                    DevicePort.status,
+                    DevicePort.speed_mbps,
+                    DevicePort.vlan_id,
                 )
-                .scalars()
-                .all()
+                .where(DevicePort.device_id.in_(org_devices_subq))
+                .order_by(DevicePort.device_id, DevicePort.id),
+                EXPORT_PORT_LIMIT,
             )
             data["entities"]["device_ports"] = [
                 {
@@ -475,7 +497,7 @@ class DataImportExportService:
                     "name": getattr(p, "name", None),
                     "port_type": str(p.port_type) if getattr(p, "port_type", None) else None,
                     "status": str(p.status) if p.status else None,
-                    "speed": getattr(p, "speed", None),
+                    "speed": p.speed_mbps,
                     "vlan_id": getattr(p, "vlan_id", None),
                 }
                 for p in ports
@@ -495,10 +517,8 @@ class DataImportExportService:
                         select(UserSiteAccess.user_id).where(UserSiteAccess.site_id.in_(only_sites))
                     )
                 )
-            users = (
-                (await session.execute(select(User).where(*org_users).limit(EXPORT_ROW_LIMIT)))
-                .scalars()
-                .all()
+            users = await DataImportExportService._capped(
+                session, data, "users", select(User).where(*org_users).order_by(User.id)
             )
             data["entities"]["users"] = [
                 {
@@ -524,14 +544,11 @@ class DataImportExportService:
             org_agents = [RemoteAgent.organization_id == org_id, RemoteAgent.deleted_at.is_(None)]
             if job.site_ids:
                 org_agents.append(RemoteAgent.site_id.in_(only_sites))
-            agents = (
-                (
-                    await session.execute(
-                        select(RemoteAgent).where(*org_agents).limit(EXPORT_ROW_LIMIT)
-                    )
-                )
-                .scalars()
-                .all()
+            agents = await DataImportExportService._capped(
+                session,
+                data,
+                "agents",
+                select(RemoteAgent).where(*org_agents).order_by(RemoteAgent.id),
             )
             data["entities"]["agents"] = [
                 {
@@ -555,15 +572,14 @@ class DataImportExportService:
             vpns = (
                 []
                 if job.site_ids
-                else (
-                    await session.execute(
-                        select(VPNConnectionRecord)
-                        .where(VPNConnectionRecord.organization_id == org_id)
-                        .limit(EXPORT_ROW_LIMIT)
-                    )
+                else await DataImportExportService._capped(
+                    session,
+                    data,
+                    "VPN connections",
+                    select(VPNConnectionRecord)
+                    .where(VPNConnectionRecord.organization_id == org_id)
+                    .order_by(VPNConnectionRecord.id),
                 )
-                .scalars()
-                .all()
             )
             data["entities"]["vpn_connections"] = [
                 {
@@ -1557,6 +1573,11 @@ class DataImportExportService:
         (``_SYSTEM_ROWS``). The created rows stay locked until the
         transaction ends, so nothing is added to them between this and the delete."""
         ours = {models[kind].__table__.fullname: ids for kind, ids in created.items()}
+        # In the order of the other jobs that take several of them.
+        for kind in ("controllers", "sites", "devices"):
+            model = models[kind]
+            rows = select(model.id).where(model.id.in_(created[kind])).order_by(model.id)
+            await session.execute(rows.with_for_update())
         held: list[str] = []
         for kind, model in models.items():
             ids = created[kind]

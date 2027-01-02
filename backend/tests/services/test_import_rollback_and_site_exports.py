@@ -434,6 +434,39 @@ async def test_an_old_file_is_hidden_from_a_user_of_that_site(
     assert data_routes._export_visible_to(_admin(w.org), old) is True
 
 
+async def test_an_export_that_is_cut_says_so(
+    db_session: Any, data_dir: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1895: 10,000 of 12,628 ports were written like all of them. The file says it now,
+    where an import shows it."""
+    w = await _two_sites(db_session)
+    for name in ("B", "C", "D"):
+        sw = await _add(db_session, Device(name=name, device_type="switch", site_id=w.b.id))
+        await _add(db_session, DevicePort(device_id=sw.id, port_number=1, speed_mbps=2500))
+    monkeypatch.setattr(import_export, "EXPORT_ROW_LIMIT", 4)
+    monkeypatch.setattr(import_export, "EXPORT_PORT_LIMIT", 2)
+
+    job, exported = await _export(db_session, w.org, [])
+
+    assert {k: len(v) for k, v in exported["entities"].items() if k in ("devices", "sites")} == {
+        "devices": 4,
+        "sites": 2,
+    }
+    assert [p["speed"] for p in exported["entities"]["device_ports"]] == [2500, 2500]
+    assert sorted(exported["warnings"]) == [
+        "Only 2 of 3 ports are in this file",
+        "Only 4 of 5 devices are in this file",
+    ]
+    told = await DataImportExportService.validate_import_file(job.file_path)
+    assert "Only 2 of 3 ports are in this file" in told["warnings"]
+
+
+async def test_an_export_that_is_whole_has_no_warning(db_session: Any, data_dir: None) -> None:
+    w = await _two_sites(db_session)
+    _job, exported = await _export(db_session, w.org, [])
+    assert "warnings" not in exported
+
+
 async def test_an_export_leaves_deleted_rows_out(db_session: Any, data_dir: None) -> None:
     """E225: a deleted site, controller, device and agent came back live from an import
     of the export."""

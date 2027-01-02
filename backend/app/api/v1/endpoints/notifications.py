@@ -37,6 +37,7 @@ from app.services.notification import (
     NotificationService,
     NotificationSeverity,
     ProviderSecretWouldMove,
+    TemplateError,
 )
 
 logger = logging.getLogger(__name__)
@@ -707,13 +708,17 @@ async def send_template_notification(
     # Load the org's configured providers before sending (see /send).
     await service.load_providers_from_db(organization_id=_delivery_org(current_user))
 
-    result = await service.send_template(
-        template_id=template_id,
-        channel=channel,
-        recipient=recipient,
-        variables=variables,
-        organization_id=_delivery_org(current_user),
-    )
+    try:
+        result = await service.send_template(
+            template_id=template_id,
+            channel=channel,
+            recipient=recipient,
+            variables=variables,
+            organization_id=_delivery_org(current_user),
+        )
+    except TemplateError as exc:
+        # A value the template needs was not sent: it names it. Nothing was sent (E1826).
+        raise HTTPException(status_code=422, detail=reply_text(exc)) from None
 
     return NotificationResponse(
         success=result.success,

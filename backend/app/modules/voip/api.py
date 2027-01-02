@@ -1205,6 +1205,12 @@ async def trigger_discovery_scan(
         from app.core.site_access import assert_can_access_site
 
         assert_can_access_site(current_user, site_id, detail="Site not found")
+        # That says nothing to an administrator: the phones found went into a removed
+        # site, where nobody sees them (E1856).
+        try:
+            await service._assert_site_in_org(site_id)
+        except CrossTenantError:
+            raise HTTPException(status_code=404, detail="Site not found") from None
     else:
         site_id = await _site_for_a_new_row(session, current_user)
         if site_id is None:
@@ -3373,7 +3379,7 @@ async def list_all_extensions(
 # =============================================================================
 
 
-#: Who may change an extension may change a ring group (the owner, 2026-12-29, E1545), in the
+#: Who may change an extension may change a ring group (decided 2026-12-29, E1545), in the
 #: sites their grants let them write to. ``voip.manage_extensions`` alone, which an API key may
 #: be limited to, still does.
 _may_change_ring_groups = require_any_permission("voip.manage_phones", "voip.manage_extensions")

@@ -21,6 +21,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from app.modules.base import BaseModule, DeviceSource, ModuleCapability
+from app.modules.firewall.gateway_bodies import rule_family
 from app.modules.manifest import (
     ModuleCategory,
     ModuleManifest,
@@ -139,7 +140,10 @@ def _block_ip_payload(payload: dict[str, Any]) -> dict[str, Any]:
     source = str(payload.get("source_net") or "").strip()
     if not source or source.lower() == "any":
         raise ValueError("firewall.block_ip: source_net must name the address to block")
+    # Without a version OPNsense makes it an IPv4 rule, and refuses an IPv6 address in it.
+    version = {"ipprotocol": "inet6"} if rule_family(source) == "inet6" else {}
     return {
+        **version,
         **payload,
         "action": action,
         "source_net": source,

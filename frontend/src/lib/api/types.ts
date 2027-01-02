@@ -125,8 +125,14 @@ export interface SwitchPort {
 /** A change to a port. `changed_fields` names the fields the user changed: exactly those are written. */
 export interface PortUpdate {
   name?: string;
+  enabled?: boolean;
+  flow_control?: boolean;
   vlan_config?: { mode?: string; native_vlan?: number; tagged_vlans?: number[] };
-  changed_fields: ('name' | 'vlan_config')[];
+  poe_config?: { enabled: boolean };
+  port_isolation?: boolean;
+  rate_limit?: BandwidthControl;
+  storm_control?: StormControl;
+  changed_fields: Exclude<keyof PortUpdate, 'changed_fields'>[];
 }
 
 export interface SwitchPortProfile {
@@ -4390,7 +4396,8 @@ export interface AlertRule {
   paused_reason?: string | null;
   paused_reason_code?:
     | 'author_cannot_edit' | 'author_lacks_all_sites' | 'author_lacks_site'
-    | 'conditions_unreadable' | 'comparison_unreadable' | 'targets_gone' | 'event_never_recorded' | null;
+    | 'conditions_unreadable' | 'comparison_unreadable' | 'targets_gone' | 'event_never_recorded'
+    | 'pattern_unreadable' | null;
   /** The lost site's name (several joined with ", "); only for author_lacks_site. */
   paused_site_name?: string | null;
 }

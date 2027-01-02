@@ -70,7 +70,7 @@ class TestReadOnlyGate:
     @patch("app.adapters.onvif.adapter._is_adapter_read_only", lambda: True)
     async def test_force_true_does_not_lift_read_only(self) -> None:
         """A PTZ move used to pass the gate with ``force=True``; read-only mode
-        refuses live device actions too (owner, 2026-12-12). ``_connected`` is
+        refuses live device actions too (decided 2026-12-12). ``_connected`` is
         pre-set so no socket is opened."""
         adapter = _make_adapter()
         adapter._connected = True

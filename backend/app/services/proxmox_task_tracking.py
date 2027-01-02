@@ -567,7 +567,7 @@ async def observe_task(session: AsyncSession, change: AdapterPendingChange) -> N
         observation["finished_at"] = now.isoformat()
         change.provider_task_next_poll_at = None
     elif node_power and (change.applied_at is None or now - change.applied_at > NODE_POWER_WINDOW):
-        # Owner decision 2026-12-08: no answer within about 15 minutes leaves the row
+        # Project decision 2026-12-08: no answer within about 15 minutes leaves the row
         # unknown, as before node power was observed; the operator resolves it.
         observation.update(status="unknown", detail="node_power_requires_manual_verification")
         change.provider_task_next_poll_at = None

@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * An enable that a disable, upgrade or uninstall overtook answers 200 with is_active false: the state that won
- * (main agent, 2026-12-18). The row only re-read the list, so it stayed off as if Enable had done nothing. It now
+ * (seen 2026-12-18). The row only re-read the list, so it stayed off as if Enable had done nothing. It now
  * says the plugin was turned off again by another request, as a neutral note, not an error.
  */
 import type { AxiosResponse } from 'axios';

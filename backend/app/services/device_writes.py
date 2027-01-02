@@ -5,7 +5,7 @@ FreeSDN - Device writes made directly from a request
 ====================================================
 
 Two kinds of device write do not wait in the pending-change queue, and each
-leaves a record (``docs/agents/STAGING-MIGRATION.md``, options 2 and 3):
+leaves a record:
 
 * **Configuration writes** (:func:`write_through_staging`). Staged and applied
   in the same request through ``AdapterStagingService.apply_now``: refused
@@ -377,7 +377,7 @@ class FullConfigPushUnsupported(RuntimeError):
     """
 
 
-# Owner decision for 27.01 (2026-12-10, option a): the enterprise config templates,
+# Project decision for 27.01 (2026-12-10, option a): the enterprise config templates,
 # drift (reconciliation) and bulk config push are records only. Their drift compares a
 # template with what FreeSDN recorded, not the device; a push or a remediation needs a
 # whole-config push no adapter has. The multi-firewall path that reaches real gear is the

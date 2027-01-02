@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { clampOffset, clampPage } from '../paging';
+import { clampOffset, clampPage, keepWhilePaging } from '../paging';
 
 describe('paging clamps', () => {
   it('keeps a page index within the pages there are', () => {
@@ -40,5 +40,32 @@ describe('the camera pages keep their pages in range', () => {
 
   it('the display wall', () => {
     expect(wall).toContain('clampPage(page, pageCount)');
+  });
+});
+
+describe('keepWhilePaging', () => {
+  const before = { items: ['of the page before'] };
+  const cameras = (siteId: string | null, offset: number) => ['cameras', { siteId, search: undefined, offset }];
+
+  it('keeps the rows while only the page changes', () => {
+    expect(keepWhilePaging(cameras('s1', 200), 'offset')(before, { queryKey: cameras('s1', 0) })).toBe(before);
+    expect(keepWhilePaging(['logs', 2, 'error'], 1)(before, { queryKey: ['logs', 1, 'error'] })).toBe(before);
+  });
+
+  it('shows no rows of another site, filter or search', () => {
+    expect(keepWhilePaging(cameras('s2', 0), 'offset')(before, { queryKey: cameras('s1', 0) })).toBeUndefined();
+    expect(keepWhilePaging(['logs', 1, 'info'], 1)(before, { queryKey: ['logs', 1, 'error'] })).toBeUndefined();
+    expect(keepWhilePaging(cameras('s1', 0), 'offset')(undefined, undefined)).toBeUndefined();
+  });
+
+  /** A list by pages from the server whose rows go meanwhile switches "Next" off, or takes it away, with the focus on it. */
+  it('every list with page buttons keeps its rows, or has them all already', () => {
+    const sources = import.meta.glob(['/src/**/*.tsx', '!/src/**/__tests__/**', '!/src/**/*.stories.*'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+    const ALL_THERE = ['button.tsx', 'CameraDisplayWall.tsx', 'WallToolbar.tsx'];
+    const offenders = Object.entries(sources)
+      .filter(([, text]) => /\bturnsPage\b/.test(text) && !/keepWhilePaging\([\s\S]*usePageTurn\(|keepPreviousData/.test(text))
+      .map(([file]) => file.split('/').pop()!)
+      .filter((file) => !ALL_THERE.includes(file));
+    expect(offenders).toEqual([]);
   });
 });

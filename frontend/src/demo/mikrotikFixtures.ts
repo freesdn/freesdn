@@ -157,9 +157,9 @@ const simpleQueues = [
 ];
 
 const backupFiles = [
-  { '.id': '*1', name: 'dc-edge-ccr-2026-06-01.backup', type: 'backup', size: '412 KiB', 'creation-time': '2026-06-01 02:00:04' },
-  { '.id': '*2', name: 'dc-edge-ccr-2026-06-07.backup', type: 'backup', size: '418 KiB', 'creation-time': '2026-06-07 02:00:03' },
-  { '.id': '*3', name: 'dc-edge-ccr-2026-06-07.rsc', type: 'script', size: '21 KiB', 'creation-time': '2026-06-07 02:00:05' },
+  { '.id': '*1', name: 'dc-edge-ccr-2026-06-01.backup', type: 'backup', size: '421888', 'creation-time': '2026-06-01 02:00:04' },
+  { '.id': '*2', name: 'dc-edge-ccr-2026-06-07.backup', type: 'backup', size: '428032', 'creation-time': '2026-06-07 02:00:03' },
+  { '.id': '*3', name: 'dc-edge-ccr-2026-06-07.rsc', type: 'script', size: '21504', 'creation-time': '2026-06-07 02:00:05' },
 ];
 
 const coreSwitches = [

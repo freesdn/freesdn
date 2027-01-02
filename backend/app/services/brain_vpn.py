@@ -30,7 +30,7 @@ from app.adapters import get_adapter
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.models.core import Controller, Site
 from app.models.vpn import SiteVPNConfiguration, VPNSource, VPNStatus, VPNType
-from app.schemas.vpn import _assert_openvpn_config_safe
+from app.schemas.vpn import openvpn_config_to_keep
 from app.services.device_writes import adapter_has
 from app.services.vpn_preflight import forget_old_test
 
@@ -851,7 +851,7 @@ class BrainVPNService:
         # schema and the materializer, so the ingest paths cannot drift. The loop
         # below only extracts metadata from a config that already passed it.
         try:
-            _assert_openvpn_config_safe(content)
+            openvpn_config_to_keep(content)
         except ValueError as exc:
             raise ValueError(f"OpenVPN config refused: {exc}") from exc
 

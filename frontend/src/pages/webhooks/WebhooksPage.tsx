@@ -11,7 +11,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { PageHeader, PageToolbar } from '@/components/layout';
-import { integrationsApi, webhooksApi, Webhook, WebhookDelivery, getApiErrorMessage } from '@/lib/api';
+import { webhooksApi, Webhook, WebhookDelivery, getApiErrorMessage } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -69,6 +69,8 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useBulkRun } from '@/hooks/useBulkRun';
+import { everyIntegration } from '@/lib/api/everyRow';
+import { wholeList } from '@/lib/api/readAllPages';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
@@ -405,16 +407,10 @@ export default function WebhooksPage() {
   const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedWebhooks, setSelectedWebhooks] = useState<Webhook[]>([]);
 
-  // Query webhooks. Request the backend's max page size (per_page caps at
-  // 100, see backend/app/api/v1/endpoints/webhooks.py) so search/filter/stats
-  // operate over the full set instead of silently truncating at the default
-  // 20-row first page.
+  // Every webhook, page by page: search, counts and the file are of all of them.
   const { data, isLoading, error, isLoadingError, isRefetchError, dataUpdatedAt, refetch, isFetching } = useQuery({
     queryKey: ['webhooks'],
-    queryFn: async () => {
-      const response = await webhooksApi.list({ per_page: 100 });
-      return response.data;
-    },
+    queryFn: async () => (await wholeList<Webhook>(100, (_offset, page) => webhooksApi.list({ page, per_page: 100 }))).data,
   });
 
   // An integration owns a webhook, which goes when the integration is deleted. The
@@ -422,7 +418,7 @@ export default function WebhooksPage() {
   // too. Matched on the id it stores: the webhook's name can be changed.
   const integrationsQuery = useQuery({
     queryKey: ['integrations'],
-    queryFn: async () => (await integrationsApi.list({ per_page: 100 })).data,
+    queryFn: everyIntegration,
     refetchOnMount: 'always',
   });
   const integrationOf = new Map(

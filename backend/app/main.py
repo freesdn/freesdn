@@ -61,6 +61,7 @@ from app.core.startup import (  # noqa: E402
     MODULE_FAILURES,
     MODULE_FAILURES_ENABLED,
     SUBSYSTEM_STATUS,
+    build_routes,
 )
 
 
@@ -539,37 +540,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         SUBSYSTEM_STATUS["plugin_reconcile"] = "degraded"
         logger.warning("Plugin reconciler failed to start: %s", exc, exc_info=True)
 
-    # Sync module-managed devices (NVRs, phones, firewalls) into core devices
-    # table AND create firmware status records so Device Inventory, Topology,
-    # and Firmware Management pages all show every device type immediately.
-    #
-    # Run in the BACKGROUND (not awaited in the lifespan): a slow/large sync — or
-    # this growing to make live adapter calls — must never block startup or trip
-    # the Gunicorn worker boot timeout into an API crash-loop.
-    # Startup completes immediately; data populates a moment later and pages
-    # refetch. Strong ref on app.state so the task isn't GC'd.
-    async def _initial_device_sync() -> None:
-        try:
-            from app.db import async_session_factory
-            from app.services.device_sync import DeviceSyncService
-            from app.services.firmware import PersistentFirmwareService as fw_svc
+    # Module-managed devices (NVRs, phones, firewalls) go into the core devices table, with
+    # their firmware records, so that every page shows them soon after a start. A worker does
+    # it, never this process (E1898). Not awaited: a start does not wait for Valkey. Strong ref
+    # on app.state so the task isn't GC'd.
+    async def _ask_for_device_sync() -> None:
+        from app.services.device_sync import request_sync_after_start
 
-            async with async_session_factory() as session:
-                sync_result = await DeviceSyncService.sync_all(session)
-                logger.info("Initial device sync: %s", sync_result)
-                # Create/update firmware status records for all devices
-                fw_result = await fw_svc.check_updates(session, sync_registry=False)
-                await session.commit()
-                logger.info("Initial firmware check: %s", fw_result)
-            SUBSYSTEM_STATUS["device_sync"] = "healthy"
+        try:
+            await _asyncio.to_thread(request_sync_after_start)
         except Exception as exc:
-            SUBSYSTEM_STATUS["device_sync"] = "degraded"
-            logger.warning("Initial device sync failed: %s", exc, exc_info=True)
+            logger.warning("No device sync after the start, the next periodic one does it: %s", exc)
 
     import asyncio as _asyncio
 
-    SUBSYSTEM_STATUS["device_sync"] = "pending"
-    app.state._initial_sync_task = _asyncio.create_task(_initial_device_sync())
+    app.state._initial_sync_task = _asyncio.create_task(_ask_for_device_sync())
 
     # Seed built-in DPI classification rules (idempotent)
     try:
@@ -622,6 +607,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     except Exception:
         logger.warning("Failed to start the API's sign of life", exc_info=True)
 
+    # After the plugins, whose routes are in there too.
+    build_routes(app)
+
     yield
 
     # Shutdown
@@ -661,6 +649,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         automation_stopping = _asyncio.ensure_future(_after(listening_stopped, _automation.stop))
     except Exception:
         logger.debug("Error stopping automation intake", exc_info=True)
+    # A camera somebody moves now would turn on: its limit ends with this process (E1860).
+    moves_ended: Any = None
+    try:
+        from app.modules.cameras.ptz_limit import end_moves_now
+
+        moves_ended = _asyncio.ensure_future(end_moves_now())
+    except Exception:
+        logger.debug("Error ending the cameras' moves", exc_info=True)
     if listening_stopped is not None:
         try:
             await listening_stopped
@@ -724,6 +720,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             await automation_stopping
     except Exception:
         logger.debug("Error stopping automation engine", exc_info=True)
+
+    try:
+        if moves_ended is not None:
+            await moves_ended
+            # And what an automation's last action still moved.
+            await end_moves_now()
+    except Exception:
+        logger.debug("Error ending the cameras' moves", exc_info=True)
 
     # A write that must not end half way goes on after its request was cancelled. It needs
     # what is stopped from here on (events, the adapter pool, the database).

@@ -517,7 +517,7 @@
       "brain": "大脑",
       "descriptionMiddle": "（权威 L3 网关），其余设备指定为",
       "limbs": "肢体",
-      "descriptionAfter": "（L2 交换机或辅助设备）。大脑的配置为规范配置，并将分发给各肢体设备。",
+      "descriptionAfter": "（L2 交换机或辅助设备）。大脑的配置为规范配置，并将分发给各肢体设备。在 OpenWrt 肢体上，这会创建 VLAN 的接口及其防火墙区域；在 OPNsense 和 pfSense 上则创建 VLAN 接口。哪些交换机端口和 Wi-Fi 网络承载该 VLAN，FreeSDN 不会在这些设备上设置。",
       "online": "在线",
       "offline": "离线",
       "roleBrain": "大脑",

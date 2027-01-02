@@ -44,7 +44,7 @@ import {
   type OnEdgesChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { toPng } from 'html-to-image';
+import { toBlob } from 'html-to-image';
 import { topologyApi, deviceControlApi } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useSiteStore } from '@/stores/siteStore';
@@ -86,6 +86,8 @@ import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
 import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
+import { fileNamePart, saveFile } from '@/lib/saveFile';
+import { mapPicture } from './mapPicture';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { linkSpeed } from './linkSpeed';
 
@@ -170,12 +172,21 @@ type TopologyEdgeData = {
   status: string;
   link_type: string;
   discovered_via: string | null;
+  /** One link of a large map. */
+  plain?: boolean;
 };
 
 type TopologyFlowEdge = Edge<TopologyEdgeData, 'topology'>;
 
 /** `layout_run` marks the answer of a layout the user chose, with the time it came: new for each choice. */
 type PlacedGraph = TopologyGraph & { layout_run?: number };
+
+/**
+ * From this many devices or links on, the map draws only what is in view, and its links neither move nor blur what is
+ * behind their labels. With 622 linked devices all of that held the page for 2 s and could end the browser tab.
+ */
+const LARGE_MAP = 150;
+const isLarge = (graph: TopologyGraph) => graph.nodes.length > LARGE_MAP || graph.edges.length > LARGE_MAP;
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -328,7 +339,10 @@ function TopologyLinkEdge({
       {hasLabel && (
         <EdgeLabelRenderer>
           <div
-            className="bg-background/80 backdrop-blur-sm border border-border rounded px-1.5 py-0.5 flex items-center gap-1.5 pointer-events-auto"
+            className={cn(
+              'border border-border rounded px-1.5 py-0.5 flex items-center gap-1.5 pointer-events-auto',
+              data?.plain ? 'bg-background/95' : 'bg-background/80 backdrop-blur-sm',
+            )}
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
@@ -633,12 +647,13 @@ function TopologyCanvas({
       };
     });
 
+    const plain = isLarge(graph);
     const flowEdges: TopologyFlowEdge[] = graph.edges.map((e) => ({
       id: e.id,
       source: e.source_id,
       target: e.target_id,
       type: 'topology' as const,
-      animated: e.status === 'up',
+      animated: e.status === 'up' && !plain,
       data: {
         source_port: e.source_port,
         target_port: e.target_port,
@@ -646,6 +661,7 @@ function TopologyCanvas({
         status: e.status,
         link_type: e.link_type,
         discovered_via: e.discovered_via,
+        plain,
       },
     }));
 
@@ -724,6 +740,7 @@ function TopologyCanvas({
       onMove={(_evt, vp) => {
         onViewportRef.current = vp;
       }}
+      onlyRenderVisibleElements={isLarge(graph)}
       fitView={false}
       minZoom={0.1}
       maxZoom={4}
@@ -755,7 +772,7 @@ function TopologyCanvas({
 
       {/* Legend overlay · beside the zoom controls in the same corner, not over them */}
       <Panel position="bottom-left" className="!m-3 !ml-14">
-        <div className="bg-background/90 backdrop-blur-sm border border-border rounded-lg px-3 py-2 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 shadow-sm">
+        <div data-map-legend className="bg-background/90 backdrop-blur-sm border border-border rounded-lg px-3 py-2 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 shadow-sm">
           {Object.entries(STATUS_COLORS).map(([status, color]) => (
             <span key={status} className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
@@ -1017,6 +1034,7 @@ export default function TopologyPage() {
   // Site context · synced with global site selector
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const siteId = selectedSiteId ?? '';
+  const siteName = useSiteStore((s) => s.sites.find((site) => site.id === selectedSiteId)?.name);
 
   // UI state
   const [showHealth, setShowHealth] = useState(true);
@@ -1179,22 +1197,24 @@ export default function TopologyPage() {
   }, []);
 
   // Export PNG
-  const handleExportPng = useCallback(() => {
+  const handleExportPng = async () => {
     const el = canvasContainerRef.current?.querySelector('.react-flow') as HTMLElement | null;
-    if (!el) return;
+    if (!el || !graph) return;
     // Read actual background from CSS variables so export respects light/dark theme
     const rawBg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
     const bgColor = rawBg ? `hsl(${rawBg})` : getComputedStyle(document.body).backgroundColor;
-    toPng(el, {
-      backgroundColor: bgColor,
-      quality: 1,
-    }).then((dataUrl) => {
-      const a = document.createElement('a');
-      a.download = `topology-${localDate()}.png`;
-      a.href = dataUrl;
-      a.click();
-    }).catch(() => toast({ variant: 'destructive', title: t('TopologyPage.toast.exportFailed') }));
-  }, [toast, t]);
+    // A large map holds only the devices in view: the picture is of these, and says so.
+    const inView = isLarge(graph);
+    const name = `topology-${fileNamePart(siteName, 'all-sites')}-${localDate()}`;
+    try {
+      const file = inView ? await toBlob(el, { backgroundColor: bgColor }) : await mapPicture(el, nodesRef.current, bgColor);
+      if (!file) throw new Error('The picture is empty');
+      saveFile(`${name}${inView || graph.truncated ? '-part' : ''}.png`, file);
+      if (inView) toast({ title: t('TopologyPage.toast.pictureOfView'), description: t('TopologyPage.toast.pictureOfViewHint') });
+    } catch {
+      toast({ variant: 'destructive', title: t('TopologyPage.toast.exportFailed') });
+    }
+  };
 
   // A layout is computed for one site; without one the picker is disabled.
   const handleLayoutChange = (algorithm: string) => {
@@ -1283,7 +1303,7 @@ export default function TopologyPage() {
               <TooltipProvider delayDuration={200}>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button aria-label={t('common:exportPng')} variant="outline" size="icon" className="h-8 w-8" onClick={handleExportPng}>
+                    <Button aria-label={t('common:exportPng')} variant="outline" size="icon" className="h-8 w-8" onClick={() => void handleExportPng()} disabled={!graph?.nodes.length}>
                       <Download className="h-3.5 w-3.5" />
                     </Button>
                   </TooltipTrigger>

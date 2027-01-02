@@ -149,7 +149,7 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
                     <React.Fragment key={id}>
                       <TableRow
                         className={cn('cursor-pointer hover:bg-muted/50', PRESSABLE_ROW_FOCUS)}
-                        onClick={() => setExpandedId(isExpanded ? null : id)} {...pressable(() => setExpandedId(isExpanded ? null : id), { role: null, expanded: isExpanded })}
+                        onClick={() => setExpandedId(isExpanded ? null : id)} {...pressable(() => setExpandedId(isExpanded ? null : id), { role: null, label: id, expanded: isExpanded })}
                       >
                         <TableCell>
                           {isExpanded

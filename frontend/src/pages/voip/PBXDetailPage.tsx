@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { refreshPbxLists } from './refreshAfterPbxSync';
 import { countSyncGaps, groupSyncGaps, joinLabels } from './pbxSyncGaps';
 import { SectionBoundary } from '@/components/SectionBoundary';
@@ -796,7 +797,7 @@ export default function PBXDetailPage() {
   const [showCallDialog, setShowCallDialog] = useState(false);
   const [callForm, setCallForm] = useState({ extension: '', destination: '' });
 
-  // Read-only mode refuses placing and hanging up calls (owner 2026-12-12, S6): they act on the PBX at once.
+  // Read-only mode refuses placing and hanging up calls (decided 2026-12-12, S6): they act on the PBX at once.
   const callsBlocked = useUIStore((s) => s.readOnlyMode) ? t('PBXDetailPage.readOnlyCalls') : undefined;
   // Applying the configuration reloads Asterisk, so read-only mode refuses it too.
   const reloadBlocked = useUIStore((s) => s.readOnlyMode) ? t('PBXDetailPage.readOnlyReload') : undefined;
@@ -1875,6 +1876,7 @@ export default function PBXDetailPage() {
         )}
 
         {/* ──────────── Extensions ──────────── */}
+        {activeTab === 'extensions' && <ListCapNote shown={extensions.length} total={extRes?.data?.total} className="mb-3" />}
         {activeTab === 'extensions' && (
           <PBXExtensionsTab
             extensions={extensions}
@@ -1904,6 +1906,7 @@ export default function PBXDetailPage() {
         )}
 
         {/* ──────────── Ring Groups ──────────── */}
+        {activeTab === 'ring-groups' && <ListCapNote shown={ringGroups.length} total={rgRes?.data?.total} className="mb-3" />}
         {activeTab === 'ring-groups' && (
           <PBXRingGroupsTab
             ringGroups={ringGroups}

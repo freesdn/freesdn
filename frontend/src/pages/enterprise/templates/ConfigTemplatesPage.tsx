@@ -24,6 +24,7 @@ import {
   Eye,
   Copy,
 } from 'lucide-react';
+import { formatCount } from '@/lib/formatLocale';
 import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -58,6 +59,7 @@ import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { jsonProblem, pasteOverEmpty, readJson } from '@/lib/jsonText';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { RecordsOnlyNote } from '../components/RecordsOnlyNote';
 import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
@@ -68,6 +70,9 @@ const SCOPE_ICONS: Record<string, React.ElementType> = {
   site: Building2,
   device_group: Server,
 };
+
+/** The most templates the server gives in one answer. */
+const TEMPLATES_READ = 500;
 
 export default function ConfigTemplatesPage() {
   const { t } = useTranslation('enterprise');
@@ -102,15 +107,8 @@ export default function ConfigTemplatesPage() {
           message: t('ConfigTemplatesPage.validation.targetRequired'),
         });
       }
-      try {
-        JSON.parse(data.config);
-      } catch {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['config'],
-          message: t('ConfigTemplatesPage.validation.invalidJson'),
-        });
-      }
+      const problem = jsonProblem(data.config, 'object');
+      if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config'], message: problem });
     });
   type TemplateFormValues = z.infer<typeof templateSchema>;
 
@@ -137,9 +135,9 @@ export default function ConfigTemplatesPage() {
       };
 
   const { data: templates, isLoading, error: failure, isLoadingError, isRefetchError, dataUpdatedAt, refetch } = useQuery({
-    // Every template (500 is the most the server gives, its default is 100), and the scope filter in the page: the cards count them all.
+    // As many as the server gives (its default is 100), and the scope filter in the page: the cards count them all.
     queryKey: ['enterprise', 'templates'],
-    queryFn: () => enterpriseApi.listTemplates({ limit: 500 }).then(r => r.data),
+    queryFn: () => enterpriseApi.listTemplates({ limit: TEMPLATES_READ }).then(r => r.data),
   });
 
   // Centralised error helper, the 3 mutations below previously had no
@@ -199,6 +197,9 @@ export default function ConfigTemplatesPage() {
     );
   }, [allTemplates, search, filterScope]);
 
+  // The server names no total: a full answer may be a cut one, so the cards say "500+" and the list says why.
+  const cut = allTemplates.length >= TEMPLATES_READ;
+  const counted = (n: number) => (cut ? `${formatCount(n)}+` : n);
   const byScope = allTemplates.reduce(
     (acc, t) => {
       acc[t.scope] = (acc[t.scope] || 0) + 1;
@@ -329,10 +330,10 @@ export default function ConfigTemplatesPage() {
         columns={4}
         isLoading={isLoading}
         stats={[
-          { title: t('ConfigTemplatesPage.stats.total.title'), value: allTemplates.length, icon: FileCode2, variant: 'default', description: t('ConfigTemplatesPage.stats.total.description') },
-          { title: t('ConfigTemplatesPage.stats.organization.title'), value: byScope.organization ?? 0, icon: Building2, variant: 'default', description: t('ConfigTemplatesPage.stats.organization.description') },
-          { title: t('ConfigTemplatesPage.stats.siteGroup.title'), value: byScope.site_group ?? 0, icon: Layers, variant: 'default', description: t('ConfigTemplatesPage.stats.siteGroup.description') },
-          { title: t('ConfigTemplatesPage.stats.siteDevice.title'), value: (byScope.site ?? 0) + (byScope.device_group ?? 0), icon: Server, variant: 'default', description: t('ConfigTemplatesPage.stats.siteDevice.description') },
+          { title: t('ConfigTemplatesPage.stats.total.title'), value: counted(allTemplates.length), icon: FileCode2, variant: 'default', description: t('ConfigTemplatesPage.stats.total.description') },
+          { title: t('ConfigTemplatesPage.stats.organization.title'), value: counted(byScope.organization ?? 0), icon: Building2, variant: 'default', description: t('ConfigTemplatesPage.stats.organization.description') },
+          { title: t('ConfigTemplatesPage.stats.siteGroup.title'), value: counted(byScope.site_group ?? 0), icon: Layers, variant: 'default', description: t('ConfigTemplatesPage.stats.siteGroup.description') },
+          { title: t('ConfigTemplatesPage.stats.siteDevice.title'), value: counted((byScope.site ?? 0) + (byScope.device_group ?? 0)), icon: Server, variant: 'default', description: t('ConfigTemplatesPage.stats.siteDevice.description') },
         ]}
       />
 
@@ -363,6 +364,12 @@ export default function ConfigTemplatesPage() {
           </Button>
         )}
       </PageToolbar>
+
+      {cut && (
+        <p role="note" className="text-sm text-muted-foreground">
+          {t('common:ListCapNote.first', { shown: formatCount(allTemplates.length) })}
+        </p>
+      )}
 
       <DataTable
         data={filtered} searchQuery={search}
@@ -431,7 +438,7 @@ export default function ConfigTemplatesPage() {
         contentClassName="max-w-2xl max-h-[90vh] overflow-y-auto"
         onSubmit={async (values) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const config: Record<string, any> = JSON.parse(values.config); // schema-validated
+          const config: Record<string, any> = readJson(values.config); // schema-validated
           // An organization template has no target: the server refuses one.
           const scopeId = values.scope === 'organization' ? '' : values.scope_id;
           const payload = {
@@ -596,8 +603,9 @@ export default function ConfigTemplatesPage() {
                   <FormLabel>{t('ConfigTemplatesPage.form.config')}</FormLabel>
                   <FormControl>
                     <textarea
-                      className="w-full h-64 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full h-64 font-mono text-sm bg-background border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                       spellCheck={false}
+                      onPaste={pasteOverEmpty}
                       {...field}
                     />
                   </FormControl>

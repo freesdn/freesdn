@@ -5,7 +5,7 @@
 Every gateway write answered an unknown outcome as a plain 502 (or as the timeout that
 stopped it), so the page could not say "it may have been made; check the device before
 trying again". The error envelope now carries ``type: outcome_unknown``, whatever error
-stopped the write, and its status stays 502 (the UI agent's choice: a 409 reads as
+stopped the write, and its status stays 502 (our choice: a 409 reads as
 another's change).
 """
 

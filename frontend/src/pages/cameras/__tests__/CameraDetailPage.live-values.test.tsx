@@ -7,9 +7,9 @@
  */
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import CameraDetailPage from '../CameraDetailPage';
-import { settle, signIn, Status, stubApi } from './camerasApiStub';
+import { signIn, Status, stubApi } from './camerasApiStub';
 
 const ID = '0f6c1a52-6d1e-4a4b-9b55-1d2f3c4b5a69';
 const URL = `/cameras/${ID}/image`;
@@ -58,7 +58,7 @@ describe('saving an image setting', () => {
     let reads = 0;
     stub.answers[`GET ${URL}`] = () => (reads++ === 0 ? image : new Promise((r) => { answer = r; }));
     const slider = await save();
-    await settle(50);
+    await turns();
     expect(slider).toHaveAttribute('aria-valuenow', '51');
     // The camera may round what it was sent: what it answers wins.
     answer({ ...image, brightness: 52 });
@@ -70,7 +70,7 @@ describe('saving an image setting', () => {
     let reads = 0;
     stub.answers[`GET ${URL}`] = () => (reads++ === 0 ? image : new Status(502));
     const slider = await save();
-    await settle(300);
+    await turns();
     expect(slider).toHaveAttribute('aria-valuenow', '51');
     await waitFor(() => expect(screen.queryByText('Unsaved')).toBeNull());
   });
@@ -82,8 +82,8 @@ describe('saving an image setting', () => {
     fireEvent.keyDown(slider, { key: 'ArrowRight' });
     stub.answers[`GET ${URL}`] = { ...image, brightness: 51 };
     answer({});
-    await settle(50);
+    await turns();
     expect(slider).toHaveAttribute('aria-valuenow', '52');
-    expect(screen.getByRole('button', { name: /Save/ })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save/ })).toBeEnabled());
   });
 });

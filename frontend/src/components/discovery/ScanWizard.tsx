@@ -35,6 +35,7 @@ import { cn } from '@/lib/utils';
 import type { ScanRequest } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { splitList } from '@/lib/listText';
 
 interface SiteItem {
   id: string;
@@ -108,7 +109,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
       if (selectedController) onStartControllerScan(selectedController);
       return;
     }
-    const targets = subnet.split(/[,\n]+/).map(t => t.trim()).filter(Boolean);
+    const targets = splitList(subnet);
     const request: ScanRequest = {
       site_id: selectedSite,
       scan_type: scanType,
@@ -351,7 +352,7 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
               {scanType === 'subnet' ? (
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-muted-foreground">{t('ScanWizard.review.targets')}</span>
-                  <span className="font-mono text-xs">{t('ScanWizard.review.targetCount', { count: subnet.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).length })}</span>
+                  <span className="font-mono text-xs">{t('ScanWizard.review.targetCount', { count: splitList(subnet).length })}</span>
                 </div>
               ) : (
                 <div className="flex items-center justify-between text-sm">

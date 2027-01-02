@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 
 import { api, getApiErrorMessage } from '@/lib/api';
+import { fileProblem, uploadFailure } from '@/lib/intake';
 import { useAuthStore } from '@/stores/authStore';
 import { EmptyState, SearchEmptyState, ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
@@ -124,7 +125,7 @@ function InstallPluginDialog({
   // disagree with the version number next to them.
   const [restartNote, setRestartNote] = useState<string | null>(null);
   // The install's own note when no restart is needed: an upload or URL install answers with the unsigned-plugin
-  // warning (owner 2026-12-17, row 82). The dialog closed at once, so the warning was never shown.
+  // warning (decided 2026-12-17, row 82). The dialog closed at once, so the warning was never shown.
   const [installedNote, setInstalledNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -158,11 +159,13 @@ function InstallPluginDialog({
       }
       onClose();
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    onError: (err: any) => {
-      setError(getApiErrorMessage(err, t('PluginsPage.errors.installFailed')));
+    onError: async (err: unknown, file) => {
+      const { text, chooseAgain } = await uploadFailure(err, file, t('common:intake.lost'), t('PluginsPage.errors.installFailed'));
+      setError(text);
+      if (chooseAgain) setSelectedFile(null);
     },
   });
+  const zipProblem = selectedFile ? fileProblem(selectedFile, { ends: ['.zip'], takes: t('common:intake.file.zip') }) : undefined;
 
   const installUrlMutation = useMutation({
     mutationFn: (url: string) => api.post('/plugins/install-url', { url }),
@@ -271,8 +274,14 @@ function InstallPluginDialog({
               type="file"
               accept=".zip"
               className="hidden"
-              onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                // The same file again, after it was repaired, is a new choice too.
+                e.target.value = '';
+                if (file) { setSelectedFile(file); setError(null); }
+              }}
             />
+            {zipProblem && <p role="alert" className="mt-2 text-sm text-destructive wrap-anywhere">{zipProblem}</p>}
           </TabsContent>
 
           <TabsContent value="url" className="mt-4">
@@ -318,7 +327,7 @@ function InstallPluginDialog({
               !!restartNote ||
               !!installedNote ||
               !trustAcknowledged ||
-              (tab === 'file' && !selectedFile) ||
+              (tab === 'file' && (!selectedFile || !!zipProblem)) ||
               (tab === 'url' && !urlValue.trim())
             }
           >

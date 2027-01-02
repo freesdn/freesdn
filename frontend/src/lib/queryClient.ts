@@ -9,7 +9,11 @@
 import { MutationCache, QueryClient } from '@tanstack/react-query';
 import { keepFailedRead } from './keepFailedRead';
 import { emitMutationError } from './toastBridge';
+import { parseApiError } from './api/errors';
 import { liveReadRetryDelay, retryWhenDeviceBusy } from './api/liveRead';
+import { forgetOtherPerson } from './otherPerson';
+import { forgetSearches } from '@/hooks/useRememberedSearch';
+import { useSiteStore } from '@/stores/siteStore';
 
 // every per-tab stage mutation
 // invalidates only its own list key. The Pending Changes badge + drawer
@@ -55,8 +59,7 @@ function looksLikePendingChange(data: unknown): boolean {
 
 // A write whose answer was lost (HTTP 502, error.type "outcome_unknown") may or may not have changed the device or
 // controller. Whatever the page shows may now be stale either way, so every query on screen is refetched, whichever
-// page made the write and whether or not it has its own onError. Read from the response body directly: this module
-// stays free of axios and api imports.
+// page made the write and whether or not it has its own onError. Read from the response body directly.
 export function isOutcomeUnknownError(error: unknown): boolean {
   const body = (error as { response?: { data?: unknown } } | null)?.response?.data;
   const inner = (body as { error?: { type?: unknown } } | null | undefined)?.error;
@@ -79,7 +82,10 @@ const mutationCache = new MutationCache({
   // The toast is dispatched through toastBridge so this non-React module stays
   // free of React/i18n/axios imports (and the import cycle that would create).
   onError: (error, _variables, _context, mutation) => {
-    if (isOutcomeUnknownError(error)) void queryClient.invalidateQueries();
+    // The same for a change that the web server answered in place of the API: the page tells the person to look. When no
+    // answer came at all, the lists are read again as soon as the server is back.
+    const { status, unanswered } = parseApiError(error);
+    if (isOutcomeUnknownError(error) || (unanswered && status !== null)) void queryClient.invalidateQueries();
     if (mutation.options.onError) return;
     emitMutationError(error);
   },
@@ -97,6 +103,24 @@ export const queryClient = keepFailedRead(new QueryClient({
       retry: retryWhenDeviceBusy(1),
       retryDelay: liveReadRetryDelay,
       refetchOnWindowFocus: false,
+      // Without a network the browser says "offline", and the library then holds every request back: a page showed its
+      // loading state without an end, also with FreeSDN on this machine or on a cable the browser does not count.
+      networkMode: 'always',
     },
+    // And a held-back write ran by itself as soon as the network was there again, minutes after the button was pressed.
+    mutations: { networkMode: 'always' },
   },
 }));
+
+/**
+ * Drops what was read for the person whose session ended, by signing out or because it expired: every cached answer,
+ * the list of sites, and the search texts kept for the Back button. The next person on this browser starts with a list
+ * that counts as read for the first time.
+ * It stands here because the page has loaded this file already: at the end of a session the server may be away.
+ */
+export function forgetPerson(): void {
+  queryClient.clear();
+  useSiteStore.setState({ sites: [] });
+  forgetSearches();
+  forgetOtherPerson();
+}

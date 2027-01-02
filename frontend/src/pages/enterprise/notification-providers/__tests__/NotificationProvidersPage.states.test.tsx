@@ -211,14 +211,16 @@ describe('the custom headers of a webhook', { timeout: 20_000 }, () => {
     const headers = await within(dialog).findByRole('textbox', { name: /headers/i });
     await user.clear(headers);
     await user.type(headers, '{{"X-Team": ');
-    expect(within(dialog).getByText(/^Invalid JSON/)).toBeInTheDocument();
+    const cut = 'Line 1, character 12: the text ends in the middle. The end is missing.';
+    expect(within(dialog).getByText(cut)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(headers).toHaveAttribute('aria-invalid', 'true'));
-    expect(within(dialog).getAllByText(/^Invalid JSON/)).toHaveLength(1);
+    expect(within(dialog).getAllByText(cut)).toHaveLength(1);
     expect(notificationApi.updateProvider).not.toHaveBeenCalled();
     // A list is JSON and still no set of headers.
     await user.clear(headers);
     await user.type(headers, '[[1]');
+    expect(within(dialog).getByText('The text has to begin with { and end with }.')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     expect(notificationApi.updateProvider).not.toHaveBeenCalled();
     await user.clear(headers);

@@ -151,7 +151,7 @@
       "checkFailed": "No se pudo comprobar si el modo de solo lectura está activado. Si lo está, FreeSDN no cambiará dispositivos, aunque elijas Gestionar."
     },
     "alreadyOn": {
-      "environment": "ADAPTER_READ_ONLY=true en el servidor mantiene esta instalación en solo lectura, por lo que Gestionar no está disponible aquí. Para que FreeSDN pueda cambiar dispositivos, define ADAPTER_READ_ONLY=false en el archivo .env del servidor y reinicia FreeSDN.",
+      "environment": "ADAPTER_READ_ONLY=true en el servidor mantiene esta instalación en solo lectura, por lo que Gestionar no está disponible aquí. Para que FreeSDN pueda cambiar dispositivos, define ADAPTER_READ_ONLY=false en el archivo env del servidor y vuelve a crear los contenedores. Reiniciar no basta: así no se vuelve a leer el archivo.",
       "setting": "El modo solo monitoreo ya está activado. El asistente no lo desactiva. Para que FreeSDN pueda cambiar dispositivos, desactiva el modo de solo lectura después, en Configuración, sección «Acceso de solo lectura / escritura»."
     }
   },
@@ -463,6 +463,7 @@
       "passPlaceholder": "La frase de contraseña con la que se creó la copia",
       "submit": "Restaurar esta instancia",
       "failed": "La restauración falló. Revisa el archivo y la frase de contraseña.",
+      "lost": "La conexión terminó antes de que el servidor respondiera. Puede que la restauración esté hecha: carga esta página de nuevo. Si se abre la página de inicio de sesión, lo está.",
       "unconfirmed": "La recuperación no se ha confirmado. Revisa el estado del servidor antes de volver a intentarlo."
     },
     "hero": {
@@ -475,7 +476,7 @@
       "description": "Verificando que tu sistema cumple con los requisitos",
       "required": "Requerido: {{value}}",
       "diskSpace": "Espacio en disco",
-      "gbFree": "{{size}} GB libre",
+      "gbFree": "{{size}} GB de espacio libre",
       "allMet": "Se cumplen todos los requisitos del sistema. ¡Ya puedes continuar!",
       "notMet": "Algunos requisitos no se cumplen. Resuélvelos antes de continuar."
     },

@@ -241,7 +241,7 @@ function VPNTopologyInner() {
 
   // Fetch sites
   const sitesRead = useQuery({
-    queryKey: ['sites', { page_size: 500 }],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
   });
   const tunnelsData = tunnelsRead.data;

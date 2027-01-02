@@ -109,10 +109,38 @@ async def test_two_devices_offline_are_two_different_messages(world):
     alerts = await _fired(world, metric="device.status", operator="<", value=1)
 
     assert [(a.device_id, a.message, a.details["device"]) for a in alerts] == [
-        (world["cool"], "cool: device.status is 0 (threshold: < 1)", "cool"),
-        (world["hot"], "hot: device.status is 0 (threshold: < 1)", "hot"),
+        (world["cool"], "cool: The device is offline", "cool"),
+        (world["hot"], "hot: The device is offline", "hot"),
     ]
     assert not [a for a in alerts if "site" in a.details]
+
+
+@pytest.mark.parametrize(
+    ("metric", "value", "operator", "limit", "said"),
+    [
+        ("device.cpu_usage", 93.5, ">", 90, "CPU usage is 93.5% (threshold: > 90%)"),
+        ("device.memory_usage", 97, ">=", 95.5, "Memory usage is 97% (threshold: >= 95.5%)"),
+        ("device.temperature", 71, ">", 70, "Temperature is 71 °C (threshold: > 70 °C)"),
+        ("device.clients", 120, ">", 100, "Number of clients is 120 (threshold: > 100)"),
+        (
+            "device.uptime",
+            1_234_567,
+            ">",
+            1_000_000,
+            "Uptime is 1234567 seconds (threshold: > 1000000 seconds)",
+        ),
+        ("device.status", 1, ">", 0, "The device is online"),
+        ("rack.humidity", 0.25, "<", 0.3, "rack.humidity is 0.25 (threshold: < 0.3)"),
+    ],
+)
+async def test_a_recorded_metric_is_named_in_words(world, metric, value, operator, limit, said):
+    """A mail said "device.cpu_usage is 93.5 (threshold: > 90)" (E1796)."""
+    await _reading(world, metric, value, world["hot"])
+
+    (alert,) = await _fired(world, metric=metric, operator=operator, value=limit)
+
+    assert alert.message == f"hot: {said}"
+    assert alert.details["metric"] == metric  # what an integration reads stays
 
 
 async def test_a_reading_of_the_site_itself_names_the_site(world):
@@ -162,7 +190,7 @@ async def test_a_reading_from_an_event_names_its_device(world):
 
     (alert,) = await _fired(world, metric="ups.battery", operator="<", value=20)
 
-    assert alert.message == "hot: ups.battery is 5.0 (threshold: < 20)"
+    assert alert.message == "hot: ups.battery is 5 (threshold: < 20)"
     assert (alert.device_id, alert.details["device"]) == (world["hot"], "hot")
 
 
@@ -209,7 +237,7 @@ async def test_the_message_that_it_is_over_says_what_is_over(world, monkeypatch,
             device_id=world["hot"],
             severity="critical",
             title="[CRITICAL] Device offline",
-            message="hot: device.status is 0 (threshold: < 1)",
+            message="hot: The device is offline",
             fingerprint=uuid4().hex,
             status=AlertStatus.RESOLVED,
         )
@@ -220,10 +248,10 @@ async def test_the_message_that_it_is_over_says_what_is_over(world, monkeypatch,
         await service._notify_announced(alert, alert.id, [], RESOLVED)
         await db.rollback()
 
-    assert said[0] == ("[CRITICAL] Device offline", "hot: device.status is 0 (threshold: < 1)")
+    assert said[0] == ("[CRITICAL] Device offline", "hot: The device is offline")
     over = (
         "Alert has been resolved: [CRITICAL] Device offline. "
-        "The alert was: hot: device.status is 0 (threshold: < 1)"
+        "The alert was: hot: The device is offline"
     )
     if unsettled:
         assert said[1][0] == "[RESOLVED, NOT SETTLED] [CRITICAL] Device offline"

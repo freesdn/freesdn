@@ -14,11 +14,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sqlalchemy import update
 
 from app.core.crypto import encrypt_credential
 from app.modules.cameras import api
 from app.modules.cameras.models import Camera
-from app.modules.cameras.schemas import CameraUpdateRequest
+from app.modules.cameras.schemas import CameraUpdateRequest, LPRConfigRequest
 from app.modules.cameras.service import CameraService
 from tests.security.test_camera_grant_limits_writes import fleet as fleet
 
@@ -135,3 +136,46 @@ async def test_live_view_opens_the_new_address_with_the_login(fleet: Any) -> Non
     await _patch(fleet, camera, ip_address=NEW, port=8554, password="again")
     opened = await api._live_stream_with_login(camera, fleet.db, NEW, "viewer", "pw", "main")
     assert opened == f"rtsp://viewer:pw@{NEW}:8554/a"
+
+
+async def test_a_new_stream_key_keeps_what_was_stored_meanwhile(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1825. The settings are written back whole, from the copy read before the names of the
+    request were looked up: what a poll stored in between was lost."""
+    row = await _alone(fleet, f"rtsp://{OLD}/a", f"rtsp://{OLD}/b", f"http://{OLD}/s.jpg")
+
+    async def stored_in_between(*_args: Any) -> None:
+        await fleet.db.execute(
+            update(Camera)
+            .where(Camera.id == row.id)
+            .values(settings={"stored": "meanwhile"})
+            .execution_options(synchronize_session=False)
+        )
+
+    monkeypatch.setattr(api, "_refuse_public_addresses", stored_in_between)
+    await _patch(fleet, row, stream_encryption_key="K1")
+    await fleet.db.refresh(row)
+    assert row.settings == {"stored": "meanwhile", "stream_encryption_key": "K1"}
+
+
+async def test_new_lpr_settings_keep_what_was_stored_meanwhile(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1825, for the plate reader: the name of its server is looked up before the write."""
+    row = await _alone(fleet, f"rtsp://{OLD}/a", f"rtsp://{OLD}/b", f"http://{OLD}/s.jpg")
+
+    async def stored_in_between(*_args: Any) -> None:
+        await fleet.db.execute(
+            update(Camera)
+            .where(Camera.id == row.id)
+            .values(settings={"stored": "meanwhile"})
+            .execution_options(synchronize_session=False)
+        )
+
+    monkeypatch.setattr(api, "_refuse_blocked_names", stored_in_between)
+    body = LPRConfigRequest(enabled=True, provider="plate_recognizer")
+    user = await fleet.user("org_admin")
+    await api.set_lpr_config(row.id, body, user, CameraService(fleet.db), fleet.db)
+    await fleet.db.refresh(row)
+    assert row.settings["stored"] == "meanwhile" and row.settings["lpr_config"]["enabled"] is True

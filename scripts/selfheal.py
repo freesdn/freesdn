@@ -45,6 +45,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -516,10 +517,23 @@ def heal_cycle(target: Target, state: dict[str, HealState]) -> list[Svc]:
     return svcs
 
 
+def drop_unfinished(target: Target) -> None:
+    """A start that was broken off while it replaced containers leaves the new one of a
+    service, never started, under a temporary name ("<12 characters>_freesdn-pro-api-1"). The
+    next start ends on it or leaves that service down; without it Compose makes a new one."""
+    left = target.compose(["ps", "-a", "--quiet", "--status", "created"], timeout=60)
+    for cid in left.stdout.split() if left.returncode == 0 else []:
+        name = run(["docker", "inspect", "-f", "{{.Name}}", cid]).stdout.strip()
+        if re.match(r"/[0-9a-f]{12}_", name):
+            log_info("an earlier start was broken off: its unfinished container is made again")
+            run(["docker", "rm", cid])
+
+
 def bring_up(target: Target) -> subprocess.CompletedProcess:
     """``up -d`` with the installed images: Compose builds one that is missing, install.sh
     all of them. It returns when the API is healthy, after the database changes of an
     upgrade, and says nothing until then: what it waits for is told every minute."""
+    drop_unfinished(target)
     with futures.ThreadPoolExecutor(1) as pool:
         job = pool.submit(target.compose, ["up", "-d"], STARTING_LIMIT + 900)
         while not futures.wait([job], timeout=UP_NOTE_INTERVAL).done:

@@ -55,6 +55,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { WizardDialog, type WizardStep } from '@/components/ui/wizard-dialog';
+import { everyIntegration } from '@/lib/api/everyRow';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import {
   FormControl, FormDescription, FormField, FormGroup, FormItem, FormLabel, FormMessage,
@@ -430,10 +431,6 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                   <FormDescription>
                     {selectedType?.id === 'n8n'
                       ? t('IntegrationsPage.wizard.fields.url.descN8n')
-                      : selectedType?.id === 'slack'
-                      ? t('IntegrationsPage.wizard.fields.url.descSlack')
-                      : selectedType?.id === 'pagerduty'
-                      ? t('IntegrationsPage.wizard.fields.url.descPagerduty')
                       : t('IntegrationsPage.wizard.fields.url.descDefault')}
                   </FormDescription>
                   <FormMessage />
@@ -1173,7 +1170,7 @@ export default function IntegrationsPage() {
 
   const { data, isLoading, error, isLoadingError, isRefetchError, dataUpdatedAt, refetch, isFetching } = useQuery({
     queryKey: ['integrations'],
-    queryFn: async () => (await integrationsApi.list({ per_page: 100 })).data,
+    queryFn: everyIntegration,
   });
 
   const allIntegrations: Integration[] = data?.items ?? [];

@@ -2274,6 +2274,12 @@ class PluginLoader:
                 return True
         return False
 
+    def plugin_with_public_route(self, request_path: str, method: str) -> str | None:
+        """The plugin that takes this call without a sign-in, by its signature."""
+        return next(
+            (p for p in self._loaded if self._match_public_route(p, request_path, method)), None
+        )
+
     def _build_route_guard(self, plugin_id: str) -> Any:
         """Build a request-scoped guard for plugin routes.
 

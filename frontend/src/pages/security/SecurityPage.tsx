@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { actionNames } from './auditActionNames';
 import { auditActionText, resourceTypeText, securityEventText, statusText } from '@/lib/statusText';
@@ -57,14 +57,19 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { withJsonErrorBody } from '@/lib/api/errors';
+import { cutFileName, saveServerCsv } from '@/lib/csv';
+import { fileNameTime } from '@/lib/saveFile';
 import { EmptyState, ErrorState, SearchEmptyState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
-import { format, isValid } from 'date-fns';
+import { isValid } from 'date-fns';
 import { relativeTime } from '@/lib/relativeTime';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useFirstPageOf, useStepBack } from '@/hooks/useStepBack';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
+import { cn } from '@/lib/utils';
 
 // date-fns throws a RangeError on an invalid Date, which takes the whole page
 // down with the route error boundary. A missing or malformed timestamp on one
@@ -118,7 +123,7 @@ const auditApi = {
 const PER_PAGE = 50;
 
 /** Previous and next under a list the server answers 50 rows at a time. */
-function ListPages({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
+function ListPages({ page, total, waiting, onPage }: { page: number; total: number; waiting: boolean; onPage: (page: number) => void }) {
   const { t } = useTranslation('common');
   const pages = Math.ceil(total / PER_PAGE);
   if (pages <= 1) return null;
@@ -127,22 +132,24 @@ function ListPages({ page, total, onPage }: { page: number; total: number; onPag
       <span>{t('pagination.showing', { from: (page - 1) * PER_PAGE + 1, to: Math.min(page * PER_PAGE, total), total })}</span>
       <div className="flex items-center gap-2">
         <span className="whitespace-nowrap">{t('DataTable.pagination.pageOf', { current: page, total: pages })}</span>
-        <Button
+        <Button turnsPage
           variant="ghost"
           size="icon"
           className="h-8 w-8"
           onClick={() => onPage(page - 1)}
           disabled={page <= 1}
+          busy={waiting}
           aria-label={t('DataTable.pagination.previousPage')}
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <Button
+        <Button turnsPage
           variant="ghost"
           size="icon"
           className="h-8 w-8"
           onClick={() => onPage(page + 1)}
           disabled={page >= pages}
+          busy={waiting}
           aria-label={t('DataTable.pagination.nextPage')}
         >
           <ChevronRight className="h-4 w-4" />
@@ -156,26 +163,26 @@ export default function SecurityPage() {
   const { t } = useTranslation('security');
   const { toast } = useToast();
   const [isExporting, setIsExporting] = useState(false);
-  // The action the audit log on show is filtered by; 'all' while the events tab is open.
-  const [exportAction, setExportAction] = useState('all');
+  // What the audit log on show is filtered by; nothing while the events tab is open.
+  const [exportFilter, setExportFilter] = useState<AuditFilter>({});
   const tabs: PageTab[] = [
     { value: 'events', label: t('SecurityPage.tabs.securityEvents'), content: <SecurityEventsTab /> },
-    { value: 'audit',  label: t('SecurityPage.tabs.auditLogs'),      content: <AuditLogsTab onActionFilter={setExportAction} /> },
+    { value: 'audit',  label: t('SecurityPage.tabs.auditLogs'),      content: <AuditLogsTab onFilter={setExportFilter} /> },
   ];
 
   // POST /audit/export returns a StreamingResponse (CSV/JSON blob with a
   // Content-Disposition filename). The header action is shared across both tabs
   // and the endpoint only exports the audit log, so its label says so. It takes
-  // the action filter, not the search or the site. We pull the filename from the
-  // Content-Disposition header when present and fall back to a timestamped
-  // default. Truncation (X-Result-Truncated) is surfaced via toast.
+  // the filters of that tab. We pull the filename from the Content-Disposition
+  // header when present and fall back to a timestamped default. Truncation
+  // (X-Result-Truncated) is surfaced via toast.
   const handleExport = async () => {
     if (isExporting) return;
     setIsExporting(true);
     try {
       const response = await api.post(
         '/audit/export',
-        { format: 'csv', ...(exportAction === 'all' ? {} : { actions: actionNames(exportAction) }) },
+        { format: 'csv', ...exportFilter },
         { responseType: 'blob' },
       );
 
@@ -183,19 +190,11 @@ export default function SecurityPage() {
       const match = disposition?.match(/filename="?([^"]+)"?/);
       const filename =
         match?.[1] ||
-        `audit_export_${format(new Date(), 'yyyyMMdd_HHmmss')}.csv`;
-
-      const blob = new Blob([response.data], { type: 'text/csv' });
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
+        `audit_export_${fileNameTime()}.csv`;
 
       const truncated = response.headers?.['x-result-truncated'] === 'true';
+      const [limit, total] = [response.headers?.['x-result-limit'], response.headers?.['x-result-total']].map(Number);
+      await saveServerCsv(truncated ? `${cutFileName(filename.replace(/\.csv$/, ''), limit, total)}.csv` : filename, new Blob([response.data]));
       if (truncated) {
         toast({
           title: t('SecurityPage.export.truncatedTitle'),
@@ -207,7 +206,7 @@ export default function SecurityPage() {
       } else {
         toast({
           title: t('SecurityPage.export.successTitle'),
-          description: t('SecurityPage.export.successDescription'),
+          description: t(Object.keys(exportFilter).length ? 'SecurityPage.export.successDescription' : 'SecurityPage.export.successWhole'),
         });
       }
     } catch (err) {
@@ -270,8 +269,10 @@ function SecurityEventsTab() {
     isLoading,
     isError,
     refetch,
+    isPlaceholderData: waiting,
   } = useQuery({
     queryKey: ['security-events', search, severityFilter, page],
+    placeholderData: keepWhilePaging(['security-events', search, severityFilter, page], 3),
     queryFn: async () => {
       const params: any = { per_page: PER_PAGE, page };
       if (search) params.search = search;
@@ -282,6 +283,7 @@ function SecurityEventsTab() {
   });
 
   const events: SecurityEvent[] = eventsData?.items || [];
+  const [shownPage] = usePageTurn(page, waiting);
   useStepBack(page, eventsData && Math.ceil((eventsData.total ?? 0) / PER_PAGE), setPage);
 
   // Backend (/audit/security-events) does not send a `severity` field, it
@@ -470,8 +472,8 @@ function SecurityEventsTab() {
         ) : (
           <Card>
             <CardContent className="p-0">
-              <ScrollArea className="h-[500px]">
-                <div className="divide-y">
+              <ScrollArea key={shownPage} className="h-[500px]">
+                <div className={cn('divide-y', waiting && WAITING_ROWS)} aria-busy={waiting || undefined}>
                   {events.map((event) => (
                     <div
                       key={event.id}
@@ -544,7 +546,7 @@ function SecurityEventsTab() {
                   ))}
                 </div>
               </ScrollArea>
-              <ListPages page={page} total={eventsData?.total ?? 0} onPage={setPage} />
+              <ListPages page={shownPage} total={eventsData?.total ?? 0} waiting={waiting} onPage={setPage} />
             </CardContent>
           </Card>
         )}
@@ -619,7 +621,10 @@ function SecurityEventsTab() {
 }
 
 // Audit Logs Tab
-function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => void }) {
+/** The filters of the audit log, as the list and the export take them. */
+interface AuditFilter { search?: string; actions?: string[]; site_id?: string }
+
+function AuditLogsTab({ onFilter }: { onFilter: (filter: AuditFilter) => void }) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('security');
@@ -629,30 +634,36 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
-  // The export in the header covers the action on show, and everything again once this tab is left.
-  useEffect(() => {
-    onActionFilter(actionFilter);
-    return () => onActionFilter('all');
-  }, [actionFilter, onActionFilter]);
+  const filter = useMemo<AuditFilter>(() => ({
+    ...(search ? { search } : {}),
+    ...(actionFilter === 'all' ? {} : { actions: actionNames(actionFilter) }),
+    ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
+  }), [search, actionFilter, selectedSiteId]);
 
+  // The export in the header holds the rows on show, and everything again once this tab is left.
+  useEffect(() => {
+    onFilter(filter);
+    return () => onFilter({});
+  }, [filter, onFilter]);
+
+  const auditKey = ['audit-logs', search, actionFilter, page, { siteId: selectedSiteId }];
   const {
     data: logsData,
     isLoading,
     isError,
     refetch,
+    isPlaceholderData: waiting,
   } = useQuery({
-    queryKey: ['audit-logs', search, actionFilter, page, { siteId: selectedSiteId }],
+    queryKey: auditKey,
+    placeholderData: keepWhilePaging(auditKey, 3),
     queryFn: async () => {
-      const params: any = { per_page: PER_PAGE, page };
-      if (search) params.search = search;
-      if (actionFilter !== 'all') params.actions = actionNames(actionFilter);
-      if (selectedSiteId) params.site_id = selectedSiteId;
-      const response = await auditApi.getLogs(params);
+      const response = await auditApi.getLogs({ ...filter, per_page: PER_PAGE, page });
       return response.data;
     },
   });
 
   const logs: AuditLog[] = logsData?.items || [];
+  const [shownPage] = usePageTurn(page, waiting);
   useFirstPageOf(selectedSiteId ?? '', () => setPage(1));
   useStepBack(page, logsData && Math.ceil((logsData.total ?? 0) / PER_PAGE), setPage);
 
@@ -765,8 +776,8 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
                 />
               )
             ) : (
-              <ScrollArea className="h-[500px]">
-                <div className="divide-y">
+              <ScrollArea key={shownPage} className="h-[500px]">
+                <div className={cn('divide-y', waiting && WAITING_ROWS)} aria-busy={waiting || undefined}>
                   {logs.map((log) => (
                     <div
                       key={log.id}
@@ -828,7 +839,7 @@ function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => 
                 </div>
               </ScrollArea>
             )}
-            {logs.length > 0 && <ListPages page={page} total={logsData?.total ?? 0} onPage={setPage} />}
+            {logs.length > 0 && <ListPages page={shownPage} total={logsData?.total ?? 0} waiting={waiting} onPage={setPage} />}
           </CardContent>
         </Card>
       </motion.div>

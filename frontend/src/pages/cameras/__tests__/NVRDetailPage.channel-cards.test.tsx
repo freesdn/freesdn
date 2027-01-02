@@ -65,7 +65,8 @@ it('keeps a channel in the table a row: it holds a checkbox and a menu', async (
   renderWithProviders(<NVRDetailPage />, { initialPath: `/cameras/nvrs/${NVR_ID}/channels`, routePath: '/cameras/nvrs/:id/:tab' });
   const row = (await screen.findByRole('checkbox', { name: /Loading dock north entrance/ })).closest('tr')!;
   expect(row).not.toHaveAttribute('role');
-  expect(row).not.toHaveAttribute('aria-label');
+  // It is a stop of the keyboard, so it says which channel it is.
+  expect(row).toHaveAttribute('aria-label', 'Loading dock north entrance');
   expect(row).toHaveAttribute('tabindex', '0');
 });
 

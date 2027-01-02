@@ -152,12 +152,13 @@ def test_what_an_edge_lets_through_as_an_exception_is_streamed(edge) -> None:
         own = [e.pattern for e in Nginx(edge).locations if "client_max_body_size" in e.body]
     else:
         text = _read(edge)
-        matchers = dict(re.findall(r"^\t@(\w+) path_regexp (\S+)$", text, re.M))
+        compared = r"vars_regexp \{http\.request\.orig_uri\.path\} (\S+)"
+        matchers = dict(re.findall(rf"^\t@(\w+) {compared}$", text, re.M))
         limited = re.findall(r"^\trequest_body @(\w+)", text, re.M)
         own = [matchers[name] for name in limited if name in matchers]
         # The one other limit is for whatever these patterns do not match.
         assert len(limited) == len(own) + 1
-        assert re.findall(r"not path_regexp (\S+)", text) == own
+        assert re.findall(f"not {compared}", text) == own
     assert own
     routes, balancer = _api_routes(), Nginx(BALANCER)
     for pattern in own:

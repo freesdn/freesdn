@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""Plugin ZIP uploads stay allowed, with a warning, and can be turned off (owner,
+"""Plugin ZIP uploads stay allowed, with a warning, and can be turned off (decided
 2026-12-17 night, SORT row 82).
 
 An unscoped super admin can install a plugin from an uploaded ZIP (or, when enabled, a

@@ -265,6 +265,17 @@ def _family(address: Any) -> str | None:
         return None
 
 
+def rule_family(*addresses: Any) -> str:
+    """The address family of a new rule between ``addresses``: pf takes one IPv6 address
+    or network only in an IPv6 rule. In an IPv4 one OPNsense refuses it, and pfSense takes it
+    and then loads no change. Without a literal address (``any``, an alias) it is IPv4, as in
+    their own form."""
+    for address in addresses:
+        if _family(_text(address).split("/")[0]) == "inet6":
+            return "inet6"
+    return "inet"
+
+
 def _forward_family(body: Body, opened: Mapping[str, Any] | None) -> str | None:
     """The address family an edit sends: the new target's, when the row's is another.
     A forward for both families, or one to an alias, keeps what it has."""

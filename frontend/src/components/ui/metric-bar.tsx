@@ -19,6 +19,7 @@
  */
 
 import { cn } from '../../lib/utils';
+import { formatCount } from '@/lib/formatLocale';
 import type { LucideIcon } from 'lucide-react';
 
 type Tone = 'success' | 'warning' | 'destructive' | 'info' | 'primary' | 'neutral';
@@ -179,9 +180,9 @@ export function MetricBreakdown({
                 <span title={item.label} className="truncate">{item.label}</span>
               </span>
               <span className="text-foreground font-medium tabular-nums">
-                {item.value}
+                {formatCount(item.value)}
                 {item.total !== undefined && (
-                  <span className="text-muted-foreground"> / {item.total}</span>
+                  <span className="text-muted-foreground"> / {formatCount(item.total)}</span>
                 )}
               </span>
             </div>

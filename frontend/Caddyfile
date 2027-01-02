@@ -30,21 +30,34 @@
 	encode zstd gzip
 
 	# Cap request bodies at 50 MB (the old nginx client_max_body_size 50m), except
-	# two upload routes that authenticate the caller before they read the body
-	# (release gate 20): a Proxmox ISO or template, up to the UI's 4 GiB, and a
-	# signed agent release, up to 500 MB with its intent. The other large-body
-	# routes parse their body before they check the caller, so they keep 50 MB.
-	@iso_upload path_regexp ^/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?$
-	@release_upload path_regexp ^/api/v1/agents/release-operations/[^/]+/upload/?$
+	# four upload routes that check the caller before they read the body (release
+	# gate 20): a Proxmox ISO or template, up to the UI's 4 GiB, a signed agent
+	# release, up to 500 MB with its intent, a firmware image, up to 500 MB, and the
+	# backup a new installation is restored from, up to the 200 MB that a backup can
+	# have. The address is compared as it was written, which is what the API gets;
+	# path_regexp compares a shortened one, and the two can name different routes
+	# (E1913).
+	@iso_upload vars_regexp {http.request.orig_uri.path} ^/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?$
+	@release_upload vars_regexp {http.request.orig_uri.path} ^/api/v1/agents/release-operations/[^/]+/upload/?$
+	@firmware_upload vars_regexp {http.request.orig_uri.path} ^/api/v1/firmware/upload/?$
+	@vault_upload vars_regexp {http.request.orig_uri.path} ^/api/v1/setup/restore/?$
 	@any_other_body {
-		not path_regexp ^/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?$
-		not path_regexp ^/api/v1/agents/release-operations/[^/]+/upload/?$
+		not vars_regexp {http.request.orig_uri.path} ^/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?$
+		not vars_regexp {http.request.orig_uri.path} ^/api/v1/agents/release-operations/[^/]+/upload/?$
+		not vars_regexp {http.request.orig_uri.path} ^/api/v1/firmware/upload/?$
+		not vars_regexp {http.request.orig_uri.path} ^/api/v1/setup/restore/?$
 	}
 	request_body @iso_upload {
 		max_size 4100MiB
 	}
 	request_body @release_upload {
 		max_size 520MiB
+	}
+	request_body @firmware_upload {
+		max_size 501MiB
+	}
+	request_body @vault_upload {
+		max_size 201MiB
 	}
 	request_body @any_other_body {
 		max_size 50MB

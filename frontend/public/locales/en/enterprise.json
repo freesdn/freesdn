@@ -229,7 +229,8 @@
         "conditions_unreadable": "its conditions cannot be read, so it raises no alert. A threshold or anomaly rule needs a metric: enter one and save the rule",
         "comparison_unreadable": "its comparison cannot be read, so it raises no alert. Choose >, >=, <, <=, == or != and a number, and save the rule",
         "targets_gone": "every site, device or group it names is deleted, so it raises no alert. Choose another one and save the rule, or delete it",
-        "event_never_recorded": "it counts an event that FreeSDN never records, so it raises no alert. Choose another event and save the rule, or delete it"
+        "event_never_recorded": "it counts an event that FreeSDN never records, so it raises no alert. Choose another event and save the rule, or delete it",
+        "pattern_unreadable": "its minimum count or its time window cannot be read, so it raises no alert. Enter a whole number in both, with a window of 1 second or more, and save the rule"
       },
       "banner": "Paused: {{reason}}. Its alerts stay open until it runs again. Save it to run it again."
     },
@@ -366,7 +367,6 @@
     "toasts": {
       "unknownError": "Unknown error",
       "error": "Error",
-      "invalidJson": "Invalid JSON",
       "createFailed": "Create bulk operation failed",
       "cancelFailed": "Cancel bulk operation failed",
       "cancelRequested": "Cancel requested",
@@ -762,7 +762,6 @@
     "validation": {
       "nameRequired": "Name is required",
       "patternsRequired": "Event patterns are required",
-      "invalidJson": "Invalid JSON",
       "windowRange": "Enter 30 to 86400 seconds"
     },
     "errors": {
@@ -1367,7 +1366,6 @@
     },
     "validation": {
       "nameRequired": "Name is required",
-      "invalidJson": "Invalid JSON",
       "siteRequired": "Choose a site"
     },
     "errors": {
@@ -1647,7 +1645,6 @@
     },
     "validation": {
       "nameRequired": "Name is required",
-      "invalidJson": "Invalid JSON",
       "targetRequired": "Choose what the template is for"
     },
     "errors": {
@@ -1750,6 +1747,8 @@
         "description": "Pick a site from the site selector before saving a layout."
       },
       "layoutSaved": "Layout saved",
+      "pictureOfView": "The picture shows the part of the map in view",
+      "pictureOfViewHint": "This map is too large for one picture. Zoom in and move the map for the rest.",
       "exportFailed": "The picture could not be made"
     },
     "deviceTypes": {

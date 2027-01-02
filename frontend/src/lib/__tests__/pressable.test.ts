@@ -40,8 +40,11 @@ describe('pressable', () => {
   });
 
   it('drops the button role for a card that holds other controls', () => {
-    const p = pressable(vi.fn(), { role: null });
+    const p = pressable(vi.fn(), { role: null, label: 'Lobby' });
     expect(p.role).toBeUndefined();
     expect(p.tabIndex).toBe(0);
+    // The browser takes no name from the content of a row or a group: it has to be said.
+    expect(p['aria-label']).toBe('Lobby');
+    expect(pressable(vi.fn(), { role: 'group', label: 'Lobby' })).toMatchObject({ role: 'group', 'aria-label': 'Lobby' });
   });
 });

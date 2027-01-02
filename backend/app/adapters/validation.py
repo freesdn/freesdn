@@ -38,7 +38,7 @@ from fastapi import HTTPException
 
 # MAC address: aa:bb:cc:dd:ee:ff or AA-BB-CC-DD-EE-FF. No bare hex
 # digits, no embedded slashes / dots / control chars.
-_MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}([-:][0-9A-Fa-f]{2}){5}$")
+_MAC_RE = re.compile(r"[0-9A-Fa-f]{2}([-:][0-9A-Fa-f]{2}){5}")
 
 # Generic vendor-issued opaque ID: alphanumerics + ``_``, ``.``,
 # ``-``, ``*``, ``:``, 1–64 chars. Covers backup IDs, portal IDs,
@@ -59,7 +59,7 @@ _MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}([-:][0-9A-Fa-f]{2}){5}$")
 # Asterisk + colon are safe here — all SQL is parameterised and URLs
 # are constructed from typed templates; the ID never gets shell-
 # quoted. The ``..`` reject in :func:`validate_id` still applies.
-_OPAQUE_ID_RE = re.compile(r"^[A-Za-z0-9_.\-*:]{1,64}$")
+_OPAQUE_ID_RE = re.compile(r"[A-Za-z0-9_.\-*:]{1,64}")
 
 
 def validate_mac(mac: str) -> str:
@@ -68,7 +68,7 @@ def validate_mac(mac: str) -> str:
     Returns the input unchanged on success so the validator can be
     used in an assignment chain: ``mac = validate_mac(mac)``.
     """
-    if not _MAC_RE.match(mac or ""):
+    if not _MAC_RE.fullmatch(mac or ""):
         raise HTTPException(400, detail="invalid mac address format")
     return mac
 
@@ -87,11 +87,12 @@ def validate_id(value: str, *, label: str = "id") -> str:
     ``OpnsenseClient.request``, etc.), but a future adapter that
     interpolates an ID without that chokepoint would inherit a
     path-traversal hole. Rejecting ``..`` here closes the door at the
-    earliest validator.
+    earliest validator. A lone ``.`` is no id either: an HTTP client takes it out
+    of the path, which then names the whole collection (E1916).
     """
-    if not _OPAQUE_ID_RE.match(value or ""):
+    if not _OPAQUE_ID_RE.fullmatch(value or ""):
         raise HTTPException(400, detail=f"invalid {label} format")
-    if ".." in value:
+    if ".." in value or value == ".":
         raise HTTPException(400, detail=f"invalid {label} format")
     return value
 

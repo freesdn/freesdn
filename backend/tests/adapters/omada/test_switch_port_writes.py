@@ -12,16 +12,28 @@ a setting left out while the port has settings of its own is lost."""
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import time
+from collections.abc import Callable
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 
+from app.adapters import io_policy
 from app.adapters.apply_context import counting_device_writes
 from app.adapters.omada import adapter as adapter_mod
 from app.adapters.omada import client as client_mod
 from app.adapters.omada.adapter import OmadaAdapter
+from app.adapters.omada.exceptions import (
+    OmadaNotSentError,
+    OmadaPortBounceError,
+    OmadaRefusedError,
+)
+from app.services.adapter_staging import AdapterStagingService
+from app.services.device_writes import PAGE_WRITE_SECONDS
 from tests.adapters.omada.test_lan_writes_on_6_3 import FakeLanController, _adapter
 from tests.adapters.omada.test_real_controller_semantics import (
     SITE,
@@ -418,6 +430,14 @@ async def test_a_port_without_poe(switch) -> None:
     assert (await _change({"poe_enabled": False})).success
     assert switch.sent == []
 
+    # Somebody who asked for "off" on this one port is told that it has none (E1859).
+    adapter = await _adapter()
+    none = await adapter.port_without_poe(MAC, 7)
+    assert none.error_code == "CONFLICT"
+    assert none.error == "Port 7 has no PoE. Nothing was sent."
+    switch.port |= {"supportPoe": True, "poe": 1}
+    assert await adapter.port_without_poe(MAC, 7) is None
+
 
 async def test_the_rate_limit_of_a_port(switch) -> None:
     """E571: the route's kbps become the controller's fields, a direction left alone stays."""
@@ -432,6 +452,22 @@ async def test_the_rate_limit_of_a_port(switch) -> None:
     assert (await adapter.set_switch_port_bandwidth(MAC, 7, only)).success
     assert switch.port["bandCtrl"]["ingressLimit"] == 5000
     assert switch.port["bandCtrl"]["egressLimit"] == 3000
+
+    # 0 is no limit that way, as the port window says; it was answered as saved and left out
+    # (E1864).
+    one = {"bandWidthCtrlType": 1, "bandCtrl": {"ingressRate": 640, "egressRate": 0}}
+    assert (await adapter.set_switch_port_bandwidth(MAC, 7, one)).success
+    assert switch.port["bandCtrl"]["ingressLimit"] == 640
+    assert switch.port["bandCtrl"]["ingressEnable"] is True
+    assert switch.port["bandCtrl"]["egressEnable"] is False
+    # That is not a way to switch the whole limit off without saying so.
+    writes = len(switch.sent)
+    for none in ({"ingressRate": 0, "egressRate": 0}, {"egressRate": 0}, {}):
+        nothing = await adapter.set_switch_port_bandwidth(
+            MAC, 7, {"bandWidthCtrlType": 1, "bandCtrl": none}
+        )
+        assert nothing.error_code == "INVALID_CONFIG"
+    assert len(switch.sent) == writes
 
     assert (await adapter.set_switch_port_bandwidth(MAC, 7, {"bandWidthCtrlType": 0})).success
     assert switch.port["bandWidthCtrlType"] == 0 and "bandCtrl" not in switch.sent[-1]
@@ -573,6 +609,28 @@ async def test_a_port_with_settings_of_its_own_keeps_them_through_a_cycle(switch
     assert after == {}
 
 
+async def test_every_setting_of_a_save_is_in_one_write(switch) -> None:
+    """E1859: name, state, PoE, isolation and the limits of one save, together."""
+    result = await _change(
+        {
+            "name": "camera",
+            "enabled": False,
+            "poe_enabled": False,
+            "flow_control": True,
+            "port_isolation": True,
+            "rate_limit": {"ingress_kbps": 640},
+            "storm_control": None,
+        }
+    )
+
+    assert result.success, result.message
+    assert len(switch.sent) == 1
+    port = switch.port
+    assert (port["name"], port["disable"], port["poe"]) == ("camera", True, 0)
+    assert port["flowControlEnable"] is True and port["portIsolationEnable"] is True
+    assert port["bandWidthCtrlType"] == 1
+
+
 @pytest.mark.parametrize("port", [{"supportPoe": False}, {"supportPoe": None}])
 async def test_a_port_without_poe_is_not_cycled(switch, port) -> None:
     """E571: the answer was "was switched off and could not be switched on again" for a
@@ -594,6 +652,313 @@ async def test_a_cycle_whose_switch_off_was_not_kept_leaves_the_port_on(switch) 
 
     assert not result.success and "may not have restarted" in result.error
     assert switch.port["poe"] == 1
+
+
+# ── E1858: a port that goes off and on again, in one call ────────────────────
+
+
+@pytest.fixture
+def no_waits(monkeypatch):
+    monkeypatch.setattr(client_mod, "_PORT_OFF_SECONDS", 0)
+    monkeypatch.setattr(client_mod, "_PORT_ON_RETRY_WAITS", (0, 0))
+
+
+async def _bounce() -> dict[str, Any]:
+    client = (await _adapter())._client
+    return await client.bounce_switch_port(SITE, "02:00:00:00:02:00", 7)
+
+
+def _states(switch) -> list[bool]:
+    return [body["disable"] for body in switch.sent]
+
+
+@pytest.mark.parametrize("version", ["switch", "switch515"])
+@pytest.mark.parametrize("own", [False, True], ids=["follows its profile", "own settings"])
+async def test_a_bounced_port_is_off_and_then_on_and_else_as_it_was(
+    request, no_waits, version, own
+) -> None:
+    switch = request.getfixturevalue(version)
+    if own:
+        assert (await _change({"flow_control": True})).success
+        switch.sent.clear()
+    elif version == "switch515":
+        # There the speed of such a port is its profile's, and no part of a write.
+        del switch.port["linkSpeed"], switch.port["duplex"]
+    before = copy.deepcopy(switch.port)
+
+    after = await _bounce()
+
+    assert _states(switch) == [True, False]
+    assert after["disable"] is False
+    assert _changed(before, switch.port) == {}
+    assert bool(switch.port.get("profileOverrideEnable")) is own  # else it follows its profile
+
+
+@pytest.mark.parametrize(
+    ("disable", "why"), [(True, "is switched off"), (None, "does not say whether")]
+)
+async def test_a_port_that_is_not_known_to_be_on_is_not_bounced(
+    switch, no_waits, disable, why
+) -> None:
+    """It was switched off by somebody, and was on afterwards."""
+    switch.port["disable"] = disable
+
+    with pytest.raises(OmadaRefusedError, match=why) as refused:
+        await _bounce()
+
+    assert "Nothing was sent" in str(refused.value)
+    assert switch.sent == [] and switch.port["disable"] is disable
+
+
+def _refusing(switch, monkeypatch, times: int) -> None:
+    """The controller refuses to switch the port on so many times."""
+    write = switch.write
+    left = [times]
+
+    def controller(method: str, path: str, body: Any) -> httpx.Response:
+        if body["disable"] is False and left[0]:
+            left[0] -= 1
+            switch.sent.append(body)
+            return _err(-39000, "Not now.")
+        return write(method, path, body)
+
+    monkeypatch.setattr(switch, "write", controller)
+
+
+async def test_a_port_that_does_not_come_on_at_once_is_tried_again(
+    switch, no_waits, monkeypatch
+) -> None:
+    _refusing(switch, monkeypatch, times=2)
+
+    after = await _bounce()
+
+    assert _states(switch) == [True, False, False, False]
+    assert after["disable"] is False and switch.port["disable"] is False
+
+
+async def test_a_port_that_stayed_off_is_said_to_be_off(switch, no_waits, monkeypatch) -> None:
+    _refusing(switch, monkeypatch, times=9)
+
+    with pytest.raises(OmadaPortBounceError) as failed:
+        await _bounce()
+
+    assert failed.value.left_off is True
+    assert str(failed.value) == (
+        "Port 7 was switched off and could not be switched on again. It is switched off: "
+        "switch it on."
+    )
+    assert _states(switch) == [True, False, False, False]
+
+
+async def test_a_port_whose_state_cannot_be_read_after_it_may_be_off(switch, no_waits) -> None:
+    """Every read fails after the first write: the port is switched on all the same, and
+    nobody claims to know how it is."""
+    switch.reads_after_a_write_fail = True
+
+    with pytest.raises(OmadaPortBounceError, match="may still be switched off") as failed:
+        await _bounce()
+
+    assert failed.value.left_off is True
+    assert switch.sent[0]["disable"] is True
+
+
+async def test_a_switch_off_that_was_not_kept_is_not_called_a_restart(switch, no_waits) -> None:
+    switch.drops = ("disable",)
+
+    with pytest.raises(OmadaPortBounceError, match="may not have restarted") as failed:
+        await _bounce()
+
+    assert failed.value.left_off is False and switch.port["disable"] is False
+
+
+@pytest.mark.parametrize("by", ["task", "scope"])
+async def test_a_bounce_that_is_stopped_switches_the_port_on(switch, monkeypatch, by) -> None:
+    """The server is stopped, or the request is, while the port is off. The middlewares'
+    scope cancels every further wait too, so nothing could be sent after it (E1866)."""
+    monkeypatch.setattr(client_mod, "_PORT_OFF_SECONDS", 0.5)
+
+    async def is_off() -> None:
+        async with asyncio.timeout(5):
+            while switch.port["disable"] is False:
+                await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
+
+    if by == "task":
+        work = asyncio.create_task(_bounce())
+        await is_off()
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+    else:
+        async with anyio.create_task_group() as request:
+            request.start_soon(_bounce)
+            await is_off()
+            request.cancel_scope.cancel()
+
+    assert _states(switch) == [True, False] and switch.port["disable"] is False
+
+
+def _slow_reads(monkeypatch, client: Any, seconds: Callable[[], float]) -> None:
+    """Every read of the ports takes so long, without a wait in the test."""
+    read, gone = client._list_ports, [0.0]
+
+    class Clock:
+        """The real one, and what the reads took."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(time, name)
+
+        def monotonic(self) -> float:
+            return time.monotonic() + gone[0]
+
+    async def slow(*args: Any) -> Any:
+        gone[0] += seconds()
+        return await read(*args)
+
+    monkeypatch.setattr(client_mod, "time", Clock())
+    monkeypatch.setattr(io_policy, "time", Clock())
+    monkeypatch.setattr(client, "_list_ports", slow)
+
+
+async def test_a_slow_controller_is_told_on_when_it_was_told_off(
+    switch, no_waits, monkeypatch
+) -> None:
+    """E1862: with reads of 1.2 seconds "off" was sent, and for "on" there was no time left:
+    the port stayed off each time."""
+    client = (await _adapter())._client
+    _slow_reads(monkeypatch, client, lambda: 1.2)
+
+    after = await client.bounce_switch_port(SITE, MAC, 7)
+
+    assert _states(switch) == [True, False] and after["disable"] is False
+
+
+async def test_a_switch_off_without_an_answer_may_still_come(switch, no_waits, monkeypatch) -> None:
+    """The port reads on, and nobody knows whether the controller takes the write later."""
+
+    def controller(method: str, path: str, body: Any) -> httpx.Response:
+        switch.sent.append(body)
+        raise httpx.ReadTimeout("no answer")
+
+    monkeypatch.setattr(switch, "write", controller)
+
+    with pytest.raises(OmadaPortBounceError, match="may still switch it off") as failed:
+        await _bounce()
+
+    assert failed.value.left_off is False and _states(switch) == [True]
+
+
+async def test_a_switch_off_without_an_answer_that_was_made_is_a_restart(
+    switch, no_waits, monkeypatch
+) -> None:
+    """E1875: the port was read as off and switched on, and the answer said that it may not
+    have restarted, and may still go off."""
+    write = switch.write
+
+    def controller(method: str, path: str, body: Any) -> httpx.Response:
+        answer = write(method, path, body)
+        if len(switch.sent) == 1:
+            raise httpx.ReadTimeout("no answer")
+        return answer
+
+    monkeypatch.setattr(switch, "write", controller)
+
+    after = await _bounce()
+
+    assert _states(switch) == [True, False] and after["disable"] is False
+
+
+async def test_a_controller_that_gets_slow_after_the_switch_off_is_told_on(
+    switch, no_waits, monkeypatch
+) -> None:
+    """E1876: with reads of 3.1 seconds after "off", each try to switch the port on was given
+    up before its write, and 16 of the 40 seconds were not used."""
+    client = (await _adapter())._client
+    _slow_reads(monkeypatch, client, lambda: 3.1 if switch.sent else 0.3)
+
+    after = await client.bounce_switch_port(SITE, MAC, 7)
+
+    assert _states(switch) == [True, False] and after["disable"] is False
+
+
+def test_a_bounce_has_time_for_the_switch_on_and_ends_before_the_page_does() -> None:
+    """The parts of ``_BOUNCE_SECONDS``, at their longest: off, the wait, and two tries to
+    switch the port on. A page has 50 seconds with the login, and the claim of the change
+    is looked at after five minutes."""
+    client = client_mod
+    off = client._BOUNCE_OFF_SECONDS + client._PORT_OFF_SECONDS
+    twice = 2 * client._BOUNCE_ON_SECONDS + client._PORT_ON_RETRY_WAITS[0]
+    assert off + twice <= client._BOUNCE_SECONDS <= PAGE_WRITE_SECONDS - 10
+    assert client._BOUNCE_SECONDS * 5 <= AdapterStagingService.APPLYING_TTL_SECONDS
+    # With less than this a port is not begun, and the port would stay off.
+    begun = client._PORT_WRITE_SECONDS + client._PORTS_READ_BACK_SECONDS
+    assert begun < client._BOUNCE_OFF_SECONDS
+    # Else a controller that was just fast enough for "off" is too slow for "on" (E1862).
+    assert client._BOUNCE_ON_SECONDS >= client._BOUNCE_OFF_SECONDS
+
+
+async def test_a_controller_that_falls_silent_does_not_hold_a_bounce(switch, monkeypatch) -> None:
+    """It takes the switch-off and answers nothing after it. Each request had 30 seconds."""
+    for name in (
+        "_BOUNCE_SECONDS",
+        "_BOUNCE_OFF_SECONDS",
+        "_BOUNCE_ON_SECONDS",
+        "_PORT_OFF_SECONDS",
+        "_PORT_WRITE_SECONDS",
+        "_PORTS_READ_BACK_SECONDS",
+    ):
+        monkeypatch.setattr(client_mod, name, getattr(client_mod, name) / 10)
+    monkeypatch.setattr(client_mod, "_PORT_ON_RETRY_WAITS", (0.2, 0.3))
+    monkeypatch.setattr(client_mod, "_PORT_READ_BACK_WAITS", (0,))
+    answers = switch.handler
+    asked: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if switch.sent:
+            asked.append(request.method)
+            await asyncio.sleep(60)
+        return await answers(request)
+
+    monkeypatch.setattr(switch, "handler", handler)
+    client = (await _adapter())._client
+
+    begun = time.monotonic()
+    with pytest.raises(OmadaPortBounceError, match="may still be switched off"):
+        await client.bounce_switch_port(SITE, MAC, 7)
+
+    assert time.monotonic() - begun < client_mod._BOUNCE_SECONDS + 2
+    assert len(asked) >= 4  # read back, two tries to switch it on, the last look
+
+
+async def test_a_bounce_is_not_begun_without_the_time_for_all_of_it(switch, no_waits) -> None:
+    """A login that took long leaves less: the port was switched off, and not on again."""
+    client = (await _adapter())._client
+
+    with io_policy.time_limit(30), pytest.raises(OmadaNotSentError, match="too little time"):
+        await client.bounce_switch_port(SITE, MAC, 7)
+
+    assert switch.sent == []
+
+
+async def test_a_lost_answer_is_settled_once_the_port_is_seen_on(
+    switch, no_waits, monkeypatch
+) -> None:
+    """The apply calls a success after a lost answer unknown. This one was read back."""
+    write = switch.write
+
+    def controller(method: str, path: str, body: Any) -> httpx.Response:
+        answer = write(method, path, body)
+        if len(switch.sent) == 2:
+            raise httpx.ReadTimeout("no answer")
+        return answer
+
+    monkeypatch.setattr(switch, "write", controller)
+
+    with counting_device_writes() as ledger:
+        after = await _bounce()
+
+    assert after["disable"] is False
+    assert ledger.lost == 0 and ledger.accepted == 2
 
 
 async def test_a_disabled_port_is_shown_as_disabled() -> None:

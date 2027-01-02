@@ -271,6 +271,48 @@ async def test_an_unreachable_appliance_does_not_empty_the_rollup(monkeypatch):
     assert result is None
 
 
+async def test_too_many_logins_are_told_to_the_monitor_only(db_session, monkeypatch):
+    """E1877: the monitor may not take it for an outage. The rollup keeps its other
+    appliances, as with any appliance it could not read."""
+    from uuid import uuid4
+
+    from app.adapters.truenas.client import TrueNASLoginLimitError
+    from app.models.core import Controller, Organization, Site
+    from app.modules.storage import module as fabric_mod
+
+    class _Refuses:
+        async def read(self, _controller):
+            raise TrueNASLoginLimitError
+
+    monkeypatch.setitem(STORAGE_PROVIDERS, "truenas", _Refuses())
+    with pytest.raises(TrueNASLoginLimitError):
+        await read_controller_storage(SimpleNamespace(id="x", controller_type="truenas"))
+
+    org = Organization(name="Storage", slug="st-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(name="Storage", slug="st-" + uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.flush()
+    for name in ("one", "two"):
+        db_session.add(
+            Controller(
+                name=name,
+                controller_type="truenas",
+                host="192.0.2.40",
+                port=443,
+                site_id=site.id,
+                config={},
+            )
+        )
+    await db_session.flush()
+    context = SimpleNamespace(
+        db=db_session, organization_id=org.id, accessible_site_ids=None, params={}
+    )
+    result = await fabric_mod._fabric_storage_health_handler(context)
+    assert [entry["status"] for entry in result.output["appliances"]] == ["unreachable"] * 2
+
+
 def test_an_unreachable_appliance_is_reported_not_omitted():
     """
     Dropping it from the list would read as an appliance with nothing wrong,

@@ -23,6 +23,7 @@ import {
   Search,
   Menu,
 } from 'lucide-react';
+import { connectNow } from '@/lib/serverReach';
 import { useUIStore } from '../../stores';
 import { useUIPaletteStore } from '../../stores/sidebarStore';
 import { isMacPlatform } from '../../hooks/useGlobalShortcuts';
@@ -407,9 +408,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                       : 'bg-destructive/10 border-destructive/30 text-destructive'
                   }`}
                   onClick={() => {
-                    if (connectionStatus === 'offline') {
-                      window.location.reload();
-                    }
+                    // Not a reload: with the server away that ends on the browser's error page.
+                    if (connectionStatus === 'offline') void connectNow();
                   }}
                   aria-label={t('TopBar.connection.statusAria', {
                     status: t(`TopBar.connection.${connectionStatus}`),
@@ -520,7 +520,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                   </button>
                 ))}
               </div>
-              <div role="tabpanel" id={`${tabsId}-list`} aria-labelledby={`${tabsId}-${showArchive}`} className="max-h-80 overflow-y-auto">
+              <div role="tabpanel" id={`${tabsId}-list`} aria-labelledby={`${tabsId}-${showArchive}`} className="max-h-[min(20rem,calc(var(--radix-popover-content-available-height,30rem)-6rem-var(--demo-banner,0px)))] overflow-y-auto">
                 {!notificationPages ? (
                   notificationsFailed ? (
                     <ErrorState
@@ -561,7 +561,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                           navigate(notification.action_url);
                           setShowNotifications(false);
                         }
-                      }, { role: null })}
+                      }, { role: 'group', label: notification.title })}
                     >
                       <div className="flex items-start gap-3">
                         <div className="mt-0.5">

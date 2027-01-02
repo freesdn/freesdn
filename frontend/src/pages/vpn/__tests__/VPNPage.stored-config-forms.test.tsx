@@ -7,7 +7,7 @@
  * deletes the stored one then.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
@@ -42,8 +42,9 @@ beforeEach(() => {
 });
 afterEach(() => { api.defaults.adapter = oldAdapter; });
 
+let queryClient: ReturnType<typeof renderWithProviders>['queryClient'];
 const openSite = async (user: ReturnType<typeof userEvent.setup>) => {
-  renderWithProviders(<VPNPage />, { initialPath: '/vpn/sites', routePath: '/vpn/:tab' });
+  ({ queryClient } = renderWithProviders(<VPNPage />, { initialPath: '/vpn/sites', routePath: '/vpn/:tab' }));
   await user.click((await screen.findAllByRole('button', { name: /^Configure VPN: / }))[0]);
   return screen.findByRole('dialog');
 };
@@ -54,6 +55,18 @@ const stored = {
 };
 
 describe('Configure VPN on a site', () => {
+  it('stands as it was opened when the server was away and everything is read again', async () => {
+    answers = [[SITE_CONFIG, 404]];
+    const user = userEvent.setup();
+    const dialog = await openSite(user);
+    const field = await within(dialog).findByRole('textbox', { name: 'Remote subnets' });
+    await user.type(field, '10.77.0.0/16');
+    // A colleague has set the VPN up in the meantime.
+    answers = [[SITE_CONFIG, stored]];
+    await act(async () => { await queryClient.invalidateQueries(); });
+    expect(within(dialog).getByRole('textbox', { name: 'Remote subnets' })).toHaveValue('10.77.0.0/16');
+  });
+
   it('opens with what the site has, and a save keeps it', async () => {
     answers = [[SITE_CONFIG, stored]];
     const user = userEvent.setup();

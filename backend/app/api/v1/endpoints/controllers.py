@@ -44,6 +44,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.adapter_result import controller_unread
 from app.core.controller_diagnostics import (
     CONNECTION_FAILED,
     CONNECTION_SUCCEEDED,
@@ -69,7 +70,7 @@ from app.core.device_address import (
     saved_address,
 )
 from app.core.device_slot import controller_slot_key
-from app.core.login_backoff import operator_login_test
+from app.core.login_backoff import login_limit_words_in, operator_login_test
 from app.core.redaction import holds_redaction_mark, key_is_sensitive, redact_secrets
 from app.core.site_access import (
     assert_can_access_site,
@@ -420,6 +421,35 @@ async def _refuse_pair_of_a_live_parent(session: AsyncSession, controller: Contr
                 detail=(
                     f"This controller entry belongs to {kind} {name} and goes with it: "
                     f"delete the {kind} {place} instead."
+                ),
+            )
+
+
+async def _refuse_while_backups_are_on_it(session: AsyncSession, controller: Controller) -> None:
+    """Refuse to delete a TrueNAS that a backup storage location uses (E1879): its backups
+    could be neither restored nor deleted any more, and a schedule failed on every run."""
+    from app.modules.backup.models import StorageLocation
+
+    if controller.controller_type != "truenas":
+        return
+    rows = await session.execute(
+        select(StorageLocation.name, StorageLocation.config, StorageLocation.organization_id)
+        .where(StorageLocation.storage_type == "truenas")
+        .order_by(StorageLocation.name)
+    )
+    owner = controller.site.organization_id if controller.site else None
+    for name, config, organization_id in rows:
+        try:
+            on_it = UUID(str((config or {}).get("controller_id"))) == controller.id
+        except ValueError:
+            continue
+        if on_it and organization_id == owner:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"The backup storage location {name} is on this TrueNAS. Without it the "
+                    "backups there can be neither restored nor deleted. Delete the location "
+                    "on the Backups page first."
                 ),
             )
 
@@ -1146,6 +1176,7 @@ async def create_controller(
             original = connection_snapshot(ctrl)
 
         # No database transaction or authority lock spans controller I/O.
+        wait = 60.0
         mode = (ctrl.config or {}).get("connection_mode", "local")
         try:
             kwargs: dict[str, Any] = {
@@ -1184,7 +1215,7 @@ async def create_controller(
                     test_result = await adapter.test_connection()
 
             success = bool(getattr(test_result, "success", False))
-            outcome_status = (
+            outcome_status: ControllerStatus | None = (
                 ControllerStatus.CONNECTED if success else ControllerStatus.DISCONNECTED
             )
             outcome_error = (
@@ -1194,9 +1225,11 @@ async def create_controller(
                 or CONNECTION_FAILED
             )
         except Exception as exc:
-            outcome_status = ControllerStatus.ERROR
+            # None: no more logins for now, which says nothing about the connection (E1880).
+            outcome_status = None if login_limit_words_in(exc) else ControllerStatus.ERROR
             outcome_error = _build_error_hint(exc, mode)
             success = False
+            wait = getattr(exc, "retry_after", None) or 60  # what a UniFi console asked for
             logger.warning("Initial connection test failed for controller %s", controller_id)
 
         async with async_session_factory() as bg_session:
@@ -1211,7 +1244,8 @@ async def create_controller(
             parents = authority_query().with_for_update(of=(Site, Organization), read=True)
             if await bg_session.scalar(parents) is None:
                 return
-            current.status = outcome_status
+            if outcome_status is not None:
+                current.status = outcome_status
             current.last_error = outcome_error
             await bg_session.commit()
 
@@ -1221,11 +1255,14 @@ async def create_controller(
             "success" if success else outcome_error,
         )
         # Broker publication remains a separate operation after the DB commit.
-        if success:
+        if success or outcome_status is None:
             from app.tasks.discovery import discover_devices_for_controller
 
+            # Where it takes no more logins for now: once that wait is over.
             discover_devices_for_controller.apply_async(
-                args=[str(controller_id)], countdown=3, queue="discovery"
+                args=[str(controller_id)],
+                countdown=3 if success else int(wait) + 30,
+                queue="discovery",
             )
 
     if background_tasks is not None:
@@ -1598,6 +1635,7 @@ async def delete_controller(
                 detail="Access denied to this controller",
             )
     await _refuse_pair_of_a_live_parent(session, controller)
+    await _refuse_while_backups_are_on_it(session, controller)
 
     now = datetime.now(UTC)
     organization_id = controller.site.organization_id if controller.site else None
@@ -1606,6 +1644,12 @@ async def delete_controller(
             # In a SAVEPOINT: a discovery that stores these devices takes them in another
             # order, and PostgreSQL ends one of the two (a deadlock).
             async with session.begin_nested():
+                # Its own row before those of its devices, as the other jobs take them.
+                await session.execute(
+                    select(Controller.id)
+                    .where(Controller.id == controller_id, Controller.deleted_at.is_(None))
+                    .with_for_update(key_share=True)
+                )
                 # Soft-delete associated devices so they don't become orphans
                 device_result = await session.execute(
                     select(Device).where(
@@ -1779,12 +1823,13 @@ async def test_controller_connection(
             "details": details,
         }
     except Exception as exc:
-        controller.status = ControllerStatus.DISCONNECTED
-        controller.last_error = reply_text(_build_error_hint(exc, controller.connection_mode))
-        await session.commit()
-
         # Provide actionable error hints
         error_hint = _build_error_hint(exc, controller.connection_mode)
+        if not login_limit_words_in(exc):
+            # Logins it does not take for now say nothing about the connection (E1880).
+            controller.status = ControllerStatus.DISCONNECTED
+            controller.last_error = reply_text(error_hint)
+            await session.commit()
 
         return {
             "success": False,
@@ -2520,7 +2565,7 @@ async def probe_remote_sites(
     if not adapter_id:
         raise HTTPException(status_code=400, detail="controller_type or adapter_id required")
     # A hidden adapter (UniFi Protect for 27.01) is refused by its id as well: hiding
-    # it from the lists left it reachable by name (owner decision 2026-12-19, row 129).
+    # it from the lists left it reachable by name (project decision 2026-12-19, row 129).
     if adapter_id in HIDDEN_ADAPTERS:
         raise HTTPException(status_code=400, detail=f"Unknown controller type: {adapter_id}")
     _refuse_unknown_type(adapter_id)
@@ -2650,7 +2695,7 @@ async def test_connection_precreation(
     if not adapter_id:
         raise HTTPException(status_code=400, detail="controller_type is required")
     # A hidden adapter (UniFi Protect for 27.01) is refused by its id as well: hiding
-    # it from the lists left it reachable by name (owner decision 2026-12-19, row 129).
+    # it from the lists left it reachable by name (project decision 2026-12-19, row 129).
     if adapter_id in HIDDEN_ADAPTERS:
         raise HTTPException(status_code=400, detail=f"Unknown controller type: {adapter_id}")
     _refuse_unknown_type(adapter_id)
@@ -2799,7 +2844,7 @@ async def get_hotspot_config(
         )
     except Exception as e:
         logger.error("get_hotspot_config error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.put("/{controller_id}/hotspot")
@@ -2832,7 +2877,7 @@ async def update_hotspot_config(
         raise
     except Exception as e:
         logger.error("update_hotspot_config error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/captive-portal")
@@ -2862,7 +2907,7 @@ async def get_captive_portal_config(
         )
     except Exception as e:
         logger.error("get_captive_portal_config error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.put("/{controller_id}/captive-portal")
@@ -2895,7 +2940,7 @@ async def update_captive_portal_config(
         raise
     except Exception as e:
         logger.error("update_captive_portal_config error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/hotspot/vouchers")
@@ -2933,7 +2978,7 @@ async def get_vouchers(
         )
     except Exception as e:
         logger.error("get_vouchers error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 from pydantic import BaseModel as _BaseModel
@@ -3004,7 +3049,7 @@ async def create_vouchers(
         raise
     except Exception as e:
         logger.error("create_vouchers error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.delete("/{controller_id}/hotspot/vouchers/{voucher_id}")
@@ -3036,7 +3081,7 @@ async def delete_voucher(
         raise
     except Exception as e:
         logger.error("delete_voucher error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3125,7 +3170,7 @@ async def get_dot1x_config(
         )
     except Exception as e:
         logger.error("get_dot1x_config error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.put("/{controller_id}/dot1x")
@@ -3166,7 +3211,7 @@ async def update_dot1x_config(
         raise
     except Exception as e:
         logger.error("update_dot1x_config error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/dot1x/events")
@@ -3194,7 +3239,7 @@ async def get_dot1x_auth_events(
         )
     except Exception as e:
         logger.error("get_dot1x_auth_events error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3243,7 +3288,7 @@ async def get_radius_servers(
         )
     except Exception as e:
         logger.error("get_radius_servers error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.put("/{controller_id}/dot1x/radius")
@@ -3290,7 +3335,7 @@ async def update_radius_servers(
         raise
     except Exception as e:
         logger.error("update_radius_servers error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/dot1x/stats")
@@ -3336,7 +3381,7 @@ async def get_dot1x_stats(
         )
     except Exception as e:
         logger.error("get_dot1x_stats error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3370,7 +3415,7 @@ async def get_site_radio_settings(
         )
     except Exception as e:
         logger.error("get_site_radio_settings error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.put("/{controller_id}/wifi/radio-settings")
@@ -3415,7 +3460,7 @@ async def update_site_radio_settings(
         )
     except Exception as e:
         logger.error("update_site_radio_settings error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/wifi/channel-utilization")
@@ -3440,7 +3485,7 @@ async def get_channel_utilization(
         )
     except Exception as e:
         logger.error("get_channel_utilization error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/wifi/rogue-aps")
@@ -3465,7 +3510,7 @@ async def get_rogue_aps(
         )
     except Exception as e:
         logger.error("get_rogue_aps error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3537,7 +3582,7 @@ async def batch_reboot(
         raise
     except Exception as e:
         logger.error("batch_reboot error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.post("/{controller_id}/batch/firmware-upgrade", dependencies=[Depends(limit_page_writes)])
@@ -3598,7 +3643,7 @@ async def batch_firmware_upgrade(
         if answer and isinstance(e, AdapterOutcomeUnknownError):
             return answer
         logger.error("batch_firmware_upgrade error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.post("/{controller_id}/batch/firmware-check", dependencies=[Depends(changes_nothing)])
@@ -3621,7 +3666,7 @@ async def batch_firmware_check(
         raise
     except Exception as e:
         logger.error("batch_firmware_check error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3651,7 +3696,7 @@ async def get_firmware_list(
         )
     except Exception as e:
         logger.error("get_firmware_list error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/firmware/overview")
@@ -3676,7 +3721,7 @@ async def get_firmware_overview(
         )
     except Exception as e:
         logger.error("get_firmware_overview error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/firmware/history")
@@ -3701,7 +3746,7 @@ async def get_firmware_upgrade_log(
         )
     except Exception as e:
         logger.error("get_firmware_upgrade_log error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3731,7 +3776,7 @@ async def get_controller_health(
         )
     except Exception as e:
         logger.error("get_controller_status error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/logs")
@@ -3757,7 +3802,7 @@ async def get_controller_logs(
         )
     except Exception as e:
         logger.error("get_controller_logs error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.post("/{controller_id}/backup")
@@ -3787,7 +3832,7 @@ async def create_controller_backup(
         raise
     except Exception as e:
         logger.error("create_controller_backup error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 @router.get("/{controller_id}/topology")
@@ -3814,7 +3859,7 @@ async def get_controller_topology(
         )
     except Exception as e:
         logger.error("get_topology_data error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller communication error")
+        raise controller_unread(e, "Controller communication error") from e
 
 
 # ===========================================
@@ -3978,7 +4023,7 @@ async def get_controller_storage(
         raise
     except Exception as e:
         logger.error("get_controller_storage error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Storage controller communication error")
+        raise controller_unread(e, "Storage controller communication error") from e
 
     # Pool-health rollup, in the words the storage monitor uses too (health.py).
     # A critical active alert also drives the appliance to error so the

@@ -24,7 +24,7 @@
     },
     "status": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "unknown": "Desconocido",
       "enabled": "Habilitado",
       "disabled": "Deshabilitado"
@@ -112,7 +112,7 @@
       "syncFailed": "{{count}} con error",
       "gateways": "Puertas de enlace",
       "online": "En línea",
-      "offline": "Desconectados",
+      "offline": "Sin conexión",
       "rules": "Reglas",
       "vpnUp": "VPN activas",
       "firewallRules": "Reglas de firewall",
@@ -247,6 +247,8 @@
       "natUpdateFailed": "{{ctx}}No se pudo preparar la actualización NAT",
       "natDeleteStaged": "Eliminación de regla NAT preparada",
       "natDeleteFailed": "{{ctx}}No se pudo preparar la eliminación NAT",
+      "nothingChanged": "No se cambió nada",
+      "nothingChangedHint": "Si ya hay una edición en espera para esta regla, está en Cambios pendientes y sigue en pie.",
       "cannotUpdate": "No se puede actualizar la regla",
       "missingRuleId": "La regla no tiene id de RouterOS (.id ausente).",
       "cannotDelete": "No se puede eliminar",
@@ -361,7 +363,7 @@
     "stats": {
       "status": "Estado",
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "unknown": "Desconocido",
       "version": "Versión",
       "storedVersion": "{{version}} (guardada)",
@@ -431,7 +433,7 @@
       "backupCreated": "Copia de seguridad creada",
       "backupFailed": "La copia de seguridad falló",
       "rebootInitiated": "Reinicio iniciado",
-      "rebootInitiatedDesc": "La puerta de enlace se está reiniciando · estará desconectada brevemente.",
+      "rebootInitiatedDesc": "La puerta de enlace se está reiniciando · estará sin conexión brevemente.",
       "rebootFailed": "El reinicio falló",
       "diagnosticFailed": "{{label}} falló",
       "deviceBusy": "Puerta de enlace ocupada",
@@ -478,7 +480,7 @@
       "title": "¿Reiniciar la puerta de enlace?",
       "intro": "Esto reiniciará",
       "target": "({{vendor}} en {{host}}).",
-      "warning": "La puerta de enlace estará desconectada de 1 a 3 minutos. Todos los túneles VPN y sesiones activas se interrumpirán."
+      "warning": "La puerta de enlace estará sin conexión de 1 a 3 minutos. Todos los túneles VPN y sesiones activas se interrumpirán."
     },
     "syncSections": {
       "firewall_rules": "reglas de firewall",
@@ -1217,7 +1219,7 @@
       "lastSkipped": "Última sincronización omitida"
     },
     "wanHealth": {
-      "title": "Estado de la puerta de enlace WAN",
+      "title": "Salud de la puerta de enlace WAN",
       "gatewayFallback": "GW {{index}}",
       "unknown": "Desconocido",
       "ip": "IP:",
@@ -2115,17 +2117,17 @@
     },
     "resource": {
       "title": "Uso de recursos",
-      "description": "Métricas en vivo de CPU, memoria y tiempo de actividad",
+      "description": "Métricas en vivo de CPU, memoria y tiempo activo",
       "cpuLoad": "Carga de CPU",
       "cpuDetail": "{{cpu}} · {{count}} núcleos @ {{freq}} MHz",
       "ramUsed": "RAM usada",
       "diskFree": "Disco libre",
-      "uptime": "Tiempo de actividad",
+      "uptime": "Tiempo activo",
       "ofTotal": "de {{total}} en total",
       "build": "compilación: {{build}}"
     },
     "health": {
-      "title": "Estado del hardware",
+      "title": "Salud del hardware",
       "columns": {
         "sensor": "Sensor",
         "value": "Valor",
@@ -2282,7 +2284,7 @@
     "stats": {
       "temperature": "Temperatura",
       "diskUsage": "Uso de disco",
-      "health": "Estado",
+      "health": "Salud",
       "healthy": "Correcto",
       "degraded": "Degradado",
       "pfStates": "Estados PF",
@@ -2308,7 +2310,7 @@
       }
     },
     "gatewayHealth": {
-      "title": "Estado de la puerta de enlace",
+      "title": "Salud de la puerta de enlace",
       "gatewayN": "Puerta de enlace {{n}}",
       "ip": "IP",
       "monitor": "Monitor",
@@ -2318,7 +2320,7 @@
     },
     "monit": {
       "title": "Monit",
-      "description": "Supervisión del estado de servicios y del sistema",
+      "description": "Supervisión de la salud de los servicios y del sistema",
       "loading": "Cargando Monit…",
       "service": "Servicio",
       "monitoredServices": "Servicios supervisados",
@@ -3260,7 +3262,7 @@
     "rawStatus": {
       "title": "Respuesta VPN completa",
       "description": "Todo lo que respondió la puerta de enlace sobre la VPN, incluido lo que muestran las tablas de arriba. Las claves privadas y los secretos están ocultos.",
-      "unread": "La puerta de enlace no respondió por: {{kinds}}. Aquí faltan los túneles de estos tipos.",
+      "unread": "No hubo respuesta de la puerta de enlace para: {{kinds}}. Aquí faltan los túneles de estos tipos.",
       "show": "Mostrar la respuesta completa"
     },
     "copyPublicKey": "Copiar clave pública",
@@ -3518,7 +3520,7 @@
     "title": "Clientes UniFi",
     "description": {
       "sitePrefix": "Sitio:",
-      "rest": "· Prepara bloquear / desbloquear / olvidar. Los cambios aparecen en el panel de Cambios pendientes hasta aplicarse."
+      "rest": "· Prepara acciones para bloquear, desbloquear u olvidar un cliente. Los cambios aparecen en el panel de Cambios pendientes hasta que se aplican."
     },
     "stageByMac": {
       "label": "Preparar por MAC"
@@ -3859,14 +3861,14 @@
     "operations": {
       "set_poe": "Establecer PoE",
       "port_profile": "Establecer perfil de puerto",
-      "power_cycle": "Reiniciar puerto",
+      "power_cycle": "Reiniciar alimentación del puerto",
       "update_port": "Actualizar puerto"
     },
     "actions": {
       "stagePoe": "Preparar PoE",
       "stageProfile": "Preparar perfil",
       "stageUpdate": "Preparar actualización",
-      "stagePowerCycle": "Preparar reinicio",
+      "stagePowerCycle": "Preparar reinicio PoE",
       "select": "Seleccionar",
       "stage": "Preparar",
       "cancel": "Cancelar"

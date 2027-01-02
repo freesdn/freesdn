@@ -39,7 +39,9 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.adapters.base import KNOWN_OUTCOME_CODES
 from app.adapters.openwrt.adapter import is_positional_uci_name
+from app.core.adapter_result import raise_for_adapter_result
 from app.services.adapter_base import GatewayServiceBase
 
 # (feature, operation) → bound adapter method name. Applier dispatches
@@ -157,11 +159,21 @@ async def _verify_target_owned(
     )
 
 
-def _unwrap(result: Any) -> dict[str, Any]:
-    """Coerce an AdapterResult into a plain dict, raising on failure."""
+#: Failures after which the router has what it had before: nothing was written, or the change
+#: was taken back.
+_REFUSED = frozenset({"INVALID_CONFIG", "CONFLICT"})
+
+
+def _unwrap(result: Any) -> Any:
+    """Coerce an AdapterResult into a plain dict, raising on failure. One whose text says what
+    the router runs now goes on as it is: the chokepoint keeps that text as the reason."""
     if result is None:
         raise HTTPException(502, detail="adapter returned no result")
     if getattr(result, "success", True) is False:
+        if getattr(result, "error_code", None) in KNOWN_OUTCOME_CODES:
+            return result
+        if getattr(result, "error_code", None) in _REFUSED:
+            raise_for_adapter_result(result)
         raise HTTPException(
             502,
             detail=getattr(result, "error", None) or "adapter call failed",

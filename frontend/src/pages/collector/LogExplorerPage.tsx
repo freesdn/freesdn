@@ -55,9 +55,13 @@ import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-bad
 import { SeverityBadge } from './severity';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
 import { cn } from '@/lib/utils';
-import { downloadCsv, escapeCell } from '@/lib/csv';
-import { localDate, toLocalInput } from '@/lib/localInput';
+import { cutFileName, downloadCsv, escapeCell } from '@/lib/csv';
+import { LocalTimeInput } from '@/components/ui/local-time-input';
+import { TimeZoneNote } from '@/components/ui/time-zone-note';
+import { localDate } from '@/lib/localInput';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
@@ -103,9 +107,8 @@ interface Filters {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-function fromInputDatetime(local: string): string {
-  return local ? new Date(local).toISOString() : '';
-}
+const isoOf = (ms: number | null): string => (ms === null ? '' : new Date(ms).toISOString());
+const msOf = (iso: string | undefined): number | null => (iso ? new Date(iso).getTime() : null);
 
 /** One export: pages of the largest size the server allows, up to this many rows. */
 const EXPORT_PAGE_SIZE = 500;
@@ -236,10 +239,12 @@ export default function LogExplorerPage() {
       })
       .then((r) => r.data);
 
-  const { data, isLoading, isError, error, isFetching, refetch } = useQuery<LogSearchResult>({
+  const { data, isLoading, isError, error, isFetching, refetch, isPlaceholderData: waiting } = useQuery<LogSearchResult>({
     queryKey: ['collector-logs', filters, page],
+    placeholderData: keepWhilePaging(['collector-logs', filters, page], 2),
     queryFn: () => search(filters, page, 50),
   });
+  const [shownPage, list] = usePageTurn(page, waiting);
 
   const applyPreset = useCallback((minutes: number) => {
     const { start, end } = buildPresetRange(minutes);
@@ -284,8 +289,8 @@ export default function LogExplorerPage() {
         if (result.logs.length < EXPORT_PAGE_SIZE) break;
       }
       const csv = rows.map((r) => r.map(escapeCell).join(',')).join('\n');
-      downloadCsv(`collector-logs-${localDate()}.csv`, csv);
       const exported = rows.length - 1;
+      downloadCsv(cutFileName(`collector-logs-${localDate()}`, exported, total), csv);
       if (total > exported) {
         toast({
           title: t('LogExplorerPage.export.cutTitle'),
@@ -349,13 +354,12 @@ export default function LogExplorerPage() {
           <div className="grid gap-3 md:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs">{t('LogExplorerPage.filters.startTime')}</Label>
-              <Input aria-label={t('LogExplorerPage.filters.startTime')}
-                type="datetime-local"
-                value={toLocalInput(filters.start_time)}
-                onChange={(e) => {
+              <LocalTimeInput aria-label={t('LogExplorerPage.filters.startTime')}
+                value={msOf(filters.start_time)}
+                onChange={(ms) => {
                   setFilters((f) => ({
                     ...f,
-                    start_time: fromInputDatetime(e.target.value),
+                    start_time: isoOf(ms),
                   }));
                   setPage(1);
                 }}
@@ -370,18 +374,18 @@ export default function LogExplorerPage() {
             </div>
             <div className="space-y-1">
               <Label className="text-xs">{t('LogExplorerPage.filters.endTime')}</Label>
-              <Input aria-label={t('LogExplorerPage.filters.endTime')}
-                type="datetime-local"
-                value={toLocalInput(filters.end_time)}
-                onChange={(e) => {
+              <LocalTimeInput aria-label={t('LogExplorerPage.filters.endTime')}
+                value={msOf(filters.end_time)}
+                onChange={(ms) => {
                   setFilters((f) => ({
                     ...f,
-                    end_time: fromInputDatetime(e.target.value),
+                    end_time: isoOf(ms),
                   }));
                   setPage(1);
                 }}
               />
             </div>
+            <TimeZoneNote className="md:col-span-2" />
           </div>
 
           {/* Search + type + severity */}
@@ -439,7 +443,7 @@ export default function LogExplorerPage() {
       </Card>
 
       {/* Results */}
-      <Card>
+      <Card ref={list}>
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between">
             <CardTitle className="text-sm">
@@ -474,7 +478,7 @@ export default function LogExplorerPage() {
             <ErrorState error={error} onRetry={() => void refetch()} variant="compact" />
           ) : data && data.logs.length > 0 ? (
             <>
-              <Table>
+              <Table className={cn(waiting && WAITING_ROWS)} aria-busy={waiting || undefined}>
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8" aria-label={t('common:details')} />
@@ -493,7 +497,7 @@ export default function LogExplorerPage() {
                         onClick={() =>
                           setExpandedId(expandedId === log.id ? null : log.id)
                         }
-                        {...pressable(() => setExpandedId(expandedId === log.id ? null : log.id), { role: null })}
+                        {...pressable(() => setExpandedId(expandedId === log.id ? null : log.id), { role: null, label: log.message })}
                         aria-expanded={expandedId === log.id}
                       >
                         <TableCell className="w-8 py-2">
@@ -537,19 +541,21 @@ export default function LogExplorerPage() {
                     {t('LogExplorerPage.pagination.pageOf', { page: data.page, pages: data.pages })}
                   </p>
                   <div className="flex gap-2">
-                    <Button
+                    <Button turnsPage
                       variant="outline"
                       size="sm"
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      disabled={page === 1}
+                      disabled={shownPage === 1}
+                      busy={waiting}
                     >
                       {t('LogExplorerPage.pagination.previous')}
                     </Button>
-                    <Button
+                    <Button turnsPage
                       variant="outline"
                       size="sm"
                       onClick={() => setPage((p) => Math.min(data.pages, p + 1))}
-                      disabled={page === data.pages}
+                      disabled={shownPage === data.pages}
+                      busy={waiting}
                     >
                       {t('LogExplorerPage.pagination.next')}
                     </Button>

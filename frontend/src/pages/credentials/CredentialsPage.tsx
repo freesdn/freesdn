@@ -79,6 +79,8 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
+import { pemProblem } from '@/lib/pemText';
+import i18n from 'i18next';
 
 // Mirrors backend CredentialType (app/models/core.py): every value the API
 // can return must have a label + render branch here, otherwise the edit
@@ -160,29 +162,33 @@ type CredentialFormValues = z.infer<typeof baseCredentialSchema>;
 
 const credentialSchemaForMode = (mode: 'create' | 'edit') =>
   baseCredentialSchema.superRefine((data, ctx) => {
+    const key = data.type === 'ssh_key' ? pemProblem(data.ssh_key, 'privateKey') : undefined;
+    if (key) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['ssh_key'], message: key });
+    const certificate = data.type === 'certificate' ? pemProblem(data.certificate, 'bundle') : undefined;
+    if (certificate) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['certificate'], message: certificate });
     if (mode === 'edit') return; // edit: secrets optional
     switch (data.type) {
       // basic_auth and username_password both carry username + password.
       case 'basic_auth':
       case 'username_password':
-        if (!data.username.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['username'], message: 'Username is required' });
-        if (!data.password) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message: 'Password is required' });
+        if (!data.username.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['username'], message: i18n.t('common:intake.missing') });
+        if (!data.password) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message: i18n.t('common:intake.missing') });
         break;
       case 'api_key':
-        if (!data.api_key) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['api_key'], message: 'API key is required' });
+        if (!data.api_key) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['api_key'], message: i18n.t('common:intake.missing') });
         break;
       case 'ssh_key':
-        if (!data.username.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['username'], message: 'Username is required' });
-        if (!data.ssh_key) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['ssh_key'], message: 'Private key is required' });
+        if (!data.username.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['username'], message: i18n.t('common:intake.missing') });
+        if (!data.ssh_key) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['ssh_key'], message: i18n.t('common:intake.missing') });
         break;
       case 'token':
-        if (!data.token) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['token'], message: 'Token is required' });
+        if (!data.token) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['token'], message: i18n.t('common:intake.missing') });
         break;
       case 'certificate':
-        if (!data.certificate) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['certificate'], message: 'Certificate is required' });
+        if (!data.certificate) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['certificate'], message: i18n.t('common:intake.missing') });
         break;
       case 'snmp_community':
-        if (!data.snmp_community) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['snmp_community'], message: 'SNMP community string is required' });
+        if (!data.snmp_community) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['snmp_community'], message: i18n.t('common:intake.missing') });
         break;
     }
   });
@@ -507,13 +513,16 @@ export default function CredentialsPage() {
       header: t('CredentialsPage.columns.username'),
       accessorFn: (c) => c.username ?? '',
       cell: (cred) => (
-        <span className="text-sm text-muted-foreground font-mono">
+        <span className="text-xs text-muted-foreground font-mono">
           {cred.username || '-'}
         </span>
       ),
     },
     {
       id: 'devices',
+      // A little closer: at 1440 the pinned button column covered the end of the date beside it.
+      className: 'px-2',
+      headerClassName: 'px-2',
       header: t('CredentialsPage.columns.devices'),
       accessorFn: (c) => c.devices_count ?? 0,
       cell: (cred) => {
@@ -530,7 +539,7 @@ export default function CredentialsPage() {
       header: t('CredentialsPage.columns.lastUsed'),
       accessorFn: (c) => c.last_used ?? '',
       cell: (cred) => (
-        <span className="text-sm text-muted-foreground">
+        <span className="text-sm text-muted-foreground whitespace-nowrap">
           {cred.last_used ? formatDateTime(new Date(cred.last_used), 'date') : t('CredentialsPage.never')}
         </span>
       ),

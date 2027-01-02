@@ -2021,7 +2021,7 @@ class SSOService:
             )
 
         # A deleted account is no way to a new one with the default role: the person proves who
-        # they are, and an administrator decides (owner decision 2026-12-25). An account of
+        # they are, and an administrator decides (project decision 2026-12-25). An account of
         # another provider counts too, one with a password here does not: deleting that is how
         # its person moves to SSO.
         returned = (

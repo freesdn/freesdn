@@ -9,8 +9,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { ReactElement } from 'react';
-import { screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { act, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { renderWithProviders } from '@/test-utils';
@@ -18,7 +17,6 @@ import { Button } from '../button';
 import { ErrorState } from '../empty-state';
 import { ToastProvider, useToast } from '../toast';
 
-const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 let own: PropertyDescriptor | undefined;
 
 function watchStates() {
@@ -51,12 +49,14 @@ describe('no state is set once the component is gone', () => {
     ['a message that goes away by itself', 'Save', () => <ToastProvider><Message /></ToastProvider>],
   ])('%s', async (_what, button, ui) => {
     const { unmount } = renderWithProviders(ui());
-    await userEvent.click(screen.getByRole('button', { name: button }));
-    await wait(50);
-    unmount();
-    const read = watchStates();
-    await wait(450);
-    expect(read).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      await act(async () => { screen.getByRole('button', { name: button }).click(); await vi.advanceTimersByTimeAsync(50); });
+      unmount();
+      const read = watchStates();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(read).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
   it('no timer that nobody can stop sets a state', () => {

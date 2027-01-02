@@ -56,6 +56,7 @@ import {
 } from '@/components/ui/table';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { splitList } from '@/lib/listText';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -294,7 +295,7 @@ export default function CollectorPage() {
     const changes: Partial<CollectorConfig> = { ...configDraft };
     if (allowedText !== null) {
       // One address or range per line, or separated by commas.
-      changes.allowed_source_ips = allowedText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+      changes.allowed_source_ips = splitList(allowedText);
     }
     updateConfig.mutate(changes, { onSuccess: closeConfig });
   };

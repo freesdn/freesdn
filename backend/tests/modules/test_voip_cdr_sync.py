@@ -829,6 +829,84 @@ def test_a_page_that_overlaps_the_one_before_stores_no_call_twice(pbx, monkeypat
     assert result["new_records"] == 5
 
 
+def test_the_legs_of_a_call_on_two_pages_are_both_stored(pbx, monkeypatch):
+    """The legs of a call have one id, and those of a queue call start together: each stays,
+    also when the day is read again."""
+    monkeypatch.setattr(tasks, "CDR_PAGE_SIZE", 3)
+    busy = datetime.now(UTC).date() - timedelta(days=2)
+    rows = _busy_day(busy, 7)
+    rows[3] = {**rows[3], "uniqueid": rows[2]["uniqueid"], "dst": "103"}
+    rows[6] = {**rows[5], "dst": "104", "duration": "7"}  # the same start too
+    _FakeCdrAdapter.by_day = {busy.isoformat(): rows}
+    wanted = sorted((r["uniqueid"], r["dst"]) for r in rows)
+
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 7
+    for _again in range(2):
+        calls, _settings = _read(pbx["id"])
+        assert sorted((c.unique_id, c.callee_number) for c in calls) == wanted
+        assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 0
+
+
+def test_a_leg_that_comes_after_the_first_one_was_stored_is_kept(pbx):
+    """E1816: it was taken for the stored one, by the id they share, now and in every later
+    run, and never kept."""
+    busy = datetime.now(UTC).date()
+    rows = _busy_day(busy, 2)
+    rows[1] = {**rows[1], "uniqueid": rows[0]["uniqueid"], "dst": "103"}
+    _FakeCdrAdapter.by_day = {busy.isoformat(): rows[1:]}
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 1
+
+    _FakeCdrAdapter.by_day = {busy.isoformat(): rows}
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 1
+    calls, _settings = _read(pbx["id"])
+    assert sorted(c.callee_number for c in calls) == sorted(r["dst"] for r in rows)
+
+
+def test_calls_are_not_stored_again_after_the_time_zone_of_the_pbx_was_changed(pbx):
+    """E1824: FreePBX works its ``timestamp`` out of the local ``calldate`` and its own zone, so
+    a corrected zone moves the calls of before too, and the days read again were stored a
+    second time. They keep the time they had; another leg is still another call."""
+    busy = datetime.now(UTC).date() - timedelta(days=1)
+    rows = _busy_day(busy, 3)
+    rows[1] = {**rows[1], "uniqueid": rows[0]["uniqueid"], "dst": "103"}
+    for row in rows:  # a PBX five hours behind UTC, and later one an hour ahead of it
+        local = datetime.fromisoformat(row["calldate"]).replace(tzinfo=UTC)
+        row["timestamp"] = int(local.timestamp()) + 5 * 3600
+    _FakeCdrAdapter.by_day = {busy.isoformat(): rows}
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 3
+    before = sorted((c.unique_id, c.callee_number, c.start_time) for c in _read(pbx["id"])[0])
+
+    moved = [{**row, "timestamp": row["timestamp"] - 6 * 3600} for row in rows]
+    leg = {**moved[0], "timestamp": moved[0]["timestamp"] + 7, "dst": "104"}
+    _FakeCdrAdapter.by_day = {busy.isoformat(): [leg, *moved]}
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 1
+    after = sorted((c.unique_id, c.callee_number, c.start_time) for c in _read(pbx["id"])[0])
+    assert [call for call in after if call[1] != "104"] == before
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 0
+
+
+def test_a_leg_a_quarter_of_an_hour_later_is_not_taken_for_the_stored_one(pbx):
+    """A queue that rings the same extension again, as long as before: the leg read first took
+    the row of the other one, which was stored a second time, and was not stored itself."""
+    busy = datetime.now(UTC).date() - timedelta(days=1)
+    first = _busy_day(busy, 1)[0]
+    start = datetime.fromisoformat(first["calldate"]).replace(tzinfo=UTC)
+    first["timestamp"] = int(start.timestamp())
+    _FakeCdrAdapter.by_day = {busy.isoformat(): [first]}
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 1
+
+    later = start + timedelta(minutes=15)
+    second = {
+        **first,
+        "calldate": later.strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": int(later.timestamp()),
+    }
+    _FakeCdrAdapter.by_day = {busy.isoformat(): [second, first]}
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 1
+    assert sorted(c.start_time for c in _read(pbx["id"])[0]) == [start, later]
+    assert tasks.sync_cdr.run(str(pbx["id"]))["new_records"] == 0
+
+
 def test_stored_calls_are_looked_up_a_page_at_a_time(pbx, monkeypatch):
     """E1499: each record read had a query of its own over a table that only grows and has
     no index for it, so a busy PBX's import took longer every week, then its whole time."""

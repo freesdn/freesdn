@@ -20,6 +20,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useUIStore } from '@/stores';
 import { useSiteStore } from '@/stores/siteStore';
+import { useSiteAtOpening } from '@/hooks/useSiteAtOpening';
 import {
   Phone, Plus, Upload, Wrench, XCircle,
   MoreHorizontal, Radar, Power, Settings,
@@ -119,6 +120,7 @@ export default function PhonesListPage() {
 
   // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const newPhoneSite = useSiteAtOpening(showAddDialog);
 
   // ── Queries ──
 
@@ -868,7 +870,7 @@ export default function PhonesListPage() {
             <DialogTitle>{t('PhonesListPage.addDialog.title')}</DialogTitle>
             <DialogDescription>{t('PhonesListPage.addDialog.description')}</DialogDescription>
           </DialogHeader>
-          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate({ ...trimFormText(newPhone), site_id: selectedSiteId ?? undefined }); }}>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate({ ...trimFormText(newPhone), site_id: newPhoneSite ?? undefined }); }}>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
               <Label>{t('PhonesListPage.addDialog.fields.name')}<RequiredMark /></Label>
@@ -1080,7 +1082,7 @@ export default function PhonesListPage() {
                     username: bulkConnectCreds.username,
                     password: bulkConnectCreds.password,
                   })}
-                  disabled={!bulkConnectCreds.password || bulkConnectMutation.isPending}
+                  disabled={!selectedIds.length || !bulkConnectCreds.password || bulkConnectMutation.isPending}
                   className="min-w-[200px]"
                 >
                   {bulkConnectMutation.isPending ? (

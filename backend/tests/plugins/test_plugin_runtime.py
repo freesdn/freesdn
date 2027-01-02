@@ -762,6 +762,79 @@ class PrivatePlugin(FreeSDNPlugin):
     assert response.json()["detail"] == "Authentication required for this plugin route"
 
 
+@pytest.mark.parametrize("declared, sent", [("/webhook", "webhook/"), ("/webhook/", "webhook")])
+async def test_a_signature_is_over_the_address_that_was_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: str, sent: str
+) -> None:
+    """E1944: with or without the slash at the end, the call reaches the route, and its
+    signature was compared with that of the other address."""
+    from app.core.middleware import setup_middleware
+    from app.plugins import loader as loading
+    from app.plugins import public_auth
+
+    plugin_dir = _build_plugin_dir(
+        tmp_path,
+        plugin_id="slash-plugin",
+        class_name="SlashPlugin",
+        public_routes=[{"path": declared, "methods": ["POST"]}],
+        plugin_code=f"""
+from app.plugins.sdk import FreeSDNPlugin
+from fastapi import APIRouter
+
+
+class SlashPlugin(FreeSDNPlugin):
+    def get_router(self):
+        router = APIRouter()
+
+        @router.post("{declared}")
+        async def webhook():
+            return {{"ok": True}}
+
+        return router
+""",
+    )
+    loader = _load_test_plugin(plugin_dir, "slash-plugin")
+    monkeypatch.setattr(loading, "plugin_loader", loader)
+    app, org_id, secret = FastAPI(redirect_slashes=False), uuid4(), "public-secret-for-slashes"
+    loader.register_plugin_routes(app, "slash-plugin")
+    setup_middleware(app, enable_rate_limiting=False)
+    await loader.start_for_org("slash-plugin", org_id, SimpleNamespace())
+    app.dependency_overrides[get_current_user_optional] = lambda: None
+    app.dependency_overrides[get_session] = lambda: _FakePluginSession(
+        SimpleNamespace(value=encrypt_webhook_secret(secret))
+    )
+    monkeypatch.setattr(public_auth, "_get_redis", AsyncMock(return_value=_FakeReplayRedis()))
+
+    async def _status(signed: str, nonce: str) -> int:
+        stamp = int(time.time())
+        signature = sign_public_plugin_request(
+            secret,
+            timestamp=stamp,
+            nonce=nonce * 24,
+            method="POST",
+            path=signed,
+            query="",
+            organization_id=org_id,
+            body=b"{}",
+        )
+        headers = {
+            PLUGIN_PUBLIC_ORG_HEADER: str(org_id),
+            PLUGIN_PUBLIC_TIMESTAMP_HEADER: str(stamp),
+            PLUGIN_PUBLIC_NONCE_HEADER: nonce * 24,
+            PLUGIN_PUBLIC_SIGNATURE_HEADER: signature,
+        }
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            answer = await client.post(address, content=b"{}", headers=headers)
+        return answer.status_code
+
+    address = f"/api/v1/slash-plugin/{sent}"
+    assert await _status(address, "a") == 200
+    # Only what was sent: not the address of the route, and not another one.
+    assert await _status(f"/api/v1/slash-plugin{declared}", "b") == 401
+    assert await _status("/api/v1/slash-plugin/other", "c") == 401
+
+
 async def _public_request(headers: dict[str, str], redis: Any, monkeypatch: Any) -> Any:
     from app.plugins import public_auth
 
@@ -772,6 +845,7 @@ async def _public_request(headers: dict[str, str], redis: Any, monkeypatch: Any)
     request = SimpleNamespace(
         headers=headers,
         method="POST",
+        scope={},
         url=SimpleNamespace(path="/api/v1/p/webhook", query=""),
         body=AsyncMock(return_value=b"{}"),
     )

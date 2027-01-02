@@ -247,6 +247,8 @@
       "natUpdateFailed": "{{ctx}}Failed to stage NAT update",
       "natDeleteStaged": "NAT rule delete staged",
       "natDeleteFailed": "{{ctx}}Failed to stage NAT delete",
+      "nothingChanged": "Nothing was changed",
+      "nothingChangedHint": "If an edit already waits for this rule, it is under Pending changes and still applies.",
       "cannotUpdate": "Cannot update rule",
       "missingRuleId": "Rule has no RouterOS id (.id missing).",
       "cannotDelete": "Cannot delete",

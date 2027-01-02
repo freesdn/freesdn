@@ -124,7 +124,7 @@
         "descError": "The server did not report the current mode, so it is not shown here. The switch stays disabled until it can be read.",
         "descLoading": "Reading the current mode from the server.",
         "retry": "Retry",
-        "descEnvEnforced": "Read-only mode is set by ADAPTER_READ_ONLY=true in the server environment, so it cannot be turned off here. Set ADAPTER_READ_ONLY=false in the server's .env file and restart FreeSDN to allow device writes.",
+        "descEnvEnforced": "Read-only mode is set by ADAPTER_READ_ONLY=true in the server environment, so it cannot be turned off here. To allow device writes, set ADAPTER_READ_ONLY=false in the server's env file and create the containers again. A restart alone does not read the file.",
         "descUnverified": "The stored switch could not be read, so device writes are refused until it can be. Retry in a moment."
       },
       "status": {
@@ -685,7 +685,8 @@
       },
       "startTime": "Start (UTC)",
       "endTime": "End (UTC)",
-      "sameHour": "Start and end are the same hour, so there are no quiet hours."
+      "sameHour": "Start and end are the same hour, so there are no quiet hours.",
+      "yours": "In your time zone, {{zone}}, that is {{start}} to {{end}} today."
     },
     "providers": {
       "title": "Delivery providers",

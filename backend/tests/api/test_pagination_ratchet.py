@@ -25,8 +25,6 @@ already-materialised list in Python (``_paginate(rows, limit, offset)``), where
 an absurd offset returns an empty page and nothing reaches a driver. The ones
 that matter feed ``.offset()`` on a SQLAlchemy select. You cannot tell them
 apart from the signature, which is exactly why the ratchet covers both.
-
-See docs/agents/PAGINATION-BOUNDS.md.
 """
 
 from __future__ import annotations
@@ -260,7 +258,7 @@ def test_pinned_inventory_has_not_silently_grown() -> None:
     """
     assert sum(KNOWN_UNBOUNDED.values()) <= MEASURED_BASELINE, (
         "KNOWN_UNBOUNDED grew past the measured baseline; bound the parameter "
-        "instead of pinning it (docs/agents/PAGINATION-BOUNDS.md)"
+        "instead of pinning it"
     )
 
 

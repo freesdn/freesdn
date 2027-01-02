@@ -9,6 +9,7 @@
  */
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { AxiosError } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useSiteStore } from '@/stores/siteStore';
@@ -209,6 +210,44 @@ describe('switch page actions', { timeout: 20_000 }, () => {
     await user.click(await screen.findByRole('menuitem', { name: 'Disable' }));
     await waitFor(() => expect(screen.getByText('Failed to disable port')).toBeInTheDocument());
     expect(screen.getByText('Read-only mode is on')).toBeInTheDocument();
+  });
+
+  /** It was "off", a wait in the browser and "on": a page closed in between left the port off. */
+  describe('Bounce port', () => {
+    const PORTS = `${SW}/ports`;
+    const bounce = async (answer: Routes[string], ports?: Routes[string]) => {
+      const { writes, user } = open('ports', { [`POST ${PORTS}/1/bounce`]: answer, ...(ports && { [`GET ${PORTS}`]: ports }) });
+      await user.click(await screen.findByRole('button', { name: 'Actions for Port 1' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Bounce port' }));
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Bounce port' }));
+      return writes;
+    };
+
+    it('is one request', async () => {
+      const writes = await bounce({ data: { success: true } });
+      expect(await screen.findByText('Port bounced successfully')).toBeInTheDocument();
+      expect(writes).toEqual([{ method: 'POST', path: `${PORTS}/1/bounce`, body: { force: true } }]);
+    });
+
+    it('says in the words of the server that the port stayed off, and shows it so', async () => {
+      let off = false;
+      const said = 'Port 1 was switched off and could not be switched on again. It is switched off: switch it on.';
+      const writes = await bounce(
+        () => { off = true; return refused(502, said); },
+        () => ({ data: [apiPort(1, { enabled: !off }), apiPort(2)] }),
+      );
+      expect(await screen.findByText(said)).toBeInTheDocument();
+      expect(screen.getByText('Port bounce failed')).toBeInTheDocument();
+      expect(writes).toHaveLength(1);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Actions for Port 1' }));
+      expect(await screen.findByRole('menuitem', { name: 'Enable' })).toBeInTheDocument();
+    });
+
+    it('does not claim to know how the port is when there was no answer', async () => {
+      await bounce(() => { throw new AxiosError('Network Error', 'ERR_NETWORK'); });
+      expect(await screen.findByText(/^There was no answer\. The port may be switched off/)).toBeInTheDocument();
+    });
   });
 });
 

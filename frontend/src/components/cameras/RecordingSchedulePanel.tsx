@@ -251,6 +251,7 @@ export default function RecordingSchedulePanel({ cameraId }: RecordingSchedulePa
             {/* Schedule grid */}
             <div className={cn(!enabled && "opacity-40 pointer-events-none select-none")}>
               <ScheduleGrid days={data.days} />
+              <p className="mt-3 text-xs text-muted-foreground">{t("RecordingSchedulePanel.ownClock")}</p>
             </div>
 
             <Separator />

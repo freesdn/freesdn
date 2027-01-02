@@ -151,7 +151,7 @@
       "target": "Target:",
       "allTypes": "All types",
       "schedule": "Schedule:",
-      "frequencyAt": "{{frequency}} at {{time}}",
+      "runsAt": "{{when}} ({{zone}})",
       "totalRuns": "Total runs:",
       "lastRun": "Last run:",
       "nextRun": "Next run: {{time}}",

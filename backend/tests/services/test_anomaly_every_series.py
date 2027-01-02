@@ -512,7 +512,7 @@ async def test_a_constant_metric_that_changed_for_two_readings_alerts(
     if fired:
         (alert,) = await _alerts(fleet)
         assert alert.message == (
-            "hot: device.status = 0 is anomalous (constant at 1 before, device baseline)"
+            "hot: The device is offline, which is unusual (constant at 1 before, device baseline)"
         )
         assert "z_score" not in alert.details
 
@@ -1073,7 +1073,7 @@ async def test_an_alert_names_its_devices(fleet):  # noqa: F811
     await _anomaly(fleet)
     assert (await _evaluate(fleet))["alerts_fired"] == 1
     (alert,) = await _alerts(fleet)
-    assert alert.message.startswith("hot: device.cpu_usage = 500 is anomalous")
+    assert alert.message.startswith("hot: CPU usage is 500%, which is unusual")
     assert (alert.details["device"], alert.details["devices"]) == ("hot", ["hot"])
 
     await _points(fleet, ("cool", 400.0, 2), ("cool", 400.0, 1))
@@ -1086,7 +1086,7 @@ async def test_an_alert_names_its_devices(fleet):  # noqa: F811
 
 async def test_a_device_that_joins_an_open_alert_is_told_once(fleet, monkeypatch):  # noqa: F811
     """E1028: only the count and the names of the open alert changed, so nobody heard of the
-    second device (owner decision 2026-12-25: notify, bundled)."""
+    second device (project decision 2026-12-25: notify, bundled)."""
     told: list[str] = []
 
     async def _dispatch(*, body: str, **_kw: Any) -> list[Any]:
@@ -1098,12 +1098,12 @@ async def test_a_device_that_joins_an_open_alert_is_told_once(fleet, monkeypatch
     await _went_off(fleet, 500.0, 10)
     await _anomaly(fleet, notification_channels={"webhook": {"enabled": True}})
     await _evaluate(fleet)
-    assert len(told) == 1 and told[0].startswith("hot: device.cpu_usage = 500 is anomalous")
+    assert len(told) == 1 and told[0].startswith("hot: CPU usage is 500%, which is unusual")
 
     await _points(fleet, ("cool", 400.0, 2), ("cool", 400.0, 1))
     await _evaluate(fleet)
     assert len(told) == 2, told
-    assert told[1].startswith("Now also: cool. The alert was: hot: device.cpu_usage = 500")
+    assert told[1].startswith("Now also: cool. The alert was: hot: CPU usage is 500%")
 
     await _evaluate(fleet)
     assert len(told) == 2, "seen again, and told already"
@@ -1122,7 +1122,7 @@ async def test_a_deleted_device_is_not_named(fleet):  # noqa: F811
     await _evaluate(fleet)
 
     (alert,) = await _alerts(fleet)
-    assert alert.message.startswith("device.cpu_usage = 500 is anomalous")
+    assert alert.message.startswith("CPU usage is 500%, which is unusual")
     assert alert.details["devices"] == []
 
 

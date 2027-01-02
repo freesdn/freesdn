@@ -320,7 +320,7 @@ async def _observe(c, *, applied_ago=None):
 
 
 async def test_node_reboot_is_done_when_the_node_is_back_with_a_new_boot_time(system):
-    # Owner decision 2026-12-08: a reboot counts as done when the node is back with a
+    # Project decision 2026-12-08: a reboot counts as done when the node is back with a
     # new boot time, i.e. its uptime is shorter than the time since the apply.
     c = system
     receipt = await submit(c, await reviewed(c), "node.reboot")
@@ -347,7 +347,7 @@ async def test_node_reboot_is_done_when_the_node_is_back_with_a_new_boot_time(sy
 
 
 async def test_node_shutdown_is_done_when_the_cluster_reports_it_offline(system):
-    # Owner decision 2026-12-08: a shutdown is done when the other cluster nodes report
+    # Project decision 2026-12-08: a shutdown is done when the other cluster nodes report
     # it offline; here pve2, the node FreeSDN talks to, reports pve1.
     c = system
     c.state.status[2]["local"] = 1
@@ -397,7 +397,7 @@ async def test_a_single_node_reboot_is_still_observed(system):
 
 @pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
 async def test_node_power_without_an_answer_is_left_unknown_after_the_window(system, action):
-    # Owner decision 2026-12-08: after about 10-15 minutes without an answer the row
+    # Project decision 2026-12-08: after about 10-15 minutes without an answer the row
     # stays unknown, as before node power was observed, and polling stops.
     c = system
     await submit(c, await reviewed(c, action), action)
@@ -874,7 +874,7 @@ async def test_http_contract_and_authorization(system, guard):
         url = f"/hypervisor/controllers/{c.controller}/nodes/pve1/reboot"
         response = await client.post(url, json=body.model_dump(mode="json"))
         if guard == "accepted":
-            # Watched for a new boot time since the owner's decision of 2026-12-08.
+            # Watched for a new boot time since the project's decision of 2026-12-08.
             assert response.status_code == 202
             assert response.json()["provider_task"]["detail"] == "node_power_awaiting_readback"
             assert response.json()["provider_task"]["status"] == "pending"

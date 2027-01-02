@@ -233,7 +233,7 @@ def _validate_filename(name: str) -> str:
     return n
 
 
-async def build_truenas_adapter(ctrl: Controller) -> TrueNASAdapter:
+async def build_truenas_adapter(ctrl: Controller, *, login_patience: float = 0.0) -> TrueNASAdapter:
     """Build a connected TrueNASAdapter from a controller record.
 
     Storage builds its own adapter, mirroring ``build_proxmox_adapter``.
@@ -254,6 +254,7 @@ async def build_truenas_adapter(ctrl: Controller) -> TrueNASAdapter:
         port=address.port,
         verify_ssl=getattr(ctrl, "verify_ssl", True),
     )
+    adapter.login_patience = login_patience
     connected = await adapter.connect()
     if not connected:
         raise HTTPException(502, detail=f"failed to connect to TrueNAS at {ctrl.host}")

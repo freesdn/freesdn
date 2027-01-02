@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
 import { api } from '@/lib/api/client';
 import type { StorageLocation } from '@/lib/api/types';
+import { leavePage } from '@/lib/leavePage';
 import { queryClient } from '@/lib/queryClient';
 import { useAuthStore, type User } from '@/stores/authStore';
 import StorageLocationsPage from '../StorageLocationsPage';
@@ -30,6 +31,7 @@ const releases: (() => void)[] = [];
 let serverUser: User;
 let pause: ((config: InternalAxiosRequestConfig) => Promise<void>) | undefined;
 let deleteError = false;
+let signIns = 0;
 function user(): User {
   return { id: actor, organization_id: organization, role: 'org_admin', is_active: true,
     is_superuser: false, is_org_admin: true, mfa_enabled: false, permissions: ['backups:read'], roles: ['org_admin'],
@@ -57,7 +59,8 @@ beforeEach(() => {
   serverUser = user();
   useAuthStore.setState({ user: user(), isAuthenticated: true, _isHydrated: true, _isAuthInitialized: true,
     isLoading: false, mfaPending: false, mfaToken: null, error: null });
-  document.cookie = 'freesdn_csrf=owned-auth-integration-csrf; path=/';
+  // Every sign-in has a value of its own.
+  document.cookie = `freesdn_csrf=owned-auth-integration-csrf-${++signIns}; path=/`;
   api.defaults.adapter = async config => {
     requests.push(config);
     const atEntry = { ...serverUser };
@@ -101,15 +104,15 @@ async function action(name: string) {
   fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false, pointerType: 'mouse' });
   fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name }));
 }
-async function refresh(transition: 'same' | 'user' | 'organization') {
-  serverUser = { ...user(), ...(transition === 'user' ? { id: other } : {}),
-    ...(transition === 'organization' ? { organization_id: other } : {}) };
+async function refresh(transition: 'same' | 'organization') {
+  serverUser = { ...user(), ...(transition === 'organization' ? { organization_id: other } : {}) };
+  const before = requests.length;
   await act(async () => {
     expect(await useAuthStore.getState().refreshSession()).toBe(true);
     await useAuthStore.getState().fetchCurrentUser();
   });
-  expect(requests.filter(config => config.url === '/auth/refresh')).toHaveLength(1);
-  expect(requests.filter(config => config.url === '/auth/me')).toHaveLength(1);
+  // The renewal asks whose the new cookies are, and then the page reads the account.
+  expect(requests.slice(before).map(config => config.url).filter(url => url?.startsWith('/auth/'))).toEqual(['/auth/refresh', '/auth/me', '/auth/me']);
   expect(useAuthStore.getState().user?.id).toBe(serverUser.id);
   expect(useAuthStore.getState().user?.organization_id).toBe(serverUser.organization_id);
 }
@@ -133,7 +136,7 @@ it.each(['pending-probe', 'retained-probe', 'pending-list'] as const)(
   },
 );
 
-it.each(['same', 'user', 'organization'] as const)(
+it.each(['same', 'organization'] as const)(
   'loaded list follows actual refresh and current-user action: %s', async transition => {
     mount(); expect(await screen.findByRole('heading', { name: oldName })).toBeInTheDocument();
     await refresh(transition);
@@ -145,7 +148,7 @@ it.each(['same', 'user', 'organization'] as const)(
   },
 );
 
-it.each(['same', 'user', 'organization'] as const)(
+it.each(['same', 'organization'] as const)(
   'queued old list cannot populate refreshed identity: %s', async transition => {
     const held = gate(list); mount(); await waitFor(() => expect(held.entered).toHaveBeenCalledOnce());
     await refresh(transition);
@@ -156,8 +159,24 @@ it.each(['same', 'user', 'organization'] as const)(
   },
 );
 
+it('a renewal that brings another person loads the page again, and nothing of this page is sent for them', async () => {
+  const reload = vi.spyOn(leavePage, 'reload').mockImplementation(() => {});
+  mount(); await action('Delete');
+  const dialog = await screen.findByRole('dialog', { name: 'Delete storage location' });
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled());
+  serverUser = { ...user(), id: other };
+  await act(async () => { await useAuthStore.getState().refreshSession(); });
+  expect(reload).toHaveBeenCalledOnce();
+  expect(useAuthStore.getState().user?.id).toBe(actor);
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })); });
+  await act(async () => { await useAuthStore.getState().fetchCurrentUser(); });
+  expect(requests.filter(deletion)).toHaveLength(0);
+  expect(useAuthStore.getState().user?.id).toBe(actor);
+  expect(reload).toHaveBeenCalledOnce();
+});
+
 it.each([
-  ['user', 'success'], ['organization', 'success'], ['user', 'error'], ['organization', 'error'],
+  ['organization', 'success'], ['organization', 'error'],
 ] as const)('late delete completion does not notify a new identity: %s %s', async (transition, outcome) => {
   deleteError = outcome === 'error'; const held = gate(deletion); mount(); await action('Delete');
   const dialog = await screen.findByRole('dialog', { name: 'Delete storage location' });

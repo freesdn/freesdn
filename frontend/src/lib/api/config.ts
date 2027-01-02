@@ -227,12 +227,13 @@ export const firmwareApi = {
     model?: string;
     version: string;
     release_type?: string;
-  }) => {
+  }, signal?: AbortSignal) => {
     const formData = new FormData();
     formData.append('file', file);
     return api.post<FirmwareSummary>('/firmware/upload', formData, {
       params: metadata,
-      headers: { 'Content-Type': 'multipart/form-data' }
+      headers: { 'Content-Type': 'multipart/form-data' },
+      signal,
     });
   },
 

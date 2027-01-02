@@ -598,6 +598,25 @@ def test_a_long_start_says_what_it_waits_for(
     assert "still waiting for api\n" in re.sub(r"\x1b\[\d+m", "", capsys.readouterr().out)
 
 
+@pytest.mark.parametrize(
+    ("name", "removed"),
+    [("/aa2250a3f4b6_freesdn-pro-api-1", True), ("/freesdn-pro-api-1", False)],
+)
+def test_a_start_after_one_that_was_broken_off(
+    selfheal: ModuleType,
+    docker: Docker,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    removed: bool,
+) -> None:
+    """E1852: the new container of a start that was broken off, never started, is under a
+    temporary name. The next start ended on it, or left its service down."""
+    docker.answers |= {"--status created": (0, "c1\n"), "{{.Name}}": (0, name + "\n")}
+    assert main(selfheal, monkeypatch, "--tier", "pro", "--up") == 0
+    (up,) = docker.did("up")
+    assert ("docker rm c1" in docker.calls[: docker.calls.index(up)]) is removed
+
+
 def test_the_only_environment_file_is_the_one_meant(
     selfheal: ModuleType, docker: Docker, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

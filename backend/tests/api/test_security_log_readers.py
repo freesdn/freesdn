@@ -5,7 +5,7 @@ provider's settings.
 
 E505: ``audit:read``, which every role down to viewer held, opened the whole audit log
 and everybody's activity there, while ``/audit/logs`` asks for an administrator. Since the
-owner's decision of 2026-12-25 only the administrators of an organization hold it.
+project's decision of 2026-12-25 only the administrators of an organization hold it.
 """
 
 from __future__ import annotations

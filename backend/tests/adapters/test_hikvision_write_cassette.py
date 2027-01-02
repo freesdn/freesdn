@@ -16,8 +16,8 @@ unchanged (both fixed in 3083c5d58), would have.
 * ``privacy_masks``, ``line_crossing``, ``intrusion``: each switched and switched back,
   with the camera's own regions and rules.
 * ``ntp_interval``: the NTP sync interval changed and put back. Both cameras sync from
-  lab-edge (10.250.20.1): the older one since its NTP write through FreeSDN (2026-12-09
-  03:33 UTC), the newer one since the same write with the owner's go (16:59 UTC).
+  the lab's router (10.250.20.1): the older one since its NTP write through FreeSDN
+  (2026-12-09 03:33 UTC), the newer one since the same write (16:59 UTC).
 * ``zoom`` (new camera only, the one with a motorized lens): continuous zoom in, stop, the
   lens position read on the camera, zoom out until it is back at the wide end.
 * ``reboot``: last; the camera is away for about a minute after it.
@@ -144,7 +144,7 @@ SCENARIOS: list[tuple[str, Scenario, tuple[str, ...]]] = [
     ("reboot", reboot, CAMERAS),  # last: the camera is away for about a minute after it
 ]
 # Live device actions: an apply window does not open them while read-only mode is on
-# (S6, owner 2026-12-12), so their replay models read-write mode instead.
+# (S6, decided 2026-12-12), so their replay models read-write mode instead.
 LIVE = {"zoom"}
 CASES = [
     pytest.param(name, scenario, camera, id=f"{name}-{camera}")

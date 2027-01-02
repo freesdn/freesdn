@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from app.adapters.opnsense.client import NotInEffectError
 from app.models.staging import AdapterPendingChange
 from app.services.adapter_opnsense_firewall import (
     _LIST_CACHE,
@@ -110,6 +111,25 @@ class TestOpnsenseFirewallE2E:
         # verify-read reflects the new rule.
         rules = await client.get_firewall_rules()
         assert any(r["uuid"] == "rule-1" for r in rules["rows"])
+
+    async def test_a_rule_refused_before_it_was_written_is_a_409_with_the_reason(self) -> None:
+        client = MagicMock()
+        client.add_firewall_rule = AsyncMock(
+            side_effect=NotInEffectError("The reason. Nothing was written", status_code=409)
+        )
+        client.close = AsyncMock()
+        fw = _fw_service(client)
+        change = _make_change(
+            feature="opnsense.firewall.rule", operation="create", payload={"action": "pass"}
+        )
+        with pytest.raises(HTTPException) as exc:
+            await _staging_for(change).apply_change(
+                change.id, force=True, applier=fw.build_applier(change)
+            )
+        assert (exc.value.status_code, exc.value.detail) == (
+            409,
+            "The reason. Nothing was written",
+        )
 
     @pytest.mark.asyncio
     async def test_rule_delete_blocked_without_confirmation(self) -> None:

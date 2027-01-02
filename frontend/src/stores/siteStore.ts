@@ -69,8 +69,10 @@ export const useSiteStore = create<SiteState>()(
           update.selectedSiteId = null;
         }
 
-        // Auto-select if exactly one site and currently in global
-        if (sites.length === 1 && state.selectedSiteId === null) {
+        // With exactly one site there is nothing to choose. Only when the list is first read: after the selected site
+        // was removed, the header would otherwise change to the one that is left while a form is open.
+        const selected = 'selectedSiteId' in update ? update.selectedSiteId : state.selectedSiteId;
+        if (sites.length === 1 && !selected && state.sites.length === 0) {
           update.selectedSiteId = sites[0].id;
         }
 

@@ -1394,10 +1394,20 @@ def _same_session(db_session):
     return _session
 
 
+@pytest.mark.parametrize(
+    ("phase", "member", "all_applied"),
+    [
+        ("finished", "applied", True),
+        ("finished", "failed", False),
+        ("applying", "applied", False),
+        ("needs_reconciliation", "applied", False),
+    ],
+)
 async def test_a_redelivered_distribution_task_reports_the_first_run(
-    db_session, world, mode, monkeypatch
+    db_session, world, mode, monkeypatch, phase, member, all_applied
 ) -> None:
-    """The task's key already has a group: report it, record no distribution."""
+    """The task's key already has a group: report it, record no distribution. Whether all of
+    it was applied decides about the drift event that asked for it (E1808)."""
     from app.modules.gateway.models import DistributionRecord
     from app.modules.gateway.tasks import distribution_tasks
 
@@ -1405,6 +1415,16 @@ async def test_a_redelivered_distribution_task_reports_the_first_run(
     first = await AdapterStagingService(db_session).apply_group_now(
         [_keyed(world, "a", 0, [])], force=True, actor_id=None, operation_key=key
     )
+    for row, values in (
+        (AdapterChangeGroup.id, {"phase": phase}),
+        (AdapterPendingChange.group_id, {"status": member}),
+    ):
+        await db_session.execute(
+            update(row.class_)
+            .where(row == first.group_id)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
     monkeypatch.setattr(distribution_tasks, "AsyncSessionLocal", _same_session(db_session))
 
     answer = await distribution_tasks._execute_distribution("v", "s", "", key)
@@ -1412,7 +1432,8 @@ async def test_a_redelivered_distribution_task_reports_the_first_run(
     assert answer == {
         "status": "already_ran",
         "change_group_id": str(first.group_id),
-        "phase": "finished",
+        "phase": phase,
+        "all_applied": all_applied,
     }
     assert (await db_session.execute(select(DistributionRecord))).scalars().all() == []
 

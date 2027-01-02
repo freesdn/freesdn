@@ -38,7 +38,7 @@
     },
     "empty": {
       "title": "Aún no hay conexiones",
-      "description": "Conecta un evento de origen con una cadena de pasos, por ejemplo un evento de movimiento de una cámara con una captura guardada en TrueNAS."
+      "description": "Conecta un evento de origen con una cadena de pasos, por ejemplo un evento de movimiento de una cámara con una instantánea guardada en TrueNAS."
     },
     "catalog": {
       "search": "Buscar orígenes y operaciones…",
@@ -81,12 +81,12 @@
     "dialog": {
       "rightsYours": "Se ejecuta con tus permisos.",
       "rightsOther": "Se ejecuta con los permisos de la última persona que la activó. Cuando la guardes activada, se ejecutará con los tuyos.",
-      "noFile": "Este paso necesita un archivo y ningún paso anterior lo crea, así que fallará. Agrega antes uno que lo haga, como la captura de una cámara.",
+      "noFile": "Este paso necesita un archivo y ningún paso anterior lo crea, así que fallará. Agrega antes uno que lo haga, como la instantánea de una cámara.",
       "createTitle": "Crear conexión",
       "editTitle": "Editar conexión",
       "description": "Cuando se dispara el evento de origen, los pasos se ejecutan en orden. Los pasos que escriben en dispositivos dejan un cambio en espera de aprobación del operador; nunca se aplican automáticamente.",
       "name": "Nombre",
-      "namePlaceholder": "Movimiento → captura → TrueNAS",
+      "namePlaceholder": "Movimiento → instantánea → TrueNAS",
       "descriptionLabel": "Descripción (opcional)",
       "sourceEvent": "Evento de origen",
       "sourcePlaceholder": "Elige un origen de eventos…",
@@ -159,12 +159,11 @@
       "live": "Estos pasos actúan al instante, sin aprobación:",
       "data": "Datos del disparador (JSON)",
       "dataHelp": "Los campos que lleva este evento. Rellena los que usan los pasos.",
-      "invalid": "Debe ser un objeto JSON válido.",
       "run": "Ejecutar los pasos ahora"
     },
     "tiers": {
       "native": "Integrado",
-      "plugin": "plugin"
+      "plugin": "complemento"
     }
   }
 }

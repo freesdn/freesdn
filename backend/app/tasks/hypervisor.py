@@ -238,7 +238,7 @@ async def _read_cluster_status(adapter: Any) -> dict[str, Any] | None:
 
 async def _poll_hypervisor_health() -> dict[str, Any]:
     from app.core.device_breaker import controller_breaker, controller_key
-    from app.core.device_poll import device_poll
+    from app.core.device_poll import CONTROLLER_TURN_WAIT_S, device_poll, found_silent
     from app.core.device_slot import controller_slot_key
     from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
     from app.services.adapter_proxmox_vm import build_proxmox_adapter
@@ -295,10 +295,15 @@ async def _poll_hypervisor_health() -> dict[str, Any]:
             breaker=controller_breaker,
             breaker_key=controller_key(ctrl.id),
             holder="Proxmox monitor",
+            wait=CONTROLLER_TURN_WAIT_S,
+            may_probe=False,
         ) as turn:
             if turn.skipped:
                 skipped += 1
                 logger.info("Hypervisor poll: %s skipped: %s", ctrl.name, turn.reason)
+                if found_silent(turn, ctrl.status) and prev.get("reachable", True):
+                    pending_events.extend(_transitions(prev, None, False, ctrl, org_id))
+                    snapshots[ctrl.id] = _snapshot(False, None, prev)
                 continue
             polled += 1
             try:
@@ -329,7 +334,10 @@ async def _poll_hypervisor_health() -> dict[str, Any]:
         async with CelerySessionLocal() as session:
             rows = (
                 await session.execute(
-                    select(Controller).where(Controller.id.in_(list(snapshots))).with_for_update()
+                    select(Controller)
+                    .where(Controller.id.in_(list(snapshots)))
+                    .order_by(Controller.id)  # as every job that takes several
+                    .with_for_update(key_share=True)
                 )
             ).scalars()
             for row in rows:

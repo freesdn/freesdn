@@ -134,8 +134,6 @@
         "url": {
           "label": "Webhook URL",
           "descN8n": "从 n8n 工作流触发节点复制 “Webhook URL”。",
-          "descSlack": "在您的 Slack 应用设置中创建一个传入 webhook。",
-          "descPagerduty": "使用您的 PagerDuty Events API v2 集成 URL。",
           "descDefault": "接收 FreeSDN 事件的 HTTPS 地址。"
         },
         "secret": {

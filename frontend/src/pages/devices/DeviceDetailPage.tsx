@@ -256,7 +256,7 @@ function GaugeRing({ value, label, size = 80 }: { value: number | null; label: s
   return (
     <div className="flex flex-col items-center gap-1.5">
       <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="-rotate-90">
+        <svg aria-hidden="true" width={size} height={size} className="-rotate-90">
           <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="currentColor" strokeWidth={5}
             className="text-muted" />
           {value != null && (

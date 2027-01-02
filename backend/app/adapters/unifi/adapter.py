@@ -620,6 +620,10 @@ class UniFiAdapter(BaseAdapter):
             self._connected = False
             return False
 
+    async def ask_without_a_login(self) -> None:
+        """Raises when the console does not answer at all (``UniFiClient``)."""
+        await self._api.ask_without_a_login()
+
     async def disconnect(self) -> None:
         """Disconnect from the UniFi controller and close the client.
 

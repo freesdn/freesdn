@@ -206,6 +206,8 @@ export interface DataTableProps<T> {
   itemName?: string;
   /** Total count for server-side pagination */
   totalCount?: number;
+  /** Which part of a longer list `data` is. Another part starts at the first page of the table. */
+  partKey?: string | number;
   /**
    * Embedded mode · removes the internal Card wrapper so the table renders
    * directly inside an outer Card without double-nesting.  Search bar gets
@@ -411,6 +413,16 @@ interface PaginationProps<T extends RowData> {
 function Pagination<T extends RowData>({ table, pageSizeOptions, itemName, totalCount }: PaginationProps<T>) {
   const { t } = useTranslation('common');
   const { pageIndex, pageSize } = table.state.pagination;
+  const pagesRef = React.useRef<HTMLDivElement>(null);
+  // The first or last page switches the pressed button off, and the browser takes the keyboard focus from it: the
+  // focus goes to the button next to it, which turns the page back.
+  React.useLayoutEffect(() => {
+    const pressed = document.activeElement;
+    const buttons = [...(pagesRef.current?.querySelectorAll('button') ?? [])];
+    if (!(pressed instanceof HTMLButtonElement) || !pressed.disabled || !buttons.includes(pressed)) return;
+    const on = buttons.filter((button) => !button.disabled);
+    (buttons.indexOf(pressed) < buttons.length / 2 ? on[0] : on[on.length - 1])?.focus();
+  }, [pageIndex]);
   const totalItems = totalCount ?? table.getFilteredRowModel().rows.length;
   const startItem = totalItems > 0 ? pageIndex * pageSize + 1 : 0;
   const endItem = Math.min((pageIndex + 1) * pageSize, totalItems);
@@ -446,7 +458,7 @@ function Pagination<T extends RowData>({ table, pageSizeOptions, itemName, total
           <span className="text-sm text-muted-foreground whitespace-nowrap">
             {t('DataTable.pagination.pageOf', { current: pageIndex + 1, total: pageCount })}
           </span>
-          <div className="flex items-center gap-1">
+          <div ref={pagesRef} className="flex items-center gap-1">
             <Button
               variant="ghost"
               size="icon"
@@ -577,6 +589,7 @@ export function DataTable<T extends Record<string, any>>({
   defaultPageSize = 25,
   itemName: itemNameProp,
   totalCount,
+  partKey,
   embedded = false,
   selectedRows,
   enableColumnVisibility = false,
@@ -587,6 +600,7 @@ export function DataTable<T extends Record<string, any>>({
 }: DataTableProps<T>) {
   const { t } = useTranslation('common');
   const isPhone = useIsPhone();
+  const rowsId = React.useId();
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('DataTable.searchPlaceholder');
   // The noun in "No items found" and "Showing 1 to 10 of 31 items": an English default read
   // "No se encontraron items" in Spanish.
@@ -750,10 +764,10 @@ export function DataTable<T extends Record<string, any>>({
     getRowId: (row) => getRowId(row),
   });
 
-  // Back to page 1 when the list itself changes: a new search, filter or sort, or a different number of rows (a
+  // Back to page 1 when the list itself changes: a new search, filter, sort or part, or a different number of rows (a
   // page filter applied outside the table). Loading is not a change: rows that arrive from nothing, or in steps
   // while the page settles (some pages merge several queries), leave a remembered page where it is.
-  const listShape = JSON.stringify([globalFilter.trim(), outerSearch?.trim() ?? '', columnFilters, sorting]);
+  const listShape = JSON.stringify([globalFilter.trim(), outerSearch?.trim() ?? '', columnFilters, sorting, partKey]);
   const lastShape = React.useRef(listShape);
   const lastCount = React.useRef(data.length);
   const settling = React.useRef(true);
@@ -975,9 +989,16 @@ export function DataTable<T extends Record<string, any>>({
                 </tr>
               </thead>
               <tbody>
-                {table.getRowModel().rows.map((row) => (
+                {table.getRowModel().rows.map((row) => {
+                  // The browser gives a table row no name of its own, and a row that opens is a stop of the Tab key.
+                  const rowName = onRowClick && getRowLabel?.(row.original);
+                  const ownContent = onRowClick && !rowName ? `${rowsId}-${row.index}` : undefined;
+                  return (
                   <tr
                     key={row.id}
+                    id={ownContent}
+                    aria-label={rowName || undefined}
+                    aria-labelledby={ownContent}
                     onClick={(e) => {
                       if (!onRowClick || !isRowOpeningClick(e)) return;
                       if (rowHref && isNewTabClick(e)) {
@@ -1040,7 +1061,8 @@ export function DataTable<T extends Record<string, any>>({
                     ))}
                     {extraMenuColumn && <td className="w-10" />}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </TableScroller>

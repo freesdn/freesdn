@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""Is a device row still as the page read it? (owner decision D5, stale edits)
+"""Is a device row still as the page read it? (project decision D5, stale edits)
 
 An edit dialog may send back the row it opened. Just before the write the row is read
 again; a key whose value differs (a key one of the two rows lacks counts) means the row

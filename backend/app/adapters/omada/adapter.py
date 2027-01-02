@@ -1833,6 +1833,26 @@ class OmadaAdapter(BaseAdapter):
             return result
         return AdapterResult.ok({"port": port, "poe_enabled": enabled}, message="PoE updated")
 
+    @staticmethod
+    def _without_poe(seen: Any, port: int) -> AdapterResult | None:
+        """The refusal of a PoE change for a port that has none, by what was read of it."""
+        now = seen.rows.get(port) or {}
+        if now.get("supportPoe") or (now.get("supportPoe") is None and now.get("poe") is not None):
+            return None
+        return AdapterResult.fail(
+            f"Port {port} has no PoE. Nothing was sent.", error_code="CONFLICT"
+        )
+
+    async def port_without_poe(self, device_id: str, port: int) -> AdapterResult | None:
+        """Read whether a port has PoE: the refusal to answer with if not, else None. To
+        switch PoE off where there is none is nothing to do for a write, and somebody who
+        asked for it would be told that it is done."""
+        try:
+            seen, _ = await self.read_switch_ports(device_id, [port])
+        except Exception as e:
+            return self._port_failed(e)
+        return self._without_poe(seen, port)
+
     async def cycle_poe_port(
         self,
         device_id: str,
@@ -1854,13 +1874,8 @@ class OmadaAdapter(BaseAdapter):
             if not site_id:
                 return AdapterResult.fail("No site available", error_code="NO_SITE")
             seen, follows = await self.read_switch_ports(device_id, [port])
-            now = seen.rows.get(port) or {}
-            if now.get("supportPoe") is False or (
-                now.get("supportPoe") is None and now.get("poe") is None
-            ):
-                return AdapterResult.fail(
-                    f"Port {port} has no PoE. Nothing was sent.", error_code="CONFLICT"
-                )
+            if none := self._without_poe(seen, port):
+                return none
             back: dict[str, Any] = {"poe_enabled": True}
             if port in follows:
                 back["follow_again"] = follows[port]
@@ -5326,40 +5341,46 @@ class OmadaAdapter(BaseAdapter):
             result.message = f"Flow control {'enabled' if enabled else 'disabled'}"
         return result
 
-    async def set_switch_port_bandwidth(
-        self, device_mac: str, port_id: int, config: dict[str, Any]
-    ) -> AdapterResult:
-        """Set bandwidth control (rate limiting) on a switch port.
+    @staticmethod
+    def port_rate_limit(config: dict[str, Any]) -> AdapterResult:
+        """A rate limit as :meth:`change_switch_port` takes it, in ``data``, or why it is none.
 
         config keys: bandWidthCtrlType (0=off, 1=rate_limit), bandCtrl (dict with
-        ingressRate, egressRate in kbps)
+        ingressRate, egressRate in kbps). A way with 0 gets no limit, as the port window says
+        (E1864); one that is not in it stays as the port has it.
         """
         rates = config.get("bandCtrl") or {}
         limit = {
-            f"{way}_kbps": rates[f"{way}Rate"]
+            f"{way}_kbps": rates[f"{way}Rate"] or None
             for way in ("ingress", "egress")
             if rates.get(f"{way}Rate") is not None
         }
         if config.get("bandWidthCtrlType", 1) not in (0, 1) or (
-            config.get("bandWidthCtrlType") != 0 and not limit
+            config.get("bandWidthCtrlType") != 0 and not any(limit.values())
         ):
             return AdapterResult.fail(
-                "Bandwidth control is 0 for off, or 1 with an ingress or egress rate in kbps. "
-                "Nothing was sent.",
+                "Bandwidth control is 0 for off, or 1 with an ingress or egress rate in kbps, "
+                "where 0 is no limit that way. Nothing was sent.",
                 error_code="INVALID_CONFIG",
             )
         off = config.get("bandWidthCtrlType") == 0
-        result = await self.change_switch_port(
-            device_mac, port_id, {"rate_limit": None if off else limit}
-        )
+        return AdapterResult.ok({"rate_limit": None if off else limit})
+
+    async def set_switch_port_bandwidth(
+        self, device_mac: str, port_id: int, config: dict[str, Any]
+    ) -> AdapterResult:
+        """Set bandwidth control (rate limiting) on a switch port (:meth:`port_rate_limit`)."""
+        limit = self.port_rate_limit(config)
+        if not limit.success:
+            return limit
+        result = await self.change_switch_port(device_mac, port_id, limit.data)
         if result.success:
             result.message = "Bandwidth control updated"
         return result
 
-    async def set_switch_port_storm_control(
-        self, device_mac: str, port_id: int, config: dict[str, Any]
-    ) -> AdapterResult:
-        """Switch storm control off on a switch port.
+    @staticmethod
+    def port_storm_control(config: dict[str, Any]) -> AdapterResult:
+        """Storm control as :meth:`change_switch_port` takes it, in ``data``: only off.
 
         config keys: broadcastEnable, multicastEnable, unknownUnicastEnable, and
         broadcastRate, multicastRate, unknownUnicastRate in packets per second, a unit an
@@ -5373,7 +5394,16 @@ class OmadaAdapter(BaseAdapter):
                 "in packets per second. Nothing was sent. Set them on the controller.",
                 error_code="NOT_SUPPORTED",
             )
-        result = await self.change_switch_port(device_mac, port_id, {"storm_control": None})
+        return AdapterResult.ok({"storm_control": None})
+
+    async def set_switch_port_storm_control(
+        self, device_mac: str, port_id: int, config: dict[str, Any]
+    ) -> AdapterResult:
+        """Switch storm control off on a switch port (:meth:`port_storm_control`)."""
+        off = self.port_storm_control(config)
+        if not off.success:
+            return off
+        result = await self.change_switch_port(device_mac, port_id, off.data)
         if result.success:
             result.message = "Storm control updated"
         return result

@@ -25,7 +25,12 @@ import pytest
 from fastapi import HTTPException
 
 import app.services.backup as backup_mod
-from app.services.backup import BackupEncryption, BackupRecoveryError, BackupService
+from app.services.backup import (
+    BackupEncryption,
+    BackupInputError,
+    BackupRecoveryError,
+    BackupService,
+)
 from app.services.backup_contributors import (
     BackupArchive,
     BackupManifest,
@@ -233,9 +238,19 @@ async def test_a_failed_snapshot_refuses_the_restore(monkeypatch: pytest.MonkeyP
     assert "/owned/where" not in str(raised.value)
 
 
-class _Upload:
-    async def read(self, _limit: int) -> bytes:
-        return b"vault bytes"
+async def test_a_snapshot_that_says_why_it_failed_is_heard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Too little memory is not a failure to look for and to try again (E1943)."""
+    monkeypatch.setattr(backup_mod, "AsyncSession", _OwnSession)
+
+    async def _no_room(self: Any, **_kwargs: Any) -> Any:
+        raise BackupInputError("This backup needs more memory")
+
+    monkeypatch.setattr(BackupService, "create_backup", _no_room)
+    said = r"^Nothing was restored: the snapshot .* not be stored\. This backup needs more memory$"
+    with pytest.raises(BackupRecoveryError, match=said):
+        await backup_mod.capture_first_install_undo_point(_Session(held=True), uuid4())
 
 
 class _SetupService:
@@ -291,8 +306,8 @@ def route(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 async def test_the_route_snapshots_before_the_bootstrap_lock(route: dict[str, Any]) -> None:
-    answer = await route["api"].restore_from_vault(
-        file=_Upload(), passphrase=PASSPHRASE, org_name=None, service=_SetupService(route["order"])
+    answer = await route["api"]._rebuild_from_vault(
+        b"archive", PASSPHRASE, None, _SetupService(route["order"])
     )
     assert answer["success"] is True
     assert route["order"] == ["parse", "snapshot", "lock", "restore", "commit"]
@@ -302,11 +317,8 @@ async def test_the_route_snapshots_before_the_bootstrap_lock(route: dict[str, An
 async def test_a_refused_snapshot_takes_no_lock_and_restores_nothing(route: dict[str, Any]) -> None:
     route["snapshot_error"] = BackupRecoveryError("owned snapshot refusal")
     with pytest.raises(HTTPException) as raised:
-        await route["api"].restore_from_vault(
-            file=_Upload(),
-            passphrase=PASSPHRASE,
-            org_name=None,
-            service=_SetupService(route["order"]),
+        await route["api"]._rebuild_from_vault(
+            b"archive", PASSPHRASE, None, _SetupService(route["order"])
         )
     assert raised.value.status_code == 409
     assert raised.value.detail == "owned snapshot refusal"

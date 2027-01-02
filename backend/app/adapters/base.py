@@ -308,6 +308,7 @@ KNOWN_OUTCOME_CODES = frozenset(
     {
         "LOAD_PUT_BACK",
         "LOAD_ROLLS_BACK",
+        "FIREWALL_NOT_LOADED",
         "LOAD_RUNS_PREVIOUS",
         "LOAD_NOT_PUT_BACK",
         "LOAD_NEWER_NOT_SAVED",
@@ -426,6 +427,15 @@ def address_key(value: Any) -> str:
     return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
 
 
+def kept_kind_reason(box: str, ports: bool) -> str:
+    """Why FreeSDN does not make an alias of ports one of addresses, or the other way round."""
+    was, wanted = ("ports", "addresses") if ports else ("addresses", "ports")
+    return (
+        f"This alias holds {was}. If it held {wanted}, {box} could not load the rules that "
+        f"use it. Nothing was changed: make a new alias for the {wanted}"
+    )
+
+
 def same_addresses(current: Any, wanted: Any) -> bool:
     """Whether two alias entry lists (a list, or a string split on newlines, commas or
     spaces) hold the same addresses, in any order."""
@@ -513,6 +523,9 @@ class BaseAdapter(ABC):
 
     # Subclasses must define their manifest
     manifest: ClassVar[AdapterManifest]
+    #: Whether a PTZ move sent by this adapter has an end of its own. Where it has none,
+    #: the server sends the stop (modules/cameras/ptz_limit.py).
+    ptz_move_ends_itself: ClassVar[bool] = False
 
     def __init__(self, host: str, username: str, password: str, **kwargs: Any):
         """

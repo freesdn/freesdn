@@ -24,3 +24,4 @@ export {
   type DeviceFactory,
 } from './factories';
 export { fillIn } from './fill';
+export { turns } from './turns';

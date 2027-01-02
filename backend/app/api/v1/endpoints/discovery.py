@@ -2123,7 +2123,7 @@ async def adopt_device(
         )
 
     # Verify driver exists and is offered: a hidden adapter's driver (UniFi Protect for
-    # 27.01) is refused by its id too (owner decision 2026-12-19, row 129).
+    # 27.01) is refused by its id too (project decision 2026-12-19, row 129).
     driver = next(
         (d for d in DRIVER_REGISTRY if d["id"] == request.driver_id and _offered(d)), None
     )

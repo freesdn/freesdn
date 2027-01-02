@@ -42,6 +42,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
@@ -361,11 +362,11 @@ export default function ModuleDetailPage() {
                   <TooltipTrigger asChild>
                     {/* span wrapper: disabled buttons don't emit the pointer
                         events the tooltip listens for */}
-                    <span tabIndex={0} className="inline-flex">
+                    <TooltipStop className="inline-flex">
                       <Button variant="default" size="sm" className="h-8 gap-1.5" disabled>
                         {t('ModuleDetailPage.actions.enable')}
                       </Button>
-                    </span>
+                    </TooltipStop>
                   </TooltipTrigger>
                   <TooltipContent>
                     {t('ModuleDetailPage.actions.comingSoonTooltip', 'This module is a preview and cannot be enabled yet.')}
@@ -786,7 +787,7 @@ export default function ModuleDetailPage() {
                         <Badge variant="outline" className="text-[10px] h-4">{t('ModuleDetailPage.dep.optional')}</Badge>
                       )}
                       <Badge
-                        variant={depEnabled ? 'default' : 'destructive'}
+                        variant={depEnabled ? 'success' : 'destructive'}
                         className="text-[10px] h-4"
                       >
                         {depEnabled ? t('ModuleDetailPage.dep.installed') : t('ModuleDetailPage.dep.missing')}

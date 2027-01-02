@@ -3,11 +3,10 @@
 /**
  * The backend serves at most 100 cameras a page. Until 2026-12-08 the camera wall, its pop-out, multi-playback, the
  * display wall and the events filter read one page, so on a site with 250 cameras 150 could not be picked (and the
- * events list named them "Unknown camera"). They read every page now. The NVR list (one page of 200) says when
- * the server holds more.
+ * events list named them "Unknown camera"). They read every page now, and so does the NVR list (200 a page).
  */
 import type { AxiosResponse } from 'axios';
-import { cleanup, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
@@ -31,7 +30,9 @@ beforeEach(() => {
       return reply({ items: ALL.slice(offset, offset + limit), total: ALL.length, limit, offset });
     }
     if (String(config.url).replace(/\/$/, '') === '/cameras/nvrs') {
-      return reply({ items: [{ id: 'nvr-1', name: 'nvr-1', ip_address: '192.0.2.10', status: 'online', vendor: 'hikvision' }], total: 250, limit: 200, offset: 0 });
+      const { limit, offset = 0 } = config.params as { limit: number; offset?: number };
+      if (limit > 200) throw new Error('the backend refuses a limit over 200');
+      return reply({ items: ALL.slice(offset, offset + limit).map((c) => ({ ...c, name: c.name.replace('cam', 'nvr'), vendor: 'hikvision' })), total: ALL.length, limit, offset });
     }
     return reply({ items: [], total: 0 });
   };
@@ -54,7 +55,9 @@ it('the camera wall offers every camera of the site', async () => {
   expect(await screen.findByText('250 cameras available')).toBeInTheDocument();
 });
 
-it('the NVR list says it shows part of what the server holds', async () => {
+it('the NVR list finds a recorder past the first 200', async () => {
   renderWithProviders(<NVRListPage />, { initialPath: '/cameras/nvrs' });
-  expect(await screen.findByText(/Showing 1 of 250\./)).toBeInTheDocument();
+  await screen.findByText('nvr-0');
+  fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'nvr-249' } });
+  expect(await screen.findByText('nvr-249')).toBeInTheDocument();
 });

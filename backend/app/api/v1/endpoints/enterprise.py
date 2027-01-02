@@ -1496,7 +1496,7 @@ async def get_device_config(
     dc = result.scalar_one_or_none()
     if not dc:
         raise HTTPException(
-            status_code=404, detail="Device config not found — device may not be provisioned yet"
+            status_code=404, detail="Device config not found: the device may not be provisioned yet"
         )
     # redact secret-bearing config before returning to a
     # config:read caller (see _redacted_dc).

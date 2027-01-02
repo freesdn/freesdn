@@ -59,7 +59,7 @@ it('welcome: the disk space', async () => {
   vi.spyOn(setupApi, 'getWelcome').mockResolvedValue(welcome as never);
   inSpanish(<WelcomeStep onNext={vi.fn()} />);
   expect(await screen.findByText('Espacio en disco')).toBeInTheDocument();
-  expect(screen.getByText('Requerido: 1 GB libre')).toBeInTheDocument();
-  expect(screen.getByText('212.4 GB libre')).toBeInTheDocument();
+  expect(screen.getByText('Requerido: 1 GB de espacio libre')).toBeInTheDocument();
+  expect(screen.getByText('212.4 GB de espacio libre')).toBeInTheDocument();
   expect(screen.getByText('3.14.2')).toBeInTheDocument();
 });

@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """No adapter and no VoIP code names an emergency calling setting (E567).
 
-FreeSDN never touches those settings (owner rule). The FreePBX client had the emergency
+FreeSDN never touches those settings (project rule). The FreePBX client had the emergency
 caller ID in both of its field lists, so a staged extension change could set it. The only
 places left are the refusals: the words they look for, what they tell the operator, and the
 one read that keeps FreeSDN off an extension that has an emergency caller ID (E587).

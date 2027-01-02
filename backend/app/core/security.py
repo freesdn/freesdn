@@ -249,6 +249,23 @@ def create_refresh_token(
     return jwt.encode(to_encode, settings.jwt_signing_key, algorithm=settings.ALGORITHM)
 
 
+def read_token(token: str) -> dict[str, Any] | None:
+    """What a token of ours says. ``None`` for one that this installation did not sign, or
+    that has ended. Without the revocation list: ``decode_token`` asks that too."""
+    try:
+        claims: dict[str, Any] = jwt.decode(
+            token,
+            settings.jwt_signing_key,
+            algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "iat", "sub"]},
+            audience="freesdn-api",
+            issuer="freesdn",
+        )
+    except (PyJWTError, KeyError, ValueError, RecursionError):
+        return None
+    return claims
+
+
 async def decode_token(token: str) -> dict[str, Any] | None:
     """
     Decode and validate a JWT token, checking the revocation blacklist.
@@ -259,16 +276,10 @@ async def decode_token(token: str) -> dict[str, Any] | None:
     Returns:
         Decoded token payload or None if invalid / revoked
     """
+    payload = read_token(token)
+    if payload is None:
+        return None
     try:
-        payload = jwt.decode(
-            token,
-            settings.jwt_signing_key,
-            algorithms=[settings.ALGORITHM],
-            options={"require": ["exp", "iat", "sub"]},
-            audience="freesdn-api",
-            issuer="freesdn",
-        )
-
         # Check token revocation
         from app.core.token_blacklist import is_token_blacklisted
 

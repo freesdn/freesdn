@@ -14,8 +14,10 @@ import { CommandPalette } from '@/components/command-palette';
 import { ShortcutsCheatsheet } from '@/components/ui/shortcuts-cheatsheet';
 import { DemoModeBanner } from '@/demo/DemoModeBanner';
 import { systemApi } from '@/lib/api';
+import { watchOtherTabs } from '@/lib/api/client';
 
 // Layout
+import { ServerBand } from './components/layout/ServerBand';
 import { MainLayout } from '@/components/layout';
 
 // Auth
@@ -144,6 +146,8 @@ function App() {
       initAuth();
     }
   }, [_isHydrated, initAuth]);
+
+  useEffect(() => watchOtherTabs(), []);
   
   // Initialize module system (loads manifests, org enablement, navigation)
   useModulesInit();
@@ -194,7 +198,6 @@ function App() {
     <ThemeProvider>
       <Toaster>
       <ConfirmProvider>
-        <DemoModeBanner />
         <Suspense fallback={<div className="flex items-center justify-center h-screen"><div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" /></div>}>
         <Routes>
           {/* Public routes */}
@@ -907,6 +910,7 @@ function App() {
           element={
             <ProtectedRoute>
               <CameraWallPopout />
+              <ServerBand floating />
             </ProtectedRoute>
           }
         />
@@ -916,6 +920,7 @@ function App() {
           element={
             <ProtectedRoute>
               <CameraDisplayWall />
+              <ServerBand floating />
             </ProtectedRoute>
           }
         />
@@ -1062,6 +1067,8 @@ function App() {
       {isAuthenticated && (
         <ShortcutsCheatsheet open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       )}
+      {/* At the bottom of the screen, so also last for the keyboard: "Skip to main content" comes first. */}
+      <DemoModeBanner />
       </ConfirmProvider>
       </Toaster>
     </ThemeProvider>

@@ -6,7 +6,7 @@ Checked on the lab CHR (RouterOS 7.25.2, 2026-12-08), field by field: RouterOS r
 empty time or number, takes an empty reference as a name prefix (ambiguous, or quietly
 the only match), and has no ``unset`` for those fields; a comment and a few hotspot
 fields clear with "" to RouterOS's own "none". Before, FreeSDN staged such an edit and
-sent the empty value as given. The UI agent's a3c33bee0 and f0332152e stop the pages
+sent the empty value as given. Our a3c33bee0 and f0332152e stop the pages
 sending one; this covers API callers and changes already staged
 (``app/services/adapter_mikrotik_clears.py``).
 """

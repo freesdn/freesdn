@@ -15,7 +15,7 @@ the devices applier (``unifi.devices.restart`` / ``unifi.devices.disable``) appl
 with ``force=True`` and NO confirmation check — an asymmetry vs OPNsense / Omada /
 pfSense / MikroTik. This closes it for every ``unifi.*`` feature in one place.
 
-Owner rule: irreversible/disruptive device + client ops (device restart/disable,
+Project rule: irreversible/disruptive device + client ops (device restart/disable,
 client forget) + ALL deletes require explicit confirmation.
 """
 
@@ -38,7 +38,7 @@ _CATASTROPHIC_FEATURES: frozenset[str] = frozenset(
 
 def _requires_confirmation(feature: str, operation: str) -> bool:
     """A UniFi op is catastrophic (needs ``confirmed=true``) if it is an
-    irreversible/disruptive feature OR any delete (owner rule: ALL deletes gated)."""
+    irreversible/disruptive feature OR any delete (project rule: ALL deletes gated)."""
     if feature in _CATASTROPHIC_FEATURES:
         return True
     return (operation or "").lower() == "delete"

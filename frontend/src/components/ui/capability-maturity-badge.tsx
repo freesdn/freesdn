@@ -21,6 +21,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useCapabilityMaturity } from '@/hooks/useCapabilityMaturity';
@@ -56,8 +57,8 @@ export function CapabilityMaturityBadge({
   // STABLE — earned (audited E2E). May still carry a caveat note.
   if (resolved.maturity === 'stable') {
     const badge = (
-      <span
-        tabIndex={resolved.notes ? 0 : undefined}
+      <TooltipStop
+        stop={Boolean(resolved.notes)}
         className={cn(
           base,
           'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
@@ -66,7 +67,7 @@ export function CapabilityMaturityBadge({
       >
         <ShieldCheck className="h-3 w-3" aria-hidden="true" />
         {t('CapabilityMaturityBadge.stable')}
-      </span>
+      </TooltipStop>
     );
     if (!resolved.notes) return badge;
     return (
@@ -92,10 +93,10 @@ export function CapabilityMaturityBadge({
     <TooltipProvider delayDuration={150}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0} className={cn(base, 'cursor-help', color, className)}>
+          <TooltipStop className={cn(base, 'cursor-help', color, className)}>
             <Icon className="h-3 w-3" aria-hidden="true" />
             {label}
-          </span>
+          </TooltipStop>
         </TooltipTrigger>
         <TooltipContent className="max-w-xs text-xs">
           {resolved.notes || t('CapabilityMaturityBadge.experimentalNote')}

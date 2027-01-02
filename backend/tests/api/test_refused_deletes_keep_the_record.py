@@ -1401,6 +1401,36 @@ async def test_a_side_moved_while_the_other_is_removed_is_not_removed(
     assert not await _tunnel_gone(db_session, tunnel)
 
 
+async def test_a_side_whose_lock_is_lost_is_refused_and_the_other_put_back(
+    db_session, tunnel, mode, monkeypatch
+) -> None:
+    """E1804: a restore held the controller of side b and waited for its device. PostgreSQL
+    ended the removal in the middle, and nothing put side a back."""
+    from sqlalchemy import text
+
+    from app.services.vpn_orchestration import TunnelTeardownError
+
+    b, side_controller = tunnel.gws[1], tunnel.svc.side_controller
+
+    async def _deadlock(device, org_id, *, hold=False):
+        if hold and device.id == b.id:
+            await db_session.execute(
+                text(
+                    "DO $$ BEGIN RAISE EXCEPTION 'deadlock detected' "
+                    "USING ERRCODE = 'deadlock_detected'; END $$"
+                )
+            )
+        return await side_controller(device, org_id, hold=hold)
+
+    monkeypatch.setattr(tunnel.svc, "side_controller", _deadlock)
+
+    with pytest.raises(TunnelTeardownError, match="another job, such as a restore"):
+        await tunnel.svc.teardown_tunnel(tunnel.row.id, tunnel.org.id)
+
+    assert ("remove_vpn_config", b.mac_address) not in tunnel.box.calls
+    assert not await _tunnel_gone(db_session, tunnel)
+
+
 @pytest.mark.parametrize("state", ["paired", "gateway deleted", "no gateway id"])
 async def test_a_side_pushed_through_a_gateways_own_device_is_recorded_on_upgrade(
     db_session, tunnel, mode, state

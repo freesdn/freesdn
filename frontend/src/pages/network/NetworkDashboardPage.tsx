@@ -34,6 +34,7 @@ import { Progress } from '@/components/ui/progress';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { networkApi, NetworkSummary, NetworkTopology } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { formatCount } from '@/lib/formatLocale';
 import { PageHeader } from '@/components/layout';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatPercent } from '@/lib/number';
@@ -59,7 +60,7 @@ function QuickNavCard({ title, description, icon: Icon, iconColor, bgColor, href
               <Icon className={cn('h-6 w-6', iconColor)} />
             </div>
             {count !== undefined && (
-              <span className="text-2xl font-bold">{count}</span>
+              <span className="text-2xl font-bold">{formatCount(count)}</span>
             )}
           </div>
           <div className="mt-4">
@@ -114,7 +115,7 @@ function DeviceBreakdown({ devices }: { devices: Record<string, number> }) {
                   <config.icon className="h-4 w-4 text-muted-foreground" />
                   <span>{config.label}</span>
                 </div>
-                <span className="font-medium">{count}</span>
+                <span className="font-medium">{formatCount(count)}</span>
               </div>
               <Progress value={percentage} className="h-2" />
             </div>
@@ -153,14 +154,14 @@ function ClientBreakdown({ clients }: { clients: NetworkSummary['clients'] }) {
               <div className="flex h-16 w-16 items-center justify-center rounded-full bg-purple-500/10" /* connection kind colour */>
                 <Wifi className="h-8 w-8 text-purple-500" /* connection kind colour */ />
               </div>
-              <p className="mt-2 text-2xl font-bold">{clients.wireless}</p>
+              <p className="mt-2 text-2xl font-bold">{formatCount(clients.wireless)}</p>
               <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.clientBreakdown.wireless')}</p>
             </div>
             <div className="text-center">
               <div className="flex h-16 w-16 items-center justify-center rounded-full bg-blue-500/10" /* connection kind colour */>
                 <Cable className="h-8 w-8 text-blue-500" /* connection kind colour */ />
               </div>
-              <p className="mt-2 text-2xl font-bold">{clients.wired}</p>
+              <p className="mt-2 text-2xl font-bold">{formatCount(clients.wired)}</p>
               <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.clientBreakdown.wired')}</p>
             </div>
           </div>
@@ -185,7 +186,7 @@ function ClientBreakdown({ clients }: { clients: NetworkSummary['clients'] }) {
           {clients.blocked > 0 && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3">
               <span className="text-sm text-destructive">{t('NetworkDashboardPage.clientBreakdown.blockedClients')}</span>
-              <span className="font-bold text-destructive">{clients.blocked}</span>
+              <span className="font-bold text-destructive">{formatCount(clients.blocked)}</span>
             </div>
           )}
         </div>
@@ -219,7 +220,7 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
       <CardContent>
         <div className="flex items-center justify-center">
           <div className="relative h-32 w-32">
-            <svg className="h-full w-full -rotate-90" viewBox="0 0 100 100">
+            <svg aria-hidden="true" className="h-full w-full -rotate-90" viewBox="0 0 100 100">
               <circle
                 className="stroke-border"
                 strokeWidth="10"
@@ -259,7 +260,7 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
           </div>
           <div className="rounded-lg bg-destructive/10 p-2">
             <XCircle className="mx-auto h-5 w-5 text-destructive" />
-            <p className="mt-1 text-lg font-bold text-destructive">{summary.devices.offline}</p>
+            <p className="mt-1 text-lg font-bold text-destructive">{formatCount(summary.devices.offline)}</p>
             <p className="text-xs text-muted-foreground">{t('NetworkDashboardPage.health.offline')}</p>
           </div>
         </div>

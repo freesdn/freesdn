@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
+import { useSiteAtOpening } from '@/hooks/useSiteAtOpening';
 import {
   Server, Plus, RefreshCw, Trash2, Link2,
   CheckCircle, CircleOff, XCircle, MoreHorizontal,
@@ -115,6 +116,7 @@ export default function PBXPage() {
 
   // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const newPbxSite = useSiteAtOpening(showAddDialog);
 
   // ── Queries ──
 
@@ -227,7 +229,7 @@ export default function PBXPage() {
       api_client_id: form.api_client_id || undefined,
       api_client_secret: form.api_client_secret || undefined,
       tls_verify_disabled_acknowledged: form.tls_verify_disabled_acknowledged,
-      site_id: selectedSiteId || undefined,
+      site_id: newPbxSite || undefined,
     });
   }
 
@@ -331,16 +333,16 @@ export default function PBXPage() {
     },
   ];
 
-  // ── CSV export · serialize the loaded PBX rows client-side ──
+  // ── CSV export · the rows of the list, as filtered ──
 
   function exportPbxCsv() {
-    if (allSystems.length === 0) return;
+    if (systems.length === 0) return;
     const headers = ['name', 'pbx_type', 'ip_address', 'api_port', 'sip_port', 'is_active', 'extension_count', 'description'];
     // Route through the shared guarded escaper: it adds the spreadsheet
     // formula-injection neutralisation this local copy
     // lacked, and also quotes on a bare CR.
     const escape = (v: unknown) => escapeCell(v);
-    const rows = allSystems.map((p) => [
+    const rows = systems.map((p) => [
       p.name, p.pbx_type, p.ip_address, p.api_port, p.sip_port, p.is_active, p.extension_count ?? 0, p.description,
     ].map(escape).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
@@ -388,7 +390,7 @@ export default function PBXPage() {
         description={t('PBXPage.header.description', isLoading || systemsUnknown ? { count: '-' as unknown as number, enabled: '-' } : { count: allSystems.length, enabled: enabledCount })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        secondaryActions={[{ label: t('PBXPage.actions.export'), icon: Download, onClick: exportPbxCsv, disabled: allSystems.length === 0 }]}
+        secondaryActions={[{ label: t('PBXPage.actions.export'), icon: Download, onClick: exportPbxCsv, disabled: systems.length === 0 }]}
         primaryAction={{ label: t('PBXPage.actions.addPBX'), icon: Plus, onClick: () => { resetForm(); setShowAddDialog(true); }, disabled: !mayWrite }}
       />
 

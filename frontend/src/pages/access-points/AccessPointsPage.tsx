@@ -1974,7 +1974,7 @@ export default function AccessPointsPage() {
         description={t('AccessPointsPage.header.description')}
         onRefresh={() => refetchAPs()}
         refreshing={apLoading}
-        secondaryActions={[{ label: t('AccessPointsPage.header.export'), icon: Download, onClick: handleExport }]}
+        secondaryActions={[{ label: t('AccessPointsPage.header.export'), icon: Download, onClick: handleExport, disabled: filteredAPs.length === 0 }]}
       />
 
       <ViewOnlyNote show={!mayWrite && !mayUpgrade} />

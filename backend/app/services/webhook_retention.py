@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Bounded retention for the webhook delivery log and dead-letter queue.
 
-Owner decision 2026-11-13: events are kept 30 days (``EVENT_RETENTION_DAYS``),
+Project decision 2026-11-13: events are kept 30 days (``EVENT_RETENTION_DAYS``),
 and a webhook delivery record is a record of an event. Two tables:
 
 * ``core.webhook_dead_letters``: an entry older than the cutoff is deleted,

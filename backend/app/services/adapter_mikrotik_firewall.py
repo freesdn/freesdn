@@ -155,7 +155,7 @@ STALE_EDIT_DETAIL = (
 )
 
 
-# The rule as the tab read it (owner decision D5, stale edits), sent with a rule edit:
+# The rule as the tab read it (project decision D5, stale edits), sent with a rule edit:
 # the edit is applied only while the router holds that rule as it was then, traffic
 # counters aside. Optional; taken out before the router sees the edit.
 OPENED_FIELD = "_opened"

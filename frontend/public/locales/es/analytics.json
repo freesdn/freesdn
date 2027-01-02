@@ -11,7 +11,7 @@
       "updated": "Actualizado {{timestamp}}",
       "default": "Información en tiempo real de flota, seguridad, clientes y tráfico"
     },
-    "timeRange": "Período de los inicios de sesión, de los eventos de seguridad y auditoría y de los clientes vistos. Lo demás son valores actuales.",
+    "timeRange": "Periodo de los inicios de sesión, de los eventos de seguridad y auditoría y de los clientes vistos. Lo demás son valores actuales.",
     "allSitesShort": "Todos los sitios, no solo el seleccionado",
     "tabs": {
       "overview": "Resumen",
@@ -31,9 +31,9 @@
     },
     "overview": {
       "otherStatus": "Otro estado",
-      "organizationHealth": "Estado de la organización",
+      "organizationHealth": "Salud de la organización",
       "acrossSitesDevices": "En {{siteCount}} {{sites}} · {{deviceCount}} {{devices}}",
-      "healthParts": "A partir de los dispositivos en línea, la carga de CPU y memoria, los inicios de sesión fallidos y los incidentes abiertos. La puntuación de la página Estado de la red solo tiene en cuenta una cosa: si se puede acceder a los dispositivos.",
+      "healthParts": "A partir de los dispositivos en línea, la carga de CPU y memoria, los inicios de sesión fallidos y los incidentes abiertos. La puntuación de la página Salud de la red solo tiene en cuenta una cosa: si se puede acceder a los dispositivos.",
       "unit": {
         "site": "sitio",
         "sites": "sitios",
@@ -43,7 +43,7 @@
       "peak": "Pico {{value}}",
       "noTelemetry": "Sin telemetría",
       "online": "En línea",
-      "offline": "Fuera de línea",
+      "offline": "Sin conexión",
       "devicesLabel": "dispositivos",
       "cpuLabel": "CPU",
       "cpuBarName": "CPU %",
@@ -51,9 +51,9 @@
       "memoryBarName": "Memoria %",
       "stats": {
         "portHealthDescNoCount": "{{down}} caídos · errores sin contar",
-        "healthScore": "Puntuación de estado",
+        "healthScore": "Puntuación de salud",
         "devices": "Dispositivos",
-        "devicesDesc": "{{online}} en línea · {{offline}} fuera de línea",
+        "devicesDesc": "{{online}} en línea · {{offline}} sin conexión",
         "networkClients": "Clientes vistos",
         "networkClientsDesc": "En el periodo elegido · {{online}} en línea ahora",
         "activeIncidents": "Incidentes activos",
@@ -62,7 +62,7 @@
         "avgCpu": "CPU promedio",
         "avgMemory": "Memoria promedio",
         "avgTemperature": "Temperatura promedio",
-        "portHealth": "Estado de puertos",
+        "portHealth": "Salud de puertos",
         "portHealthDesc": "{{down}} caídos · {{errors}} errores",
         "portHealthDesc_one": "{{down}} caídos · {{errors}} error"
       },
@@ -73,15 +73,15 @@
       },
       "siteHealth": {
         "noData": "Sin datos (ningún dispositivo con estado conocido): {{sites}}",
-        "title": "Estado del sitio",
-        "description": "Puntuación de estado por sitio en la organización",
+        "title": "Salud de los sitios",
+        "description": "Puntuación de salud por sitio en la organización",
         "empty": "No hay sitios configurados",
-        "tooltip": "Estado",
-        "barName": "Estado %"
+        "tooltip": "Salud",
+        "barName": "Salud %"
       },
       "devicesByType": {
         "title": "Dispositivos por tipo",
-        "description": "División en línea/fuera de línea por clase de dispositivo",
+        "description": "En línea y sin conexión por clase de dispositivo",
         "empty": "No hay datos de dispositivos"
       },
       "devicesByManufacturer": {
@@ -112,11 +112,11 @@
       "eventsLabel": "Eventos",
       "totalLabel": "Total",
       "stats": {
-        "healthScore": "Puntuación de estado",
+        "healthScore": "Puntuación de salud",
         "totalTraffic": "Tráfico total",
         "totalTrafficDesc": "{{tx}} TX · {{rx}} RX",
         "devicesOnline": "Dispositivos en línea",
-        "devicesOnlineDesc": "{{degraded}} degradados · {{offline}} fuera de línea",
+        "devicesOnlineDesc": "{{degraded}} degradados · {{offline}} sin conexión",
         "avgClientSignal": "Señal promedio de clientes"
       },
       "security": {
@@ -147,7 +147,7 @@
       },
       "incidents": {
         "title": "Incidentes",
-        "description": "En el periodo elegido: {{total}} · {{open}} abiertos",
+        "description": "En el periodo elegido: {{total}} · abiertos: {{open}}",
         "empty": "Ningún incidente abierto ni terminado en este periodo"
       }
     },
@@ -179,10 +179,10 @@
         "empty": "No hay datos de SSID"
       },
       "healthProfile": {
-        "title": "Perfil de estado de Wi-Fi",
+        "title": "Perfil de salud de Wi-Fi",
         "description": "Puntuaciones de intensidad de señal, calidad de señal y bandas",
         "empty": "No hay clientes inalámbricos con lectura de señal",
-        "radarName": "Estado"
+        "radarName": "Salud"
       }
     },
     "clients": {
@@ -259,8 +259,8 @@
         "site": "Sitio",
         "devices": "Dispositivos",
         "online": "En línea",
-        "offline": "Fuera de línea",
-        "health": "Estado"
+        "offline": "Sin conexión",
+        "health": "Salud"
       },
       "portStatus": {
         "title": "Estado de puertos",
@@ -289,7 +289,7 @@
       },
       "siteOverview": {
         "title": "Resumen de sitios",
-        "description": "Recuento de dispositivos y estado por sitio",
+        "description": "Recuento de dispositivos y salud por sitio",
         "itemName": "sitios"
       }
     }

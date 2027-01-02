@@ -461,6 +461,30 @@ def _assert_openvpn_config_safe(v: str | None) -> str | None:
     return v
 
 
+def openvpn_config_to_keep(v: Any) -> Any:
+    """An OpenVPN text that somebody saves. Blanks alone are an empty box, and a client that
+    names no server never connects: both were kept as a config (E1931). Not asked of a stored
+    one, which this would keep from starting with a new reason."""
+    if not isinstance(v, str):
+        return v  # its type is refused with a 422 of its own
+    if not v.strip():
+        return ""
+    _assert_openvpn_config_safe(v)
+    said: set[str] = set()
+    block: str | None = None
+    for raw in v.split("\n"):
+        line = raw.strip()
+        if block in (None, "connection") and line and line[0] not in "#;<":
+            said.add(_OPENVPN_TOKEN_SPLIT_RE.split(line)[0].removeprefix("--"))
+        block = _check_openvpn_line(raw, block)
+    if said & {"client", "tls-client", "pull"} and "remote" not in said:
+        raise ValueError(
+            "This OpenVPN config is for a client and names no server. Export it again where it "
+            "comes from, or add the line: remote <host> <port>"
+        )
+    return v
+
+
 # wg-quick runs these INI keys as shell commands when bringing an interface up or
 # down — an authed vpn:write user supplying a WireGuard config is not trusted to
 # run code on the appliance, so they are rejected (host-RCE prevention).
@@ -646,13 +670,13 @@ class VPNConnectionCreate(BaseSchema):
 
     @field_validator("openvpn_config_content", mode="before")
     @classmethod
-    def validate_openvpn_config_safe(cls, v: str | None) -> str | None:
-        return _assert_openvpn_config_safe(v)
+    def validate_openvpn_config_safe(cls, v: Any) -> Any:
+        return openvpn_config_to_keep(v)
 
     @field_validator("wireguard_config_content", mode="before")
     @classmethod
-    def validate_wireguard_config_safe(cls, v: str | None) -> str | None:
-        return _assert_wireguard_config_safe(v)
+    def validate_wireguard_config_safe(cls, v: Any) -> Any:
+        return _assert_wireguard_config_safe(v) if isinstance(v, str) else v
 
     @field_validator("extra_data", mode="before", check_fields=False)
     @classmethod
@@ -686,13 +710,13 @@ class VPNConnectionUpdate(BaseSchema):
 
     @field_validator("openvpn_config_content", mode="before")
     @classmethod
-    def validate_openvpn_config_safe(cls, v: str | None) -> str | None:
-        return _assert_openvpn_config_safe(v)
+    def validate_openvpn_config_safe(cls, v: Any) -> Any:
+        return openvpn_config_to_keep(v)
 
     @field_validator("wireguard_config_content", mode="before")
     @classmethod
-    def validate_wireguard_config_safe(cls, v: str | None) -> str | None:
-        return _assert_wireguard_config_safe(v)
+    def validate_wireguard_config_safe(cls, v: Any) -> Any:
+        return _assert_wireguard_config_safe(v) if isinstance(v, str) else v
 
     @field_validator("extra_data", mode="before", check_fields=False)
     @classmethod
@@ -1042,8 +1066,8 @@ class SiteVPNConfigCreate(BaseSchema):
 
     @field_validator("openvpn_config_content", mode="before")
     @classmethod
-    def validate_openvpn_config_safe(cls, v: str | None) -> str | None:
-        return _assert_openvpn_config_safe(v)
+    def validate_openvpn_config_safe(cls, v: Any) -> Any:
+        return openvpn_config_to_keep(v)
 
 
 class SiteVPNConfigUpdate(BaseSchema):
@@ -1088,8 +1112,8 @@ class SiteVPNConfigUpdate(BaseSchema):
 
     @field_validator("openvpn_config_content", mode="before")
     @classmethod
-    def validate_openvpn_config_safe(cls, v: str | None) -> str | None:
-        return _assert_openvpn_config_safe(v)
+    def validate_openvpn_config_safe(cls, v: Any) -> Any:
+        return openvpn_config_to_keep(v)
 
 
 # =============================================================================

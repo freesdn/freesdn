@@ -94,7 +94,7 @@ groups:
   # total`` is still written by nothing, and a counter incremented in a Celery
   # worker is only visible if that WORKER process is scraped (a metrics port on
   # the workers plus a target in docker/prometheus/prometheus.yml). Whether the
-  # workers may open one is an owner decision. Re-arm it with that producer.
+  # workers may open one is a project decision. Re-arm it with that producer.
   # tests/tasks/test_observability_metrics_have_producers.py fails the moment a
   # rule here names a metric nothing writes, so re-arming early is caught.
   - name: freesdn.celery

@@ -21,7 +21,7 @@
  *     full CRUD via ``mikrotik.security.snmp.v3_user``. Password fields
  *     are write-only, the table never shows a password column.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -56,6 +56,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { CheckedInput } from '@/components/ui/checked-input';
+import { keepTyped } from '@/lib/keepTyped';
 import { netProblem } from '@/lib/netInput';
 import { givenFields, editToStage, routerosEdit } from './_shared/routerosEdit';
 import { Label, RequiredMark } from '@/components/ui/label';
@@ -232,16 +233,21 @@ export function MikroTikSnmpTab({
   // Backend returns a bare SNMPv3-user array (not an {items} envelope).
   const v3Users = v3UsersQuery.data?.data ?? [];
 
+  const settingsFilled = useRef<SettingsForm | null>(null);
   useEffect(() => {
+    if (!settingsDialogOpen) settingsFilled.current = null;
     if (!settingsDialogOpen || !currentSettings) return;
     const text = (key: string) => (typeof currentSettings[key] === 'string' ? (currentSettings[key] as string) : '');
-    setSettingsForm({
+    const read = {
       enabled: flagOn(currentSettings.enabled),
       // The server sends *** for it, never the community itself.
       trapCommunity: '',
       contact: text('contact'),
       location: text('location'),
-    });
+    };
+    const filled = settingsFilled.current;
+    settingsFilled.current = read;
+    setSettingsForm((form) => keepTyped(form, filled, read));
   }, [settingsDialogOpen, currentSettings]);
 
   // Reset the trap form whenever the dialog opens.

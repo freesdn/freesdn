@@ -9,6 +9,7 @@ import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useSiteStore } from '@/stores/siteStore';
+import { useSiteAtOpening } from '@/hooks/useSiteAtOpening';
 import { forgetIncidentLists } from '@/lib/api/alertLists';
 import { correlationApi, usersApi, type CorrelationRule, type Incident, type IncidentEvent, type UserAccount } from '@/lib/api';
 import { LostAuthorBadge } from '@/components/auth/LostAuthorBadge';
@@ -53,8 +54,10 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { readAllPages } from '@/lib/api/readAllPages';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
+import { jsonProblem, readJson } from '@/lib/jsonText';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { ListCapNote } from '@/components/ui/list-cap-note';
+import { DateTimeText } from '@/components/ui/date-time-text';
 import { AssigneeName } from '../components/AssigneeName';
 import { severityRank } from '../components/severityRank';
 
@@ -109,6 +112,7 @@ export default function IncidentsPage() {
   // rule (defaults prefilled); when null the dialog is in "create" mode.
   const [editingRule, setEditingRule] = useState<CorrelationRule | null>(null);
   const [showTriggerDialog, setShowTriggerDialog] = useState(false);
+  const triggerSite = useSiteAtOpening(showTriggerDialog);
   // Bulk-assign user-picker dialog state.
   const [showAssignDialog, setShowAssignDialog] = useState(false);
   const [assignUserId, setAssignUserId] = useState<string>('');
@@ -127,15 +131,8 @@ export default function IncidentsPage() {
       patterns: z.string().min(1, t('IncidentsPage.validation.patternsRequired')),
     })
     .superRefine((data, ctx) => {
-      try {
-        JSON.parse(data.patterns);
-      } catch {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['patterns'],
-          message: t('IncidentsPage.validation.invalidJson'),
-        });
-      }
+      const problem = jsonProblem(data.patterns, 'list');
+      if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['patterns'], message: problem });
     });
   type RuleFormValues = z.infer<typeof ruleSchema>;
   const ruleDefaults: RuleFormValues = {
@@ -227,7 +224,7 @@ export default function IncidentsPage() {
     // global site context so "Run Correlation Now" matches what the
     // user sees in the list, not org-wide.
     mutationFn: (data: { time_window_minutes?: number; dry_run?: boolean }) =>
-      correlationApi.trigger({ ...data, ...(selectedSiteId && { site_id: selectedSiteId }) }),
+      correlationApi.trigger({ ...data, ...(triggerSite && { site_id: triggerSite }) }),
     onSuccess: (res, vars) => {
       // Surface the engine summary the backend returns
       // ({rules_evaluated, incidents_created, incidents_updated, ...}). A dry
@@ -341,12 +338,7 @@ export default function IncidentsPage() {
       header: t('IncidentsPage.columns.opened'),
       accessorKey: 'opened_at',
       // Date and time may stand below each other, never cut: on one line they pushed the column under the row buttons.
-      cell: (row) => row.opened_at ? (
-        <span className="text-sm">
-          <span className="inline-block whitespace-nowrap">{formatDateTime(new Date(row.opened_at), 'date')}</span>{' '}
-          <span className="inline-block whitespace-nowrap">{formatDateTime(new Date(row.opened_at), 'time')}</span>
-        </span>
-      ) : '-',
+      cell: (row) => row.opened_at ? <DateTimeText value={new Date(row.opened_at)} className="text-sm" /> : '-',
     },
     {
       id: 'actions',
@@ -791,7 +783,7 @@ export default function IncidentsPage() {
         defaultValues={ruleFormValues}
         submitLabel={editingRule ? t('save', { ns: 'common' }) : t('IncidentsPage.dialogs.newRule.submit')}
         onSubmit={async (values) => {
-          const patterns = JSON.parse(values.patterns); // schema-validated
+          const patterns = readJson<CorrelationRule['event_patterns']>(values.patterns); // schema-validated
           const payload = {
             name: values.name,
             scope: values.scope,

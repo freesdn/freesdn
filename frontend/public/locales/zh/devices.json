@@ -129,7 +129,7 @@
       "avgMemory": "平均内存"
     },
     "filters": {
-      "searchPlaceholder": "按名称、IP、MAC、型号或厂商搜索…",
+      "searchPlaceholder": "名称、IP、MAC、型号…",
       "byTypeAria": "按设备类型筛选",
       "byStatusAria": "按状态筛选",
       "byVendorAria": "按厂商筛选",

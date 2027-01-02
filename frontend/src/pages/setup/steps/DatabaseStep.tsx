@@ -70,7 +70,8 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
     }
   };
 
-  if (loading) {
+  // Only the first read: a refresh keeps the page, and the keyboard its place.
+  if (loading && !data) {
     return (
       <Card>
         <CardContent noOffset className="py-12 flex items-center justify-center">
@@ -102,7 +103,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                 {t('DatabaseStep.status.description')}
               </CardDescription>
             </div>
-            <Button variant="outline" size="sm" onClick={loadData}>
+            <Button variant="outline" size="sm" onClick={loadData} busy={loading}>
               <RefreshCw className="h-4 w-4 mr-1" />
               {t('DatabaseStep.actions.refresh')}
             </Button>
@@ -132,7 +133,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                     </p>
                   </div>
                 </div>
-                <Badge variant={data.connected ? 'default' : 'destructive'}>
+                <Badge variant={data.connected ? 'success' : 'destructive'}>
                   {data.connected ? t('DatabaseStep.badges.ok') : t('DatabaseStep.badges.error')}
                 </Badge>
               </div>
@@ -179,7 +180,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                         </p>
                       </div>
                     </div>
-                    <Badge variant={data.timescale_enabled ? 'default' : 'destructive'}>
+                    <Badge variant={data.timescale_enabled ? 'success' : 'destructive'}>
                       {data.timescale_enabled ? t('DatabaseStep.badges.enabled') : t('DatabaseStep.badges.required')}
                     </Badge>
                   </div>
@@ -201,7 +202,7 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
                         </p>
                       </div>
                     </div>
-                    <Badge variant={data.logdb_connected ? 'default' : 'destructive'}>
+                    <Badge variant={data.logdb_connected ? 'success' : 'destructive'}>
                       {data.logdb_connected ? t('DatabaseStep.badges.connected') : t('DatabaseStep.badges.required')}
                     </Badge>
                   </div>

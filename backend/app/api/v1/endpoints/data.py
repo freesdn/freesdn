@@ -26,11 +26,12 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, cast
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -38,7 +39,9 @@ from starlette.background import BackgroundTask
 from app.api.v1.deps import get_current_active_user
 from app.core.dependencies import changes_nothing, is_unscoped_org_admin
 from app.core.private_files import open_private, unlink_private, write_private
+from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
 from app.core.site_access import assert_can_access_site
+from app.core.upload_form import form_schema, uploaded
 from app.db import get_session
 from app.models import User
 from app.models.import_export import ConflictResolution, ImportSource
@@ -450,10 +453,41 @@ async def download_export(
 # =============================================================================
 
 
-@router.post("/imports/validate", response_model=ImportValidationResult)
+class _ImportFields(BaseModel):
+    """The other fields of an import's form. The routes know their values."""
+
+    source_format: str = "freesdn"
+    conflict_resolution: str = "skip"
+
+
+_Import = Annotated[
+    tuple[UploadFile, _ImportFields],
+    Depends(uploaded(require_admin, _ImportFields, MAX_CONFIG_IMPORT_BYTES)),
+]
+_SOURCE_FORMAT = {"type": "string", "default": "freesdn"}
+_CONFLICTS = {"type": "string", "default": "skip"}
+
+
+def _file(received: _Import) -> UploadFile:
+    return received[0]
+
+
+def _source_format(received: _Import) -> str:
+    return received[1].source_format
+
+
+def _conflict_resolution(received: _Import) -> str:
+    return received[1].conflict_resolution
+
+
+@router.post(
+    "/imports/validate",
+    response_model=ImportValidationResult,
+    openapi_extra=form_schema(source_format=_SOURCE_FORMAT),
+)
 async def validate_import_file(
-    file: UploadFile = File(...),
-    source_format: str = Form("freesdn"),
+    file: Annotated[UploadFile, Depends(_file)],
+    source_format: Annotated[str, Depends(_source_format)] = "freesdn",
     user: User = Depends(get_current_active_user),
 ) -> Any:
     """Validate and preview an import file before starting import."""
@@ -461,8 +495,6 @@ async def validate_import_file(
 
     # Save temp file
     upload_dir = DATA_DIR / "uploads"
-    from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
-
     temp_path = upload_dir / f"validate_{uuid4().hex}.upload"
 
     try:
@@ -503,11 +535,16 @@ def _known(what: str, value: str, choices: type[StrEnum]) -> str:
     return value
 
 
-@router.post("/imports", response_model=ImportJobResponse, status_code=201)
+@router.post(
+    "/imports",
+    response_model=ImportJobResponse,
+    status_code=201,
+    openapi_extra=form_schema(source_format=_SOURCE_FORMAT, conflict_resolution=_CONFLICTS),
+)
 async def create_import(
-    file: UploadFile = File(...),
-    source_format: str = Form("freesdn"),
-    conflict_resolution: str = Form("skip"),
+    file: Annotated[UploadFile, Depends(_file)],
+    source_format: Annotated[str, Depends(_source_format)] = "freesdn",
+    conflict_resolution: Annotated[str, Depends(_conflict_resolution)] = "skip",
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_active_user),
     request: Request = None,  # type: ignore[assignment]
@@ -520,8 +557,6 @@ async def create_import(
 
     # Save uploaded file
     upload_dir = DATA_DIR / "uploads"
-    from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
-
     dest_path = upload_dir / f"import_{uuid4().hex}.upload"
 
     chunks: list[bytes] = []

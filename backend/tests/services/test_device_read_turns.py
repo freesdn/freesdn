@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,7 +21,7 @@ from fastapi import FastAPI, Response
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import settings
-from app.core.device_slot import device_slots
+from app.core.device_slot import acquire_write_turn, device_slots
 from app.core.site_access import current_user_var
 from app.services import device_live_read
 from app.services.device_live_read import (
@@ -75,6 +75,8 @@ def box():
         return {"cached": "the vendor's own meaning", "value": 1}
 
     @app.get("/box/logs")
+    @app.get("/box/syslog")
+    @app.get("/box/log")
     async def box_logs() -> dict[str, Any]:
         await read()
         return {"lines": ["login https://root:owned-log@192.0.2.1/"]}
@@ -156,6 +158,109 @@ async def test_a_busy_device_is_answered_from_the_last_read_without_contacting_i
     assert response.headers["x-freesdn-cached"] == "true"
     assert response.headers["x-freesdn-cache-reason"] == "device_busy"
     assert response.headers["x-freesdn-as-of"] == first["as_of"]
+
+
+async def _change(slot: str = BOX) -> None:
+    turn = await acquire_write_turn(slot, "a change")
+    await turn.release()
+
+
+async def _while_busy(state, path: str, slot: str = BOX):
+    held = _hold(slot)
+    try:
+        return await _get(state, path)
+    finally:
+        device_slots.release(held)
+
+
+async def test_an_answer_from_before_a_change_is_not_shown_after_it(box, quick_waits):
+    """A page reads its list again after a change. A poll had the device just then, and the
+    list came from memory: without the change, and on most pages without a word about it."""
+    assert (await _get(box, "/live")).json()["hostname"] == "fw1"
+    box.body["hostname"] = "renamed"
+    await _change()
+    busy = await _while_busy(box, "/live")
+    assert busy.status_code == 503 and busy.json()["error"]["type"] == "device_busy"
+    # An answer from after the change is remembered like any other.
+    assert (await _get(box, "/live")).json()["hostname"] == "renamed"
+    remembered = await _while_busy(box, "/live")
+    assert remembered.json()["hostname"] == "renamed" and remembered.json()["cached"] is True
+
+
+async def test_the_page_waits_for_the_poll_after_a_change(box, quick_waits):
+    await _get(box, "/live")
+    box.body["hostname"] = "renamed"
+    await _change()
+    held = _hold()
+    ends = asyncio.get_running_loop().call_later(0.35, device_slots.release, held)
+    response = await _get(box, "/live")
+    ends.cancel()
+    assert response.json()["hostname"] == "renamed" and response.json()["cached"] is False
+
+
+async def test_a_change_of_one_device_leaves_the_answers_of_another(box, quick_waits):
+    await _get(box, "/live")
+    await _change(OTHER)
+    assert (await _while_busy(box, "/live")).json()["cached"] is True
+
+
+async def test_an_answer_of_two_devices_is_old_after_a_change_of_either(box, quick_waits):
+    """The second one is busy, the first one was changed."""
+    await _get(box, "/two-boxes")
+    assert (await _while_busy(box, "/two-boxes", OTHER)).status_code == 200
+    await _change(BOX)
+    assert (await _while_busy(box, "/two-boxes", OTHER)).status_code == 503
+
+
+async def test_a_write_inside_a_turn_of_its_caller_counts_as_well(box, quick_waits):
+    """A sync that corrects a device has its turn already."""
+    await _get(box, "/live")
+    async with device_slots.hold(BOX, "a sync that corrects") as lease:
+        assert lease is not None
+        await _change()
+    assert (await _while_busy(box, "/live")).status_code == 503
+
+
+async def test_a_gateway_panel_shows_no_answer_from_before_a_change(quick_waits):
+    async def panel() -> Any:
+        return await device_live_read.live_or_cached(
+            slot_key=BOX,
+            cache_key=device_live_read.cache_key("gateway", "g1", "aliases"),
+            fetch=lambda: asyncio.sleep(0, {"aliases": ["old"]}),
+            holder="UI read",
+        )
+
+    await panel()
+    held = _hold()
+    try:
+        assert (await panel())["cached"] is True
+    finally:
+        device_slots.release(held)
+    await _change()
+    held = _hold()
+    try:
+        with pytest.raises(device_live_read.DeviceBusyError):
+            await panel()
+    finally:
+        device_slots.release(held)
+
+
+async def test_an_old_answer_comes_only_when_the_wait_was_in_vain(box, quick_waits):
+    """It could be a day old, and the page does not say so."""
+    await _get(box, "/live")
+    redis = device_live_read._redis()
+    key = next(iter(redis.scan_iter(f"{device_live_read._CACHE_PREFIX}http:*")))
+    stored = json.loads(redis.get(key))
+    stored["as_of"] = (datetime.now(UTC) - timedelta(hours=20)).isoformat()
+    redis.set(key, json.dumps(stored), ex=60)
+    box.body["hostname"] = "of today"
+
+    in_vain = (await _while_busy(box, "/live")).json()
+    assert in_vain["hostname"] == "fw1" and in_vain["as_of"] == stored["as_of"]
+    held = _hold()
+    ends = asyncio.get_running_loop().call_later(0.35, device_slots.release, held)
+    assert (await _get(box, "/live")).json()["hostname"] == "of today"
+    ends.cancel()
 
 
 async def test_a_remembered_answer_says_which_site_it_shows_too(box, quick_waits):
@@ -334,13 +439,15 @@ async def test_a_gateway_read_that_stays_busy_answers_the_same_envelope():
     assert error["message"].startswith("Device busy: gateway full sync")
 
 
-async def test_a_raw_device_log_is_never_remembered(box, quick_waits):
-    """Fails on the old middleware: a log answer was stored and served while busy."""
-    assert "owned-log" in (await _get(box, "/box/logs")).text
+@pytest.mark.parametrize("path", ["/box/logs", "/box/syslog", "/box/log%0A"])
+async def test_a_raw_device_log_is_never_remembered(box, quick_waits, path):
+    """Fails on the old middleware: a log answer was stored and served while busy. The log of
+    a Proxmox node still was, and any with a line break at the end of its address (E1918)."""
+    assert "owned-log" in (await _get(box, path)).text
     assert not list(device_live_read._redis().scan_iter(f"{device_live_read._CACHE_PREFIX}http:*"))
     held = _hold()
     try:
-        response = await _get(box, "/box/logs")
+        response = await _get(box, path)
     finally:
         device_slots.release(held)
     assert response.status_code == 503

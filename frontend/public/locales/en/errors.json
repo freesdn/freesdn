@@ -37,6 +37,7 @@
   "api": {
     "generic": "An error occurred",
     "unreachable": "Could not reach the FreeSDN server. Check your connection and try again.",
+    "unanswered": "The FreeSDN server did not answer. The change may have been made: look before you try again.",
     "timeout": "The server took too long to respond. Try again.",
     "cancelled": "The request was cancelled.",
     "payloadTooLarge": "The request is too large for the server to accept.",

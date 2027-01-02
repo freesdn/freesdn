@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """How long reports, notifications, runs and resolved alerts are kept.
 
-Owner decision 2026-12-26: one year (``HISTORY_RETENTION_DAYS``, 365), adjustable. Nothing
+Project decision 2026-12-26: one year (``HISTORY_RETENTION_DAYS``, 365), adjustable. Nothing
 deleted these rows before, so they grew for the life of the install (E1380):
 
 * SLA reports with their files, the list of who got one, and the camera reports;

@@ -20,6 +20,7 @@ export function mapToWallCameras(items: unknown): WallCamera[] {
     ip_address: c.ip_address as string | undefined,
     location: c.location as string | undefined,
     has_ptz: Boolean(c.has_ptz),
+    ptz_controls: c.ptz_controls as WallCamera['ptz_controls'],
     has_audio: Boolean(c.has_audio),
     is_recording: Boolean(c.is_recording),
     vendor: c.vendor as string | undefined,

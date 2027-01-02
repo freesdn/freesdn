@@ -17,6 +17,7 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, type LucideIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { formatCount } from '@/lib/formatLocale';
 import { Card, CardContent } from './card';
 
 type Tone = 'primary' | 'success' | 'warning' | 'destructive' | 'info' | 'neutral';
@@ -79,7 +80,7 @@ export function NavTile({
             <Icon className={cn('h-5 w-5', toneClass[tone].icon)} />
           </div>
           {count !== undefined && (
-            <span className="text-2xl font-bold tabular-nums text-foreground">{count}</span>
+            <span className="text-2xl font-bold tabular-nums text-foreground">{typeof count === 'number' ? formatCount(count) : count}</span>
           )}
         </div>
         <div className="flex-1 min-w-0">

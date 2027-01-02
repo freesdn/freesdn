@@ -159,7 +159,6 @@
       "live": "These steps act at once, with nothing to sign off:",
       "data": "Trigger data (JSON)",
       "dataHelp": "The fields this event carries. Fill in the ones the steps use.",
-      "invalid": "This must be a valid JSON object.",
       "run": "Run the steps now"
     },
     "tiers": {

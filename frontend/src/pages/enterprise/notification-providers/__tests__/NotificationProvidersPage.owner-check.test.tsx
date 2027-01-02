@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * SORT row 50 (owner decision 2026-12-20, option b): a provider with no organization at the upgrade carries
+ * SORT row 50 (project decision 2026-12-20, option b): a provider with no organization at the upgrade carries
  * owner_check_pending. The providers page names it and offers Confirm (super administrators only) and Remove
  * (the existing delete).
  */

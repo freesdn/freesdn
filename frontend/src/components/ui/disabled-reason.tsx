@@ -16,7 +16,7 @@
  *   </DisabledReason>
  */
 import { useState, type ReactElement } from 'react';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipStop, TooltipTrigger } from './tooltip';
 
 export interface DisabledReasonProps {
   /** Why the control is disabled. Omit (or pass undefined) when it is usable. */
@@ -39,12 +39,11 @@ export function DisabledReason({ reason, children }: DisabledReasonProps) {
             setOpen(true);
           }}
         >
-          <span
-            tabIndex={0}
+          <TooltipStop
             className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {children}
-          </span>
+          </TooltipStop>
         </TooltipTrigger>
         <TooltipContent className="max-w-xs">{reason}</TooltipContent>
       </Tooltip>

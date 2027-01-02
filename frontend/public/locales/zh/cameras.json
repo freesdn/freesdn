@@ -94,6 +94,11 @@
       "capabilities": {
         "title": "功能",
         "ptz": "PTZ",
+        "movable": "此摄像头可以移动（PTZ）",
+        "movableHint": "显示此摄像头的 PTZ 控制。FreeSDN 并不总能自动识别，录像机的通道则从不自动识别。不会向摄像头发送任何内容。",
+        "movableOn": "PTZ 控制已开启",
+        "movableOff": "PTZ 控制已关闭",
+        "movableFailed": "无法保存 PTZ 设置",
         "audio": "音频",
         "twoWayAudio": "双向音频",
         "infrared": "红外",
@@ -315,7 +320,10 @@
   "rowAction": "{{action}}：{{row}}",
   "WallCell": {
     "enlarge": "放大 {{name}}",
-    "remove": "从墙上移除 {{name}}"
+    "tileMenu": "{{name}} 的操作，第 {{n}} 个画面",
+    "chooseForEmpty": "为第 {{n}} 个画面选择摄像头",
+    "chooseOther": "选择其他摄像头",
+    "remove": "从摄像头墙移除 {{name}}"
   },
   "CameraAccessPanel": {
     "accessLevelOf": "{{name}} 的访问级别",
@@ -668,9 +676,11 @@
   },
   "CameraReportsPage": {
     "title": "摄像头报告",
-    "description": "每日摄像头系统摘要：在线率、在线摄像头数和事件量",
+    "description": "每日摄像头系统摘要：可用率、在线摄像头数和事件量",
+    "period": "{{from}} 至 {{to}}",
     "dailySummary": "每日摘要",
-    "uptime": "在线率",
+    "newestOnly": "显示最新的 {{shown}} 份报告，共 {{total}} 份。",
+    "uptime": "可用率",
     "online": "在线",
     "events24h": "事件（24小时）",
     "samples": "采样数",
@@ -1292,7 +1302,14 @@
     "polygonHint": "{{count}}/{{max}} 个点：点击添加，拖动移动",
     "removePoint": "删除点",
     "undo": "撤销",
-    "clear": "清除"
+    "clear": "清除",
+    "picture": "摄像头画面，已放置 {{count}}/{{max}} 个点",
+    "point": "第 {{n}} 个点，共 {{count}} 个",
+    "place": "距左侧 {{x}}%，距顶部 {{y}}%",
+    "pointSet": "已放置第 {{n}} 个点：{{place}}",
+    "pointRemoved": "已删除第 {{n}} 个点",
+    "full": "{{max}} 个点已全部放置",
+    "keys": "使用键盘：方向键移动十字光标或点（按住 Shift 步幅更大），Enter 放置点，Delete 删除点。"
   },
   "RegionEditDialog": {
     "lineDesc": "在图像上点击两个点以放置绊线。",

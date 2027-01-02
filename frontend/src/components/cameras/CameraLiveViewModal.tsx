@@ -43,17 +43,21 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { useServerReach } from '@/lib/serverReach';
 import { MseLivePlayer } from './MseLivePlayer';
 import { lacksStreamAddress } from './streamAddress';
 import { useCameraControlPermissions } from './cameraPermissions';
 import { PtzPresetNotice } from './PtzPresetNotice';
 import { usePtzPad } from './usePtzPad';
+import { ptzOffers, type PtzControlsReport, type PtzOffers } from './ptzOffers';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { useToast } from '@/hooks/use-toast';
+import { fileNamePart, fileNameTime, saveFile } from '@/lib/saveFile';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 
@@ -67,6 +71,7 @@ interface CameraDevice {
   status: 'online' | 'offline' | 'recording' | 'error' | 'unknown';
   is_recording?: boolean;
   has_ptz?: boolean;
+  ptz_controls?: PtzControlsReport;
   has_audio?: boolean;
   stream_url?: string;
   nvr_id?: string | null;
@@ -94,7 +99,10 @@ function PTZControls({
   stopDisabled = false,
   homeLabel,
   homeUnavailable,
+  offers,
 }: {
+  /** Only what the camera can do is shown. */
+  offers: PtzOffers;
   /** Props that move the camera while a button is held (usePtzPad). */
   hold: ReturnType<typeof usePtzPad>['hold'];
   /** Goes to preset 1: the backend has no home-position command. */
@@ -116,7 +124,7 @@ function PTZControls({
       </div>
 
       {/* Direction pad: always three columns, it is a compass */}
-      <div className="grid grid-cols-3 gap-1" role="group" aria-label={t('CameraLiveViewModal.ptz.directionControls')}>
+      {offers.panTilt && <div className="grid grid-cols-3 gap-1" role="group" aria-label={t('CameraLiveViewModal.ptz.directionControls')}>
         <div />
         <Button
           variant="secondary"
@@ -139,7 +147,7 @@ function PTZControls({
         >
           <ChevronLeft className="h-5 w-5" />
         </Button>
-        <DisabledReason reason={!disabled ? homeUnavailable : undefined}>
+        {offers.presets ? <DisabledReason reason={!disabled ? homeUnavailable : undefined}>
           <Button
             variant="secondary"
             size="icon"
@@ -151,7 +159,7 @@ function PTZControls({
           >
             P1
           </Button>
-        </DisabledReason>
+        </DisabledReason> : <div />}
         <Button
           variant="secondary"
           size="icon"
@@ -174,10 +182,10 @@ function PTZControls({
           <ChevronDown className="h-5 w-5" />
         </Button>
         <div />
-      </div>
+      </div>}
 
       {/* Zoom controls */}
-      <div className="flex items-center gap-2">
+      {offers.zoom && <div className="flex items-center gap-2">
         <Button
           variant="secondary"
           size="icon"
@@ -199,7 +207,7 @@ function PTZControls({
         >
           <ZoomIn className="h-4 w-4" />
         </Button>
-      </div>
+      </div>}
 
       <Button variant="secondary" size="sm" className="gap-1.5" disabled={stopDisabled} onClick={onStop}>
         <Square className="h-3.5 w-3.5" />
@@ -266,12 +274,13 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
 
   const isOnline = camera?.status === 'online' || camera?.status === 'recording';
   const { canPtz, liveBlocked } = useCameraControlPermissions();
+  const offers = ptzOffers(camera);
   // The camera's own presets. This used to be a fixed list of four invented
   // names ("Entrance", "Parking", ...) shown for every PTZ camera.
   const { data: presetsRes, isLoading: presetsLoading, isError: presetsFailed, error: presetsError, refetch: refetchPresets } = useQuery({
     queryKey: ['camera-ptz-presets', camera?.id],
     queryFn: () => camerasApi.getPTZPresets(String(camera?.id)),
-    enabled: open && !!camera?.has_ptz && isOnline && canPtz,
+    enabled: open && !!camera?.has_ptz && offers.presets && isOnline && canPtz,
   });
   const rawPresets: unknown = presetsRes?.data?.items;
   const presetItems = (Array.isArray(rawPresets) ? rawPresets : []) as { id: number; name?: string | null }[];
@@ -339,6 +348,16 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
     setMseError(false);
     setVideoError(false);
   }, [quality, refreshKey]);
+
+  // The server was away and is back: the same as Retry.
+  const returns = useServerReach((s) => s.returns);
+  const seenReturns = useRef(returns);
+  useEffect(() => {
+    if (seenReturns.current === returns) return;
+    seenReturns.current = returns;
+    setStreamError(false);
+    setRefreshKey((n) => n + 1);
+  }, [returns]);
 
   // Stall watchdog for the LAYER-2 progressive fMP4 <video>. A go2rtc-fed
   // <video> whose NVR source freezes mid-stream keeps the buffered last frame
@@ -456,15 +475,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
     if (!camera) return;
     try {
       const res = await camerasApi.getSnapshot(String(camera.id));
-      const blob = res.data as Blob;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${camera.name.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}.jpg`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      saveFile(`${fileNamePart(camera.name, 'camera')}_${fileNameTime()}.jpg`, res.data as Blob);
     } catch (err) {
       toast({ title: t('CameraLiveViewModal.snapshotFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     }
@@ -476,6 +487,11 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-w-6xl h-[85vh] p-0 gap-0 flex flex-col"
+        // The focus went to "Pause" and opened its hint, and the first Escape closed the hint, not the window.
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).focus();
+        }}
         // The location is the description; a camera without one has nothing to add to its name.
         {...(camera.location ? {} : { 'aria-describedby': undefined })}
       >
@@ -744,10 +760,10 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                     <TooltipProvider>
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <div tabIndex={0} className="flex items-center gap-1 text-destructive px-1">
+                          <TooltipStop as="div" className="flex items-center gap-1 text-destructive px-1">
                             <Circle className="h-3 w-3 fill-current animate-pulse" />
                             <span className="text-[10px] font-bold">{t('CameraLiveViewModal.rec')}</span>
-                          </div>
+                          </TooltipStop>
                         </TooltipTrigger>
                         <TooltipContent>{t('CameraLiveViewModal.controls.recordingManaged')}</TooltipContent>
                       </Tooltip>
@@ -835,16 +851,18 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
           {/* Side Panel - PTZ Controls */}
           {camera.has_ptz && (
             <div className="w-full border-t p-4 space-y-6 bg-muted/30 md:w-48 md:overflow-y-auto md:border-l md:border-t-0">
-              {!canPtz && (
+              {!canPtz && !offers.none && (
                 <p className="text-xs text-muted-foreground">{t('CameraPermissions.needsPtz')}</p>
               )}
-              {canPtz && liveBlocked && (
+              {canPtz && liveBlocked && !offers.none && (
                 <p role="status" className="text-xs text-muted-foreground">{t('CameraPermissions.readOnlyLive')}</p>
               )}
               {/* The centre button goes to preset 1. There is no home-position command
                   in the backend (the PTZ route accepts directions, zoom, stop and
                   preset), so it is labelled as what it does, not "home". */}
-              <PTZControls
+              {offers.none && <p className="text-xs text-muted-foreground">{t('CameraLiveViewModal.ptz.none')}</p>}
+              {!offers.none && <PTZControls
+                offers={offers}
                 hold={holdPtz}
                 onHome={() => goToPreset(1)}
                 onStop={stopPtz}
@@ -854,11 +872,11 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
                   ? t('CameraLiveViewModal.ptz.gotoPreset1Named', { name: preset1.name })
                   : t('CameraLiveViewModal.ptz.gotoPreset1')}
                 homeUnavailable={presetsKnown && !preset1 ? t('CameraLiveViewModal.ptz.noPreset1') : undefined}
-              />
+              />}
               {ptzError && (
                 <p role="alert" className="text-xs text-destructive break-words">{ptzError}</p>
               )}
-              {canPtz && (
+              {canPtz && offers.presets && (
                 <PresetButtons
                   presets={presets}
                   onSelectPreset={goToPreset}

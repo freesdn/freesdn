@@ -4,6 +4,7 @@ PostgreSQL transactions and HTTP routes are real. Authenticated identities and
 adapter results are synthetic; a second committed session performs each race.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,7 +13,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.adapters.base import AdapterResult
@@ -20,10 +21,15 @@ from app.core.crypto import encrypt_dict
 from app.core.dependencies import CurrentUser, get_current_active_user
 from app.db import get_session
 from app.db.session import CelerySessionLocal
-from app.models.core import Organization, Site, User
+from app.models.core import Controller, Organization, Site, User
 from app.modules.firewall.gateway_api import router
 from app.modules.firewall.gateway_service import adapter_registry
 from app.modules.firewall.models import GatewayConnection
+from app.modules.gateway.models import DriftEvent
+from app.modules.gateway.services.drift_service import DriftService
+from app.modules.voip.models import PBX
+from app.modules.voip.service import VoIPService
+from app.services.vpn_orchestration import VPNOrchestrationService
 
 AUTHORITY_CHANGES = [
     "gateway-deleted",
@@ -288,6 +294,118 @@ async def test_concurrent_change_refuses_stale_result_and_preserves_newer_row(
     )
     assert f.calls == f.disconnected == 1 and len(f.created) == 1
     assert len(expected) == 1 and await state(f) == expected[0]
+
+
+@pytest.mark.parametrize(
+    "what",
+    ["test", "save", "save paired", "delete paired", "tunnel paired", "delete paired pbx"],
+)
+async def test_a_gateway_that_waits_for_its_site_is_not_held(saved_test, monkeypatch, what):
+    """A restore holds the controllers and the sites, and asks for the gateways after them:
+    PostgreSQL ended it, or the test, the save, the deletion or the push of a tunnel (E1799,
+    E1800, E1809). A PBX has a controller row with its id as well."""
+    f = saved_test
+    held = select(Site.id).where(Site.id == f.site)
+    kind = PBX if "pbx" in what else GatewayConnection
+    if "paired" in what:
+        held = select(Controller.id).where(Controller.id == f.gateway)
+        async with CelerySessionLocal() as db:
+            if kind is PBX:
+                db.add(
+                    PBX(
+                        id=f.gateway, site_id=f.site, name="PBX", pbx_type="freepbx",
+                        ip_address="192.168.77.78",
+                    )
+                )
+            db.add(
+                Controller(
+                    id=f.gateway, site_id=f.site, name="Pair", controller_type="mikrotik",
+                    host="192.168.77.77", port=8443,
+                )
+            )
+            await db.commit()
+    monkeypatch.setattr("app.services.device_sync.trigger_device_registry_sync", lambda _: None)
+    waits = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with asyncio.timeout(30), CelerySessionLocal() as restore, CelerySessionLocal() as run:
+
+        async def during_io():
+            await restore.execute(held.with_for_update(key_share=True))
+
+        if what == "test":
+            f.during_io = during_io
+            answer = f.client.post(f"/gateways/{f.gateway}/test")
+        elif what == "tunnel paired":
+            await during_io()
+            side = SimpleNamespace(
+                controller=None, external_id=f"gateway:{f.gateway}", site_id=f.site
+            )
+            tunnel = VPNOrchestrationService(run)
+            answer = tunnel.side_controller(side, f.org, hold=True)
+        elif what == "delete paired pbx":
+            await during_io()
+            answer = VoIPService(run, organization_id=f.org).delete_pbx(f.gateway)
+        elif what == "delete paired":
+            await during_io()
+            answer = f.client.delete(f"/gateways/{f.gateway}")
+        else:
+            await during_io()
+            answer = f.client.patch(f"/gateways/{f.gateway}", json={"description": "Rack 4"})
+        reply = asyncio.ensure_future(answer)
+        async with CelerySessionLocal() as look:
+            while not reply.done() and not await look.scalar(waits):
+                # PostgreSQL keeps the list of its connections for the whole transaction.
+                await look.rollback()
+                await asyncio.sleep(0.02)
+        assert not reply.done()
+        for row, identity in ((Site.id, f.site), (kind.id, f.gateway)):
+            found = select(row).where(row == identity).with_for_update(key_share=True, nowait=True)
+            assert await restore.scalar(found) == identity
+        await restore.commit()
+        done = await reply
+        if hasattr(done, "status_code"):
+            assert done.status_code == (204 if what == "delete paired" else 200)
+    if what == "test":
+        assert (await state(f))["detected_hostname"] == RESULT_MARKER
+
+
+async def test_a_run_that_ends_before_its_request_waits_for_it(saved_test):
+    """E1808: the run was refused at once, while the request that closes the event had not
+    committed. It found no closed event, and the request closed it afterwards."""
+    f = saved_test
+    event = DriftEvent(
+        organization_id=f.org,
+        site_id=f.site,
+        device_id=f.gateway,
+        drift_type="resource_missing",
+        resource_type="vlan",
+        resource_id=uuid4(),
+        severity="high",
+        message="VLAN 40 is gone",
+    )
+    waits = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with asyncio.timeout(30), CelerySessionLocal() as request, CelerySessionLocal() as run:
+        request.add(event)
+        await request.commit()
+        event_id = event.id
+        closed = {"resolution": "manually_fixed", "resolved_at": datetime.now(UTC)}
+        await request.execute(update(DriftEvent).where(DriftEvent.id == event_id).values(**closed))
+        opened = asyncio.ensure_future(DriftService(run).reopen_event(event_id))
+        async with CelerySessionLocal() as look:
+            while not opened.done() and not await look.scalar(waits):
+                await look.rollback()
+                await asyncio.sleep(0.02)
+        assert not opened.done()
+        await request.commit()
+        assert await opened is True
+        await run.commit()
+        now = select(DriftEvent.resolution).where(DriftEvent.id == event_id)
+        assert await request.scalar(now) == "pending"
 
 
 @pytest.mark.asyncio

@@ -255,7 +255,7 @@
     "health": {
       "notChecked": "未检查",
       "title": "健康历史",
-      "uptime": "在线时长：",
+      "uptime": "可用率：",
       "avg": "平均：{{value}} ms",
       "max": "最大：{{value}} ms",
       "loadError": "加载健康历史失败",
@@ -271,7 +271,7 @@
       "localIp": "本地 IP：",
       "latency": "延迟：",
       "traffic": "流量：",
-      "uptime": "在线时长：",
+      "uptime": "运行时间：",
       "tunnelReason": "隧道错误：",
       "disconnectConfirm": "断开 VPN 连接“{{name}}”？",
       "disconnect": "断开连接",
@@ -398,7 +398,7 @@
     },
     "toasts": {
       "pingResult": "Ping 结果",
-      "reachable": "可达 ({{latency}} ms)",
+      "reachable": "可达（{{latency}} ms）",
       "unreachable": "不可达",
       "operationFailed": "操作失败",
       "success": "成功",

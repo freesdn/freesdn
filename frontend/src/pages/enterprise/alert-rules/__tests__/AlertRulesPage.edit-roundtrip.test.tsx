@@ -441,7 +441,7 @@ it('sends a held duration only when it changes in number', async () => {
 
 it.each([
   ['a threshold stored as text', 'threshold', { metric: 'device.cpu', operator: '>', value: '90' }, 'Threshold value', '90', '91'],
-  ['a window stored as null', 'pattern', { event_type: 'camera.motion', min_count: 3, time_window_seconds: null }, 'Time window (seconds)', '300', '600'],
+  ['a window stored as null', 'pattern', { event_type: 'camera.motion', min_count: 3, time_window_seconds: null }, 'Time window (seconds)', '', '600'],
   ['a count it never had', 'pattern', { event_type: 'camera.motion' }, 'Minimum count', '1', '5'],
 ])('keeps %s as stored when its field is changed and put back', async (_what, kind, conditions, label, shown, other) => {
   // a field touched and restored sent what it
@@ -449,7 +449,8 @@ it.each([
   const onSubmit = open({ ...stored, rule_type: kind, conditions });
   const user = userEvent.setup();
   const input = await screen.findByRole('spinbutton', { name: label });
-  expect(input).toHaveValue(Number(shown));
+  // A window stored as null is not counted by the worker, so the field is empty.
+  expect(input).toHaveValue(shown === '' ? null : Number(shown));
   fireEvent.change(input, { target: { value: other } });
   fireEvent.change(input, { target: { value: shown } });
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
@@ -729,4 +730,45 @@ it('saves a rename of a rule whose operator the worker refuses after a type swit
 it('keeps a stored operator of null when the operator is not touched', async () => {
   const conditions = { metric: 'interface.up', operator: null, value: 0 };
   expect((await saveUnchanged({ ...stored, conditions })).conditions).toEqual(conditions);
+});
+
+it('lets a window the pattern never had follow the check interval', async () => {
+  // The field kept the old interval after it was changed, so the form said one window and the rule counted another.
+  const pattern = { ...stored, rule_type: 'pattern', conditions: { event_type: 'camera.motion', min_count: 3 } };
+  const onSubmit = open(pattern);
+  const interval = await screen.findByRole('spinbutton', { name: 'Check interval (seconds)' });
+  const window = screen.getByRole('spinbutton', { name: 'Time window (seconds)' });
+  expect(window).toHaveValue(300);
+  fireEvent.change(interval, { target: { value: '550' } });
+  // As the interval is saved: in whole minutes.
+  expect(window).toHaveValue(600);
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Update rule' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  expect(onSubmit.mock.calls[0][1]).toEqual({ check_interval_seconds: 600 });
+});
+
+it('saves the old interval as a window of its own when it is typed after the change', async () => {
+  const conditions = { event_type: 'camera.motion', min_count: 3 };
+  const onSubmit = open({ ...stored, rule_type: 'pattern', conditions });
+  fireEvent.change(await screen.findByRole('spinbutton', { name: 'Check interval (seconds)' }), { target: { value: '600' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Time window (seconds)' }), { target: { value: '300' } });
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Update rule' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  expect(onSubmit.mock.calls[0][1]).toEqual({
+    check_interval_seconds: 600,
+    conditions: { ...conditions, time_window_seconds: 300 },
+  });
+});
+
+it('saves the interval typed as the window of a rule whose window is stored as null', async () => {
+  // The worker counts no such rule. The field followed the interval, so typing its number was no change.
+  const conditions = { event_type: 'camera.motion', min_count: 3, time_window_seconds: null };
+  const onSubmit = open({ ...stored, rule_type: 'pattern', conditions });
+  fireEvent.change(await screen.findByRole('spinbutton', { name: 'Check interval (seconds)' }), { target: { value: '600' } });
+  const window = screen.getByRole('spinbutton', { name: 'Time window (seconds)' });
+  expect(window).toHaveValue(null);
+  fireEvent.change(window, { target: { value: '600' } });
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Update rule' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  expect(onSubmit.mock.calls[0][1].conditions).toEqual({ ...conditions, time_window_seconds: 600 });
 });

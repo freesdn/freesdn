@@ -427,7 +427,7 @@ async def test_a_group_with_cameras_of_another_site_is_not_deleted(
 async def test_a_group_is_renamed_by_who_has_all_its_cameras(
     yard, members: str, deleted: str, status: int
 ) -> None:
-    """E852, owner decision 2026-12-29: an account limited to sites renames a group only when
+    """E852, project decision 2026-12-29: an account limited to sites renames a group only when
     all of its cameras are at these sites."""
     changed = await yard.change(yard.admin, camera_ids=members.split())
     assert changed.status_code == 200, changed.text

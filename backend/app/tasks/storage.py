@@ -247,8 +247,9 @@ async def _poll_storage_health() -> dict[str, Any]:
     # Proxmox datastores appeared in an on-demand health read and were never
     # monitored, never snapshotted, and never emitted a transition event. The
     # two now share modules/storage/providers.py.
+    from app.adapters.truenas.client import TrueNASLoginLimitError
     from app.core.device_breaker import controller_breaker, controller_key
-    from app.core.device_poll import device_poll
+    from app.core.device_poll import CONTROLLER_TURN_WAIT_S, device_poll, found_silent
     from app.core.device_slot import controller_slot_key
     from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
     from app.modules.storage.providers import (
@@ -309,13 +310,26 @@ async def _poll_storage_health() -> dict[str, Any]:
             breaker=controller_breaker,
             breaker_key=controller_key(ctrl.id),
             holder="storage monitor",
+            wait=CONTROLLER_TURN_WAIT_S,
+            may_probe=False,
         ) as turn:
             if turn.skipped:
                 skipped += 1
                 logger.info("Storage poll: %s skipped: %s", ctrl.name, turn.reason)
+                if found_silent(turn, ctrl.status) and prev.get("reachable", True):
+                    pending_events.extend(_transitions(prev, None, False, ctrl, org_id))
+                    snapshots[ctrl.id] = _snapshot(prev, False, None)
                 continue
             polled += 1
-            reading = await read_controller_storage(ctrl)
+            try:
+                reading = await read_controller_storage(ctrl)
+            except TrueNASLoginLimitError:
+                # It answered, and said nothing about its pools: no event, and what was
+                # known stays (E1877).
+                turn.no_verdict()
+                skipped += 1
+                logger.info("Storage poll: %s takes no more logins this minute", ctrl.name)
+                continue
             if reading is None:
                 turn.unreachable("no storage reading")
         reachable = reading is not None
@@ -345,7 +359,10 @@ async def _poll_storage_health() -> dict[str, Any]:
         async with CelerySessionLocal() as session:
             rows = (
                 await session.execute(
-                    select(Controller).where(Controller.id.in_(list(snapshots))).with_for_update()
+                    select(Controller)
+                    .where(Controller.id.in_(list(snapshots)))
+                    .order_by(Controller.id)  # as every job that takes several
+                    .with_for_update(key_share=True)
                 )
             ).scalars()
             for row in rows:

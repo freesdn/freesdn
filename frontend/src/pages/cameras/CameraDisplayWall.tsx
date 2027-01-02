@@ -66,6 +66,7 @@ import { cn } from '@/lib/utils';
 import { clampPage } from '@/lib/paging';
 import { useSiteStore } from '@/stores/siteStore';
 import { CameraLiveViewModal } from '@/components/cameras/CameraLiveViewModal';
+import { hasOwnKeys } from '@/components/cameras/wall/ownKeys';
 import { WallCell } from '@/components/cameras/wall/WallCell';
 import { useSnapshotEngine } from '@/components/cameras/wall/useSnapshotEngine';
 import { getTargetFps } from '@/components/cameras/wall/useCanvasStream';
@@ -82,9 +83,10 @@ import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { useIconButtonHints } from '@/hooks/useIconButtonHints';
 import { useTruncationHints } from '@/hooks/useTruncationHints';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useFocusInPlace } from '@/hooks/useFocusInPlace';
 import { readAllCameras } from './readAllCameras';
 
-import { pollUntilFinal } from '@/lib/api/liveRead';
+import { isAccessGone, pollUntilFinal } from '@/lib/api/liveRead';
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -157,6 +159,7 @@ export default function CameraDisplayWall() {
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mouseActiveRef = useRef(false);
+  const toolbarRef = useRef<HTMLDivElement>(null);
 
   // ── URL sync helpers ──
   const setLayout = useCallback((l: WallLayout) => {
@@ -179,7 +182,7 @@ export default function CameraDisplayWall() {
   }, [setSearchParams]);
 
   // ── Data ──
-  const { data: camerasData, isLoading, isError } = useQuery({
+  const { data: lastRead, isLoading, isError, error } = useQuery({
     queryKey: ['cameras', 'display-wall', selectedSiteId],
     queryFn: async () => {
       return readAllCameras({ site_id: selectedSiteId || undefined });
@@ -187,6 +190,7 @@ export default function CameraDisplayWall() {
     refetchInterval: pollUntilFinal(30_000),
   });
 
+  const camerasData = isAccessGone(error) ? undefined : lastRead;
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
   const onlineCameras = useMemo(() => cameras.filter((c) => c.status === 'online' || c.status === 'recording'), [cameras]);
 
@@ -296,16 +300,25 @@ export default function CameraDisplayWall() {
   }, []);
 
   // ── Auto-hide toolbar ──
+  /** The bar goes, but not from under the keyboard: a button of it that has the focus was not to be seen. */
+  const hideToolbar = useCallback(function hide() {
+    if (toolbarRef.current?.querySelector(':focus-visible')) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = setTimeout(hide, TOOLBAR_HIDE_DELAY);
+      return;
+    }
+    mouseActiveRef.current = false;
+    setToolbarVisible(false);
+  }, []);
+
   const showToolbar = useCallback(() => {
     setToolbarVisible(true);
     mouseActiveRef.current = true;
     clearTimeout(hideTimerRef.current);
     hideTimerRef.current = setTimeout(() => {
-      if (!mouseActiveRef.current) return;
-      mouseActiveRef.current = false;
-      setToolbarVisible(false);
+      if (mouseActiveRef.current) hideToolbar();
     }, TOOLBAR_HIDE_DELAY);
-  }, []);
+  }, [hideToolbar]);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
@@ -317,7 +330,7 @@ export default function CameraDisplayWall() {
     const handleMouseLeave = () => {
       mouseActiveRef.current = false;
       clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = setTimeout(() => setToolbarVisible(false), 1000);
+      hideTimerRef.current = setTimeout(hideToolbar, 1000);
     };
 
     window.addEventListener('mousemove', handleMouseMove);
@@ -327,18 +340,18 @@ export default function CameraDisplayWall() {
       window.removeEventListener('mouseleave', handleMouseLeave);
       clearTimeout(hideTimerRef.current);
     };
-  }, [showToolbar]);
+  }, [showToolbar, hideToolbar]);
 
   // Show toolbar initially, then hide after delay
   useEffect(() => {
-    hideTimerRef.current = setTimeout(() => setToolbarVisible(false), TOOLBAR_HIDE_DELAY);
+    hideTimerRef.current = setTimeout(hideToolbar, TOOLBAR_HIDE_DELAY);
     return () => clearTimeout(hideTimerRef.current);
-  }, []);
+  }, [hideToolbar]);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (hasOwnKeys(e.target)) return;
       // The live view on top has its own keys
       if (focusedCameraId) return;
 
@@ -417,6 +430,10 @@ export default function CameraDisplayWall() {
   }, []);
 
   // ── Loading state ──
+  // "Auto-fill" goes away once the wall is filled.
+  const mainRef = useRef<HTMLElement>(null);
+  useFocusInPlace(mainRef, !isLoading);
+
   if (isLoading) {
     return (
       // The landmark is there while loading too, and says what it is waiting for.
@@ -432,7 +449,9 @@ export default function CameraDisplayWall() {
     <TooltipProvider delayDuration={300}>
       {/* Kiosk page without MainLayout: it is its own main landmark, so screen readers can jump to it. */}
       <main
-        className="h-dvh w-screen on-dark bg-black text-white overflow-hidden select-none relative"
+        ref={mainRef}
+        tabIndex={-1}
+        className="h-dvh w-screen on-dark bg-black text-white overflow-hidden select-none relative focus:outline-none"
         onMouseMove={toolbarVisible ? undefined : showToolbar}
       >
         {/* The wall has no visible heading; screen readers still get the page's name. */}
@@ -445,7 +464,9 @@ export default function CameraDisplayWall() {
               ? 'opacity-100 translate-y-0'
               : 'opacity-0 -translate-y-full pointer-events-none',
           )}
+          ref={toolbarRef}
           onMouseEnter={showToolbar}
+          onFocus={showToolbar}
           style={{ height: TOOLBAR_HEIGHT }}
         >
           <div className="h-full bg-gradient-to-b from-black/90 via-black/70 to-transparent px-2 sm:px-4 flex items-center gap-2 overflow-x-auto">
@@ -470,7 +491,7 @@ export default function CameraDisplayWall() {
                   <SelectItem key={key} value={key}>
                     <span className="flex items-center justify-between w-full gap-3">
                       <span>{label}</span>
-                      <span className="text-muted-foreground text-[10px]">{LAYOUT_CELL_COUNT[key]}</span>
+                      <span className="text-[10px] opacity-70">{LAYOUT_CELL_COUNT[key]}</span>
                     </span>
                   </SelectItem>
                 ))}
@@ -520,7 +541,7 @@ export default function CameraDisplayWall() {
             {/* Page navigation */}
             {pageCount > 1 && (
               <div className="flex items-center gap-1">
-                <Button aria-label={t('common:DataTable.pagination.previousPage')} title={t('common:DataTable.pagination.previousPage')}
+                <Button turnsPage aria-label={t('common:DataTable.pagination.previousPage')} title={t('common:DataTable.pagination.previousPage')}
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-white/60 hover:text-white hover:bg-white/10"
@@ -532,7 +553,7 @@ export default function CameraDisplayWall() {
                 <span className="text-xs text-white/60 min-w-[40px] text-center">
                   {page + 1}/{pageCount}
                 </span>
-                <Button aria-label={t('common:DataTable.pagination.nextPage')} title={t('common:DataTable.pagination.nextPage')}
+                <Button turnsPage aria-label={t('common:DataTable.pagination.nextPage')} title={t('common:DataTable.pagination.nextPage')}
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-white/60 hover:text-white hover:bg-white/10"
@@ -675,6 +696,8 @@ export default function CameraDisplayWall() {
                   snapshotSrc={isOnline ? snapshotEngine.getSnapshotSrc(cameraId) : ''}
                   snapshotLoading={snapshotEngine.isLoading(cameraId)}
                   snapshotError={snapshotEngine.hasError(cameraId)}
+                  snapshotAt={snapshotEngine.pictureAge(cameraId).at}
+                  snapshotOld={snapshotEngine.pictureAge(cameraId).old}
                   index={i}
                   streamQuality={streamQuality}
                   streamMode={streamMode}

@@ -21,6 +21,7 @@ from sqlalchemy import select, update
 
 from app.api.v1.endpoints import controllers
 from app.core.controller_diagnostics import DETAILS_NOT_READ, public_controller_error
+from app.core.login_backoff import LOGIN_LIMIT_WORDS
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller, ControllerStatus
 from app.models.devices import Device
@@ -236,6 +237,7 @@ async def test_a_second_sync_now_waits_for_the_first(inventory, lock, monkeypatc
         (13, None, ControllerStatus.UNKNOWN),
         (13, "Discovery failed", ControllerStatus.ERROR),
         (13, DETAILS_NOT_READ, ControllerStatus.UNKNOWN),
+        (13, f"Connection failed. {LOGIN_LIMIT_WORDS}", ControllerStatus.UNKNOWN),
         (11, None, ControllerStatus.SYNCING),
     ],
 )

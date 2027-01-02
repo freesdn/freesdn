@@ -14,7 +14,7 @@ under another spelling.
 
 Names are resolved once, at save, each within a few seconds. A name saved that does
 not resolve then is refused: taken as it was spelled, it passed, and the box it
-resolved to later could be another record's (owner decision 2026-12-19, SORT row 46).
+resolved to later could be another record's (project decision 2026-12-19, SORT row 46).
 A name pointed later at another record's box is not seen.
 
 Saves are checked one at a time: a save takes this check's lock before it reads the

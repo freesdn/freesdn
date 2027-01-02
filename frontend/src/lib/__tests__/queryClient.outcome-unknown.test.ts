@@ -34,6 +34,14 @@ it.each([true, false])('refetches on screen after an outcome_unknown failure (ow
   expect(spy).toHaveBeenCalledTimes(1);
 });
 
+it('refetches after a change that the web server answered in place of the API: the person is told to look', async () => {
+  const gone = (method: string) => Object.assign(new Error('failed'), { isAxiosError: true, config: { method, url: '/webhooks' }, response: { status: 502, data: '<html></html>' } });
+  await run(gone('post'), true);
+  expect(spy).toHaveBeenCalledTimes(1);
+  await run(gone('get'), true);
+  expect(spy).toHaveBeenCalledTimes(1);
+});
+
 it('refetches nothing after another failure', async () => {
   await run(fail('adapter_error'), true);
   await run(fail('validation_error', 422), true);

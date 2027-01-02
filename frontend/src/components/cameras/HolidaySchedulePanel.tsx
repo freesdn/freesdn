@@ -8,7 +8,7 @@
  * 2. Holiday recording schedule, per-camera schedule for holiday days
  */
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -40,6 +40,7 @@ import { RECORDING_KIND_STYLE, recordingKind, recordingKindStyle } from "./recor
 import { NativeSelect } from '@/components/ui/native-select';
 import { getApiErrorMessage } from "@/lib/api/errors";
 import { isNotSupportedError } from "@/lib/api/liveRead";
+import { keepTypedEntries } from "@/lib/keepTyped";
 import { ErrorState } from "@/components/ui/empty-state";
 import { CameraNotOffered } from "./CameraNotOffered";
 import { useMayWrite } from "@/components/auth/writeAccess";
@@ -175,10 +176,15 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
   const watchedHolidays = holidaysForm.watch("holidays");
   const holidaysDirty = holidaysForm.formState.isDirty;
 
+  // Not over what somebody is typing: the list is read again by itself, for example when the server was away.
+  const holidaysRead = useRef<HolidaysFormValues["holidays"] | null>(null);
   useEffect(() => {
-    if (holidaysData?.holidays) {
-      holidaysForm.reset({ holidays: holidaysData.holidays.map((h) => ({ ...h })) });
-    }
+    if (!holidaysData?.holidays) return;
+    const read = holidaysData.holidays.map((h) => ({ ...h }));
+    const next = holidaysDirty ? keepTypedEntries(holidaysForm.getValues("holidays"), holidaysRead.current, read) : read;
+    holidaysRead.current = read;
+    holidaysForm.reset({ holidays: read });
+    if (holidaysDirty) holidaysForm.setValue("holidays", next, { shouldDirty: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [holidaysData]);
 

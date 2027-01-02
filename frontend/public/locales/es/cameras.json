@@ -12,11 +12,11 @@
   "codec": "Códec",
   "status": "Estado",
   "online": "En línea",
-  "offline": "Desconectada",
+  "offline": "Sin conexión",
   "recording": "Grabando",
   "motionDetected": "Movimiento detectado",
   "noMotion": "Sin movimiento",
-  "snapshot": "Captura",
+  "snapshot": "Instantánea",
   "fullscreen": "Pantalla completa",
   "pan": "Paneo",
   "tilt": "Inclinación",
@@ -61,7 +61,7 @@
       "events": "Eventos",
       "detection": "Detección",
       "schedule": "Programación",
-      "health": "Estado",
+      "health": "Salud",
       "access": "Acceso"
     },
     "status": {
@@ -94,6 +94,11 @@
       "capabilities": {
         "title": "Capacidades",
         "ptz": "PTZ",
+        "movable": "Esta cámara se puede mover (PTZ)",
+        "movableHint": "Muestra los controles PTZ de esta cámara. FreeSDN no siempre lo detecta por sí mismo, y nunca en un canal de un grabador. No se envía nada a la cámara.",
+        "movableOn": "Controles PTZ activados",
+        "movableOff": "Controles PTZ desactivados",
+        "movableFailed": "No se pudo guardar el ajuste de PTZ",
         "audio": "Audio",
         "twoWayAudio": "Audio bidireccional",
         "infrared": "Infrarrojo",
@@ -141,7 +146,7 @@
       "webPort": {
         "title": "Puerto web",
         "label": "Puerto de la API web",
-        "description": "El puerto de la API web de la cámara (Hikvision ISAPI, ONVIF), usado para capturas y ajustes. El video usa el puerto RTSP. Vacío: 80 para Hikvision; si no, el puerto RTSP.",
+        "description": "El puerto de la API web de la cámara (Hikvision ISAPI, ONVIF), usado para instantáneas y ajustes. El video usa el puerto RTSP. Vacío: 80 para Hikvision; si no, el puerto RTSP.",
         "placeholder": "Sin definir",
         "save": "Guardar puerto",
         "savedToast": "Puerto web guardado",
@@ -217,7 +222,7 @@
       },
       "notReported": "No informado",
       "withLevel": "{{value}}, nivel {{level}}",
-      "readFailed": "La cámara no devolvió su configuración de imagen. Puede estar desconectada u ocupada; inténtalo de nuevo.",
+      "readFailed": "La cámara no devolvió su configuración de imagen. Puede estar sin conexión u ocupada; inténtalo de nuevo.",
       "wdrMode": {
         "open": "Activado",
         "close": "Desactivado",
@@ -266,7 +271,7 @@
         "unknown": "Desconocido",
         "durationLabel": "Duración",
         "exportThisClip": "Exportar este clip",
-        "empty": "No se encontraron grabaciones para este período",
+        "empty": "No se encontraron grabaciones para este periodo",
         "notSupported": "La búsqueda de grabaciones no es compatible con el NVR de esta cámara"
       },
       "errors": {
@@ -315,6 +320,9 @@
   "rowAction": "{{action}}: {{row}}",
   "WallCell": {
     "enlarge": "Ampliar {{name}}",
+    "tileMenu": "Acciones de {{name}}, celda {{n}}",
+    "chooseForEmpty": "Elegir una cámara para la celda {{n}}",
+    "chooseOther": "Elegir otra cámara",
     "remove": "Quitar {{name}} del muro"
   },
   "CameraAccessPanel": {
@@ -335,7 +343,7 @@
     },
     "status": {
       "online": "En línea",
-      "offline": "Desconectada",
+      "offline": "Sin conexión",
       "recording": "Grabando",
       "error": "Error",
       "unknown": "Desconocido"
@@ -428,8 +436,8 @@
       "grid": "Cuadrícula",
       "liveWall": "Muro en vivo",
       "events": "Eventos",
-      "health": "Estado",
-      "fleetHealth": "Estado de la flota"
+      "health": "Salud",
+      "fleetHealth": "Salud de la flota"
     },
     "stats": {
       "totalCameras": "Total de cámaras",
@@ -441,8 +449,8 @@
       "recordingNotTracked": "Aún no se registra",
       "activelyRecording": "Grabando activamente",
       "issues": "Problemas",
-      "issuesDescription": "{{offline}} desconectadas · {{errors}} errores",
-      "issuesDescription_one": "{{offline}} desconectadas · {{errors}} error"
+      "issuesDescription": "{{offline}} sin conexión · {{errors}} errores",
+      "issuesDescription_one": "{{offline}} sin conexión · {{errors}} error"
     },
     "columns": {
       "camera": "Cámara",
@@ -474,27 +482,27 @@
     "events": {
       "eventTypePlaceholder": "Tipo de evento",
       "allTypes": "Todos los tipos",
-      "unacknowledged": "Sin confirmar",
-      "acknowledged": "Confirmado",
-      "acknowledgeN": "Confirmar {{count}}",
+      "unacknowledged": "Sin reconocer",
+      "acknowledged": "Reconocido",
+      "acknowledgeN": "Reconocer {{count}}",
       "loadFailed": "No se pudieron cargar los eventos.",
       "emptyTitle": "Sin eventos",
       "emptyDescription": "Los eventos de las cámaras aparecerán aquí cuando se detecten.",
       "ack": "Conf.",
-      "acknowledge": "Confirmar",
+      "acknowledge": "Reconocer",
       "allSites": "Esta lista muestra los eventos de todos los sitios.",
       "cameraAtSite": "{{camera}}, {{site}}"
     },
     "health": {
-      "loadFailed": "No se pudieron cargar los datos de estado de la flota.",
+      "loadFailed": "No se pudieron cargar los datos de salud de la flota.",
       "total": "Total",
       "avgBitrate": "Tasa de bits promedio",
       "totalBandwidth": "Ancho de banda total",
-      "perCameraTitle": "Estado por cámara",
+      "perCameraTitle": "Salud por cámara",
       "healthy": "Saludable",
       "degraded": "Degradada",
       "emptyTitle": "Sin cámaras",
-      "emptyDescription": "Agrega cámaras para ver las métricas de estado.",
+      "emptyDescription": "Agrega cámaras para ver las métricas de salud.",
       "noReading": "Sin lectura"
     },
     "templates": {
@@ -556,10 +564,10 @@
       "saveViewFailed": "No se pudo guardar la vista",
       "deleteGroupFailed": "No se pudo eliminar el grupo",
       "deleteViewFailed": "No se pudo eliminar la vista",
-      "ackEventFailed": "No se pudo confirmar el evento",
-      "eventsAcknowledged_one": "{{count}} evento confirmado",
-      "eventsAcknowledged_other": "{{count}} eventos confirmados",
-      "ackEventsFailed": "No se pudieron confirmar los eventos",
+      "ackEventFailed": "No se pudo reconocer el evento",
+      "eventsAcknowledged_one": "{{count}} evento reconocido",
+      "eventsAcknowledged_other": "{{count}} eventos reconocidos",
+      "ackEventsFailed": "No se pudieron reconocer los eventos",
       "templateDeleted": "Plantilla eliminada",
       "deleteTemplateFailed": "No se pudo eliminar la plantilla",
       "camerasDeleted_one": "{{count}} cámara eliminada",
@@ -622,10 +630,10 @@
     },
     "status": {
       "online": "En línea",
-      "offline": "Desconectada"
+      "offline": "Sin conexión"
     },
     "cell": {
-      "cameraOffline": "Cámara desconectada",
+      "cameraOffline": "Cámara sin conexión",
       "streamError": "Error de transmisión",
       "noRecording": "Sin grabación en este momento",
       "notSearchable": "No se pueden buscar las grabaciones de esta cámara"
@@ -659,7 +667,7 @@
       "label": "Modo de reproducción",
       "smooth": "Fluido",
       "frames": "Fotogramas",
-      "smoothHint": "Fluido usa video HLS (NVR tipo Hikvision); Fotogramas avanza instantáneas JPEG por segundo y funciona en todos los NVR. Las cámaras que no admiten reproducción fluida vuelven a Fotogramas automáticamente."
+      "smoothHint": "Fluido usa video HLS (NVR tipo Hikvision); Fotogramas muestra una instantánea JPEG por segundo y funciona en todos los NVR. Las cámaras que no admiten reproducción fluida pasan automáticamente a Fotogramas."
     },
     "evidence": {
       "title": "Exportar evidencia",
@@ -682,16 +690,18 @@
   },
   "CameraReportsPage": {
     "title": "Informes de cámaras",
-    "description": "Resúmenes diarios del sistema de cámaras: tiempo activo, cámaras en línea y volumen de eventos",
+    "description": "Resúmenes diarios del sistema de cámaras: disponibilidad, cámaras en línea y volumen de eventos",
+    "period": "{{from}} a {{to}}",
     "dailySummary": "Resumen diario",
-    "uptime": "tiempo activo",
+    "newestOnly": "Se muestran los {{shown}} informes más recientes de {{total}}.",
+    "uptime": "disponibilidad",
     "online": "en línea",
     "events24h": "eventos (24 h)",
     "samples": "muestras",
     "generated": "Generado",
     "empty": {
       "title": "Aún no hay informes",
-      "description": "Se genera automáticamente un resumen diario cada noche una vez que las cámaras reportan su estado."
+      "description": "Se genera automáticamente un resumen diario cada noche una vez que las cámaras reportan su salud."
     },
     "error": {
       "title": "No se pudieron cargar los informes",
@@ -705,7 +715,7 @@
     },
     "status": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "recording": "Grabando",
       "rebooting": "Reiniciando",
       "error": "Error",
@@ -755,7 +765,7 @@
     "stats": {
       "channels": "Canales",
       "online": "En línea",
-      "offline": "Desconectados",
+      "offline": "Sin conexión",
       "recording": "Grabando",
       "recordingNotTracked": "Aún no se registra",
       "cpu": "CPU",
@@ -860,7 +870,7 @@
       }
     },
     "channels": {
-      "lastSynced": "Este grabador no informa del estado de los canales en vivo. Las tarjetas muestran el estado de la última sincronización.",
+      "lastSynced": "Este grabador no informa del estado en vivo de los canales. Las tarjetas muestran el estado de la última sincronización.",
       "empty": "No se encontraron canales. Intenta sincronizar el NVR.",
       "syncNow": "Sincronizar ahora",
       "chShort": "CH {{n}}",
@@ -921,7 +931,7 @@
       "usedCached": "{{value}} usado (en caché)",
       "totalValue": "{{value}} en total",
       "cachedNote": "Valores en caché · haz clic en Actualizar para datos en vivo",
-      "unavailableOffline": "Datos de almacenamiento no disponibles. El NVR puede estar desconectado.",
+      "unavailableOffline": "Datos de almacenamiento no disponibles. El NVR puede estar sin conexión.",
       "notAvailable": "Datos de almacenamiento no disponibles.",
       "liveError": "No se pudieron cargar los datos de almacenamiento en vivo: las cifras siguientes pueden estar en caché o no disponibles.",
       "notKnown": "No se sabe",
@@ -963,7 +973,7 @@
     },
     "network": {
       "loading": "Cargando configuración de red…",
-      "offline": "El NVR está desconectado. Datos de red no disponibles.",
+      "offline": "El NVR está sin conexión. Datos de red no disponibles.",
       "timeNtpTitle": "Hora y NTP",
       "deviceTime": "Hora del dispositivo",
       "timeMode": "Modo de hora",
@@ -982,7 +992,7 @@
     },
     "playback": {
       "searchNotOffered": "Este grabador no permite buscar grabaciones por canal y hora.",
-      "offline": "El NVR está desconectado. Reproducción no disponible.",
+      "offline": "El NVR está sin conexión. Reproducción no disponible.",
       "searchTitle": "Búsqueda de grabaciones",
       "searchDescription": "Busca material grabado por canal, fecha y rango de tiempo.",
       "channel": "Canal",
@@ -1031,7 +1041,7 @@
       "title": "Estado de canales ({{n}} canales)",
       "title_one": "Estado de canales ({{n}} canal)",
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "channelN": "Canal {{n}}"
     },
     "settings": {
@@ -1073,12 +1083,12 @@
     },
     "holidays": {
       "title": "Días festivos ({{n}})",
-      "description": "Los períodos festivos anulan la programación de grabación normal en el NVR.",
-      "offline": "El NVR está fuera de línea: la configuración de días festivos no está disponible.",
+      "description": "Los periodos festivos anulan la programación de grabación normal en el NVR.",
+      "offline": "El NVR está sin conexión: la configuración de días festivos no está disponible.",
       "loading": "Cargando días festivos…",
       "loadError": "No se pudo cargar la configuración de días festivos.",
       "emptyTitle": "Sin días festivos configurados",
-      "empty": "Este NVR no tiene períodos festivos definidos.",
+      "empty": "Este NVR no tiene periodos festivos definidos.",
       "save": "Guardar días festivos",
       "saving": "Guardando…",
       "saveSuccess": "Configuración de días festivos guardada",
@@ -1135,7 +1145,7 @@
   "NVRListPage": {
     "status": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "recording": "Grabando",
       "error": "Error",
       "unknown": "Desconocido"
@@ -1174,7 +1184,7 @@
       "online": "En línea",
       "reachable": "{{pct}}% accesibles",
       "noNvrs": "Sin NVR",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "needsAttention": "Requiere atención",
       "activeStreams": "Transmisiones activas",
       "fpsTarget": "{{fps}} FPS objetivo",
@@ -1297,7 +1307,7 @@
     "loading": "Cargando eventos…",
     "empty": {
       "title": "Sin eventos",
-      "description": "Los eventos aparecen aquí a medida que tus NVR detectan movimiento, eventos inteligentes o alarmas en el período seleccionado."
+      "description": "Los eventos aparecen aquí a medida que tus NVR detectan movimiento, eventos inteligentes o alarmas en el periodo seleccionado."
     },
     "unknownCamera": "Cámara desconocida",
     "new": "Nuevo",
@@ -1321,7 +1331,14 @@
     "polygonHint": "{{count}}/{{max}} puntos, clic para agregar, arrastrar para mover",
     "removePoint": "Quitar punto",
     "undo": "Deshacer",
-    "clear": "Borrar"
+    "clear": "Borrar",
+    "picture": "Imagen de la cámara, {{count}} de {{max}} puntos colocados",
+    "point": "Punto {{n}} de {{count}}",
+    "place": "{{x}} % desde la izquierda, {{y}} % desde arriba",
+    "pointSet": "Punto {{n}} colocado: {{place}}",
+    "pointRemoved": "Punto {{n}} quitado",
+    "full": "Los {{max}} puntos ya están colocados",
+    "keys": "Con el teclado: las flechas mueven la cruz o un punto (Mayús: pasos más grandes), Intro coloca un punto y Supr quita uno."
   },
   "RegionEditDialog": {
     "lineDesc": "Haz clic en dos puntos de la imagen para colocar la línea.",

@@ -190,7 +190,8 @@
       "poeCycleInitiated": "PoE power cycle initiated",
       "poeCycleFailed": "Failed to cycle PoE port",
       "portBounced": "Port bounced successfully",
-      "portBounceFailed": "Port bounce failed · port may be left disabled. Check port status.",
+      "portBounceFailed": "Port bounce failed",
+      "portBounceNoAnswer": "There was no answer. The port may be switched off: look at it in the list, and switch it on if it is off.",
       "portEnabled": "Port enabled successfully",
       "portDisabled": "Port disabled successfully",
       "portEnableFailed": "Failed to enable port",
@@ -207,7 +208,6 @@
       "portConfigSaveFailed": "Failed to save port configuration",
       "profileApplied_one": "Profile recorded in FreeSDN for {{count}} port",
       "profileApplied_other": "Profile recorded in FreeSDN for {{count}} ports",
-      "portConfigPartlySaved": "Some port settings were not saved",
       "vlanAssignmentsPartlyFailed": "{{count}} ports were not changed",
       "vlanAssignmentsPartlyFailed_one": "{{count}} port was not changed",
       "profileNotOnSwitch": "The switch itself was not changed."
@@ -595,6 +595,9 @@
     "actions": {
       "configure": "Configure",
       "bouncePort": "Bounce port",
+      "bounceOff": "The port is switched off",
+      "bounceAsk": "Bounce “{{port}}”?",
+      "bounceAskBody": "The port goes off for about two seconds and then on again. What is connected to it loses its connection for that time. Do not do this on the port that leads to the controller: the switch can then no longer be told to switch the port on, and it stays off.",
       "poePowerCycle": "PoE power cycle",
       "disable": "Disable",
       "enable": "Enable",

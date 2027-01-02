@@ -2,7 +2,7 @@
 # Copyright (C) 2026 FreeSDN
 """Who may make and delete a ring group (E1545). Real PostgreSQL, real sign-ins.
 
-The owner, 2026-12-29: site administrators may, in their own sites, as they already could
+Decided 2026-12-29: site administrators may, in their own sites, as they already could
 with extensions. The page's routes asked for ``voip.manage_extensions``, which only
 organization administrators hold.
 """

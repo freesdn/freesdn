@@ -62,6 +62,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
@@ -670,10 +671,10 @@ export default function SitesPage() {
           <TooltipProvider>
             <Tooltip>
               <TooltipTrigger asChild>
-                <span tabIndex={0} className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
+                <TooltipStop className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
                   <Clock className="h-3 w-3" />
                   {formatRelative(s.updated_at, t)}
-                </span>
+                </TooltipStop>
               </TooltipTrigger>
               <TooltipContent>{formatDateTime(new Date(s.updated_at))}</TooltipContent>
             </Tooltip>
@@ -748,8 +749,8 @@ export default function SitesPage() {
           {
             label: t('SitesPage.actions.export'),
             icon: Download,
-            onClick: () => exportSitesCsv(allSites),
-            disabled: allSites.length === 0,
+            onClick: () => exportSitesCsv(sites),
+            disabled: sites.length === 0,
           },
         ]}
         primaryAction={{

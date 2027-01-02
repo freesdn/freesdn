@@ -153,7 +153,7 @@ def _require_admin(user: Any) -> None:
 
     # The schedules only: they may name ports of every site. A port itself asks for
     # network:write, as the switch page does: a site administrator switches PoE in the own
-    # site (the owner's word, E658), and was refused here (E1632).
+    # site (the project's word, E658), and was refused here (E1632).
     # Scope ceiling: not reachable by a deliberately read-only scoped key via its owner's
     # raw role. Matches firmware/ztp/radius.
     if getattr(user, "is_scoped", False):
@@ -176,7 +176,21 @@ def _org_site_filter(organization_id: UUID) -> Any:
     )
 
 
-def _switch_summary(d: Device, poe_ports: list[DevicePort]) -> PoESwitchSummaryOut:
+#: What the PoE lists read of a port. Whole ports with their whole device took a second for
+#: 12,000 ports, most of it for JSON that no list shows (E1896).
+_PORT_COLUMNS = (
+    DevicePort.id,
+    DevicePort.device_id,
+    DevicePort.port_number,
+    DevicePort.name,
+    DevicePort.is_poe_enabled,
+    DevicePort.poe_power_watts,
+    DevicePort.poe_class,
+    DevicePort.port_metadata,
+)
+
+
+def _switch_summary(d: Any, poe_ports: list[Any]) -> PoESwitchSummaryOut:
     """The PoE budget of a switch and what its ports take of it."""
     budget = poe_value(d.device_metadata, "budget")
     used = poe_power_used(poe_ports)
@@ -202,7 +216,7 @@ def _switch_summary(d: Device, poe_ports: list[DevicePort]) -> PoESwitchSummaryO
     )
 
 
-def _build_port_status(port: DevicePort, device: Device) -> PoEPortStatusOut:
+def _build_port_status(port: Any, device_name: str) -> PoEPortStatusOut:
     meta = port.port_metadata or {}
     is_active = port.is_poe_enabled and (port.poe_power_watts or 0) > 0
 
@@ -216,8 +230,8 @@ def _build_port_status(port: DevicePort, device: Device) -> PoEPortStatusOut:
         port_id=str(port.id),
         port_index=port.port_number,
         port_name=port.name or f"Port {port.port_number}",
-        device_id=str(device.id),
-        device_name=device.name,
+        device_id=str(port.device_id),
+        device_name=device_name,
         poe_enabled=port.is_poe_enabled,
         poe_mode=poe_value(meta, "mode"),
         poe_status=poe_status,
@@ -261,31 +275,26 @@ async def list_poe_switches(
     _user: Any = Depends(get_current_active_user),
 ) -> Any:
     """List switches / gateways with PoE budget summaries."""
-    q = (
-        select(Device)
-        .options(selectinload(Device.ports))
-        .where(
-            Device.device_type.in_([DeviceType.SWITCH, DeviceType.GATEWAY]),
-            Device.deleted_at.is_(None),
-            tenant_filter(Device, _user),
-        )
-    )
+    shown = [
+        Device.device_type.in_([DeviceType.SWITCH, DeviceType.GATEWAY]),
+        Device.deleted_at.is_(None),
+        tenant_filter(Device, _user),
+    ]
     if site_id:
-        q = q.where(Device.site_id == site_id)
+        shown.append(Device.site_id == site_id)
 
-    result = await session.execute(q)
-    devices = result.scalars().all()
+    devices = await session.execute(
+        select(Device.id, Device.name, Device.model, Device.device_metadata).where(*shown)
+    )
+    ports = await session.execute(
+        select(*_PORT_COLUMNS).join(Device, DevicePort.device_id == Device.id).where(*shown)
+    )
+    poe_ports: dict[UUID, list[Any]] = {}
+    for port in ports:
+        if is_poe_port(port):
+            poe_ports.setdefault(port.device_id, []).append(port)
 
-    out: list[PoESwitchSummaryOut] = []
-    for d in devices:
-        ports = d.ports or []
-        poe_ports = [p for p in ports if is_poe_port(p)]
-        if not poe_ports:
-            continue
-
-        out.append(_switch_summary(d, poe_ports))
-
-    return out
+    return [_switch_summary(d, poe_ports[d.id]) for d in devices if d.id in poe_ports]
 
 
 @router.get("/devices/{device_id}", response_model=PoESwitchSummaryOut)
@@ -340,7 +349,7 @@ async def get_poe_device_ports(
         select(DevicePort).where(DevicePort.device_id == device_id).order_by(DevicePort.port_number)
     )
     ports = result.scalars().all()
-    return [_build_port_status(p, device) for p in ports if is_poe_port(p)]
+    return [_build_port_status(p, device.name) for p in ports if is_poe_port(p)]
 
 
 @router.get("/ports", response_model=list[PoEPortStatusOut])
@@ -354,7 +363,7 @@ async def list_poe_ports(
 ) -> Any:
     """List all PoE ports with optional filtering."""
     q = (
-        select(DevicePort, Device)
+        select(*_PORT_COLUMNS, Device.name.label("device_name"))
         .join(Device, DevicePort.device_id == Device.id)
         .where(
             Device.deleted_at.is_(None),
@@ -370,13 +379,12 @@ async def list_poe_ports(
 
     q = q.order_by(Device.name, DevicePort.port_number)
     result = await session.execute(q)
-    rows = result.all()
 
     out = []
-    for port, device in rows:
+    for port in result:
         if not is_poe_port(port):
             continue
-        ps = _build_port_status(port, device)
+        ps = _build_port_status(port, port.device_name)
         if status and ps.poe_status != status:
             continue
         out.append(ps)

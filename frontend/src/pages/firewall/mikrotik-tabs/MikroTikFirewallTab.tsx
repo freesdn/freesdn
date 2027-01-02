@@ -617,6 +617,10 @@ export function MikroTikFirewallTab({
       );
       if (Object.keys(changed).length === 1) {
         setFilterFormOpen(false);
+        toast({
+          title: t('MikroTikFirewallTab.toast.nothingChanged'),
+          description: t('MikroTikFirewallTab.toast.nothingChangedHint'),
+        });
         return;
       }
       // D5: the rule as the tab read it, untouched; the apply refuses (409) if the router changed it since.
@@ -682,6 +686,10 @@ export function MikroTikFirewallTab({
       const changed = changedFields(payload, buildNatPayload(natFormFromRow(editingNat)));
       if (Object.keys(changed).length === 1) {
         setNatFormOpen(false);
+        toast({
+          title: t('MikroTikFirewallTab.toast.nothingChanged'),
+          description: t('MikroTikFirewallTab.toast.nothingChangedHint'),
+        });
         return;
       }
       updateNatMut.mutate({ id, payload: { ...changed, _opened: editingNat } });

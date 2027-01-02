@@ -11,7 +11,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IDSSettingsFormDialog } from '../GatewayResourceDialogs';
 import { idsMatcher } from '../gatewayWriteFields';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 
 const api = vi.hoisted(() => ({ updateIDSSettings: vi.fn() }));
 vi.mock('@/lib/api', async () => {
@@ -77,6 +77,6 @@ it('does not write its defaults when the gateway settings were never read', asyn
   const update = screen.getByRole('button', { name: 'Update' });
   expect(update).toBeDisabled();
   fireEvent.submit(update.closest('form')!);
-  await new Promise((r) => setTimeout(r, 20));
+  await turns();
   expect(api.updateIDSSettings).not.toHaveBeenCalled();
 });

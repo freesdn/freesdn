@@ -77,7 +77,7 @@
     },
     "pills": {
       "isolated": "Aislada",
-      "steering": "Direccionamiento",
+      "steering": "Direccionamiento de banda",
       "limited": "Limitada"
     },
     "itemName": "red",
@@ -283,7 +283,7 @@
     },
     "status": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "blocked": "Bloqueado"
     },
     "columns": {
@@ -403,7 +403,7 @@
       "switch": "Switches",
       "accessPoint": "Puntos de acceso",
       "gateway": "Puertas de enlace",
-      "router": "Enrutadores",
+      "router": "Routers",
       "firewall": "Firewalls",
       "other": "Otros"
     },
@@ -422,14 +422,14 @@
       "blockedClients": "Clientes bloqueados"
     },
     "health": {
-      "title": "Estado de la red",
+      "title": "Salud de la red",
       "description": "Estado general de la infraestructura",
       "excellent": "Excelente",
       "good": "Bueno",
       "fair": "Regular",
       "critical": "Crítico",
       "online": "En línea",
-      "offline": "Desconectado"
+      "offline": "Sin conexión"
     },
     "topology": {
       "title": "Topología de red",

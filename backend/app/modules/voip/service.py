@@ -610,6 +610,64 @@ def _call_unique_id(record: dict[str, Any]) -> str | None:
     return None
 
 
+def _utc(when: datetime) -> datetime:
+    """``when`` as an instant: a time without a zone is stored, and read, as UTC."""
+    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
+def _cdr_time(value: Any) -> datetime | None:
+    """A time of a call record: a datetime, an epoch, ISO or Asterisk's calldate."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, (int, float)):
+        with contextlib.suppress(Exception):
+            return datetime.fromtimestamp(float(value), tz=UTC)
+        return None
+    text = str(value).strip()
+    # epoch-as-string
+    if text.isdigit():
+        with contextlib.suppress(Exception):
+            return datetime.fromtimestamp(int(text), tz=UTC)
+    # ISO / "YYYY-MM-DD HH:MM:SS" (Asterisk calldate)
+    with contextlib.suppress(Exception):
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return None
+
+
+def _call_began(record: dict[str, Any]) -> datetime | None:
+    """FreePBX's ``timestamp`` (epoch) before its ``calldate``, which is the PBX's local
+    time without a zone and was stored as UTC."""
+    for key in ("start_time", "timestamp", "calldate", "start", "eventtime"):
+        if record.get(key) not in (None, ""):
+            return _cdr_time(record[key])
+    return None
+
+
+def _call_starts(record: dict[str, Any]) -> set[datetime]:
+    """The starts the stored row of this record can have: its instant, or its calldate read
+    as UTC, as it was stored before the import read the instant."""
+    began = _call_began(record)
+    if began is None:
+        return set()
+    return {_utc(began), _utc(_cdr_time(record.get("calldate")) or began)}
+
+
+def stored_ones_first(
+    records: list[dict[str, Any]], stored: dict[str, list[Any]]
+) -> list[dict[str, Any]]:
+    """``records`` of a page, first those whose call is stored at its own start: the look for a
+    call that a new time zone of the PBX moved (E1824) then takes no row of another one."""
+
+    def is_new(record: dict[str, Any]) -> bool:
+        starts = _call_starts(record)
+        calls = stored.get(_call_unique_id(record) or "", [])
+        return not any(_utc(call.start_time) in starts for call in calls)
+
+    return sorted(records, key=is_new)
+
+
 def _encrypt_settings_credentials(settings: dict[str, Any]) -> dict[str, Any]:
     """Encrypt credential fields in a settings dict before DB persistence."""
     out = dict(settings)
@@ -675,7 +733,7 @@ def _validate_destination_input(value: str) -> str:
 
 async def _refuse_call_control_in_read_only(what: str) -> None:
     """Live call control is a device action: refused in read-only mode before the PBX
-    is reached (owner, 2026-12-12; it used to pass with force=True), on the switch as
+    is reached (decided 2026-12-12; it used to pass with force=True), on the switch as
     it is now (RO-1)."""
     from app.adapters.apply_context import refuse_live_action_now
 
@@ -5400,9 +5458,11 @@ class VoIPService:
         )
         return dict(rows.all())
 
-    async def stored_call_logs(self, pbx_id: UUID, records: list[dict[str, Any]]) -> dict[str, Any]:
+    async def stored_call_logs(
+        self, pbx_id: UUID, records: list[dict[str, Any]]
+    ) -> dict[str, list[Any]]:
         """The calls of ``records`` that are stored, by ``unique_id``: one query for a page
-        of them, where each record had its own (E1499)."""
+        of them, where each record had its own (E1499). The legs of a call have one id."""
         from app.modules.voip.models import CallLog
 
         ids = {uid for record in records if (uid := _call_unique_id(record)) is not None}
@@ -5413,10 +5473,18 @@ class VoIPService:
             .where(CallLog.pbx_id == pbx_id, CallLog.unique_id.in_(ids))
             .order_by(CallLog.start_time.desc(), CallLog.id)
         )
-        return {call.unique_id: call for call in rows}
+        calls: dict[str, list[Any]] = {}
+        for call in rows:
+            calls.setdefault(str(call.unique_id), []).append(call)
+        return calls
 
     async def create_call_log(
-        self, pbx_id: UUID, *, stored: dict[str, Any] | None = None, **record: Any
+        self,
+        pbx_id: UUID,
+        *,
+        stored: dict[str, list[Any]] | None = None,
+        taken: set[Any] | None = None,
+        **record: Any,
     ) -> Any:
         """Persist one adapter CDR record as a ``CallLog`` row.
 
@@ -5429,11 +5497,12 @@ class VoIPService:
         regardless of how a given adapter shapes its CDR.
 
         Does NOT commit — the caller owns the transaction. Idempotent on
-        ``unique_id``: an existing ``(pbx_id, unique_id)`` row is returned
+        ``unique_id`` and the start: the row stored for this record is returned
         rather than duplicated, so repeated syncs don't pile up dupes. A row
         stored at the PBX's local clock is restamped from the record's
         ``timestamp`` (``_restamp``). ``stored`` is ``stored_call_logs`` of the page the
-        record is from; without it the record is looked up by itself.
+        record is from; without it the record is looked up by itself. ``taken`` are the
+        rows that records read before it stand for: legs of one call may start together.
         """
         from app.modules.voip.models import CallLog
 
@@ -5443,25 +5512,6 @@ class VoIPService:
                 if v not in (None, ""):
                     return v
             return default
-
-        def _to_dt(value: Any) -> datetime | None:
-            if value is None or value == "":
-                return None
-            if isinstance(value, datetime):
-                return value
-            if isinstance(value, (int, float)):
-                with contextlib.suppress(Exception):
-                    return datetime.fromtimestamp(float(value), tz=UTC)
-                return None
-            text = str(value).strip()
-            # epoch-as-string
-            if text.isdigit():
-                with contextlib.suppress(Exception):
-                    return datetime.fromtimestamp(int(text), tz=UTC)
-            # ISO / "YYYY-MM-DD HH:MM:SS" (Asterisk calldate)
-            with contextlib.suppress(Exception):
-                return datetime.fromisoformat(text.replace("Z", "+00:00"))
-            return None
 
         def _to_int(value: Any) -> int:
             with contextlib.suppress(Exception):
@@ -5475,8 +5525,8 @@ class VoIPService:
             stored time is replaced only when it is exactly that calldate read as UTC
             and the instant differs, so a call stored since, or on a PBX whose clock is
             UTC, is left as it is (SORT row 112)."""
-            instant = _to_dt(record.get("timestamp"))
-            local = _to_dt(record.get("calldate"))
+            instant = _cdr_time(record.get("timestamp"))
+            local = _cdr_time(record.get("calldate"))
             stored = getattr(call, "start_time", None)
             if not (
                 isinstance(instant, datetime)
@@ -5491,17 +5541,43 @@ class VoIPService:
             if stored == local.replace(tzinfo=UTC) and stored != instant:
                 call.start_time = instant
 
+        began = _call_began(record)
+        caller = str(_first("caller_number", "src", "cnum", "clid", default="unknown"))[:50]
+        callee = str(_first("callee_number", "dst", "dnis", default="unknown"))[:50]
+        # The PBX counts the whole call (``duration``) and the time after the answer
+        # (``billsec``); it rang for the rest. ``billsec`` itself was stored (E202).
+        duration = _to_int(_first("duration_seconds", "duration", default=0))
+
+        def _in_another_zone(call: Any, start: datetime) -> bool:
+            """The same call, as many quarter hours apart as two time zones can be."""
+            apart = abs(_utc(call.start_time) - start)
+            return (
+                apart <= timedelta(hours=26)
+                and not apart % timedelta(minutes=15)
+                and (call.caller_number, call.callee_number) == (caller, callee)
+                and call.duration_seconds == duration
+            )
+
+        def _its_own(calls: list[Any]) -> Any:
+            """The row stored for this record. The legs of a call (a transfer, a queue) have
+            one id: by the id alone, a leg that came with a later run was taken for the one
+            stored before it and never kept (E1816)."""
+            if began is None:
+                return calls[0] if calls else None
+            starts = _call_starts(record)
+            free = [call for call in calls if taken is None or call not in taken]
+            for call in free:
+                if _utc(call.start_time) in starts:
+                    return call
+            # The PBX's own time zone was changed since: its ``timestamp`` moves with it, for
+            # old calls too. They were stored a second time (E1824). The row keeps its time.
+            return next((call for call in free if _in_another_zone(call, _utc(began))), None)
+
         unique_id = _call_unique_id(record)
         if unique_id is not None:
-            if stored is not None:
-                existing = stored.get(unique_id)
-            else:
-                existing = await self.db.scalar(
-                    select(CallLog).where(
-                        CallLog.pbx_id == pbx_id,
-                        CallLog.unique_id == unique_id,
-                    )
-                )
+            if stored is None:
+                stored = await self.stored_call_logs(pbx_id, [record])
+            existing = _its_own(stored.get(unique_id, []))
             if existing is not None:
                 _restamp(existing)
                 return existing
@@ -5521,9 +5597,6 @@ class VoIPService:
 
         direction = (str(_first("direction", default="")).strip().lower() or "unknown")[:20]
 
-        # The PBX counts the whole call (``duration``) and the time after the answer
-        # (``billsec``); it rang for the rest. ``billsec`` itself was stored (E202).
-        duration = _to_int(_first("duration_seconds", "duration", default=0))
         ringing = _first("ring_duration_seconds")
         if ringing is None:
             talked = _first("billsec")
@@ -5532,20 +5605,15 @@ class VoIPService:
         call = CallLog(
             pbx_id=pbx_id,
             unique_id=unique_id,
-            caller_number=str(_first("caller_number", "src", "cnum", "clid", default="unknown"))[
-                :50
-            ],
+            caller_number=caller,
             caller_name=(_first("caller_name", "cnam") or None),
-            callee_number=str(_first("callee_number", "dst", "dnis", default="unknown"))[:50],
+            callee_number=callee,
             callee_name=(_first("callee_name") or None),
             direction=direction,
             status=status,
-            # FreePBX's `timestamp` (epoch) before its `calldate`, which is the PBX's
-            # local time without a zone and was stored as UTC.
-            start_time=_to_dt(_first("start_time", "timestamp", "calldate", "start", "eventtime"))
-            or datetime.now(UTC),
-            answer_time=_to_dt(_first("answer_time", "answer")),
-            end_time=_to_dt(_first("end_time", "end")),
+            start_time=began or datetime.now(UTC),
+            answer_time=_cdr_time(_first("answer_time", "answer")),
+            end_time=_cdr_time(_first("end_time", "end")),
             duration_seconds=duration,
             ring_duration_seconds=_to_int(ringing),
             recording_path=(_first("recording_path", "recordingfile") or None),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * The step "manage this VLAN" (owner decision D4 (a)). An edit of a VLAN FreeSDN has no record of creating on
+ * The step "manage this VLAN" (project decision D4 (a)). An edit of a VLAN FreeSDN has no record of creating on
  * the controller is saved only in FreeSDN (controller_warning_code "not_created_by_freesdn"); the page now says so
  * in the step that lets the operator pick the controller VLAN the record stands for, and posts the controller and
  * revision it showed. A row action opens the same step.

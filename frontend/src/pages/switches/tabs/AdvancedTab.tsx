@@ -27,6 +27,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { switchesApi } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { jsonProblem, readJson } from '@/lib/jsonText';
 import { parsePortList, refusedText } from '../vlanMatrix';
 
 const isValidOuiPrefix = (v: string): boolean =>
@@ -93,13 +94,15 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
 
   const runCli = async () => {
     if (!selectedSwitchId || cliPorts.ports.length === 0) return;
+    const problem = jsonProblem(cliConfig, 'object');
+    if (problem) { toast({ title: t('AdvancedTab.cli.invalidJson'), description: problem, variant: 'destructive' }); return; }
     setCliLoading(true);
     setCliResult(null);
     try {
       const { data } = await switchesApi.applyCLIProfile(selectedSwitchId, {
         name: cliProfileName.trim(),
         port_indices: cliPorts.ports,
-        config: JSON.parse(cliConfig),
+        config: readJson(cliConfig),
       });
       setCliResult(data as unknown as Record<string, unknown>);
       const total = cliPorts.ports.length;
@@ -108,9 +111,7 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
         ? { title: t('AdvancedTab.common.partlyApplied', { done: succeeded, total }), description: refusedText(t, data) || undefined, variant: 'destructive' }
         : { title: t('AdvancedTab.cli.appliedToast', { count: total, succeeded, total }) });
     } catch (err) {
-      toast(err instanceof SyntaxError
-        ? { title: t('AdvancedTab.cli.invalidJson'), variant: 'destructive' }
-        : { title: t('AdvancedTab.cli.applyFailed'), description: getApiErrorMessage(err, t('common:error')), variant: 'destructive' });
+      toast({ title: t('AdvancedTab.cli.applyFailed'), description: getApiErrorMessage(err, t('common:error')), variant: 'destructive' });
     }
     setCliLoading(false);
   };

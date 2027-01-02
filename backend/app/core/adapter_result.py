@@ -130,6 +130,17 @@ def controller_error(exc: BaseException) -> HTTPException:
     return HTTPException(502, detail=reason or "Controller error")
 
 
+def controller_unread(exc: BaseException, said: str = "Controller error") -> HTTPException:
+    """What a route answers that keeps the reason of a failed call to the log: 502 with
+    ``said``. But 429 and its fixed words when the controller takes no more logins for now,
+    which passes by itself within a minute (E1883)."""
+    from app.core.login_backoff import login_limit_words_in
+
+    if words := login_limit_words_in(exc):
+        return HTTPException(429, detail=words)
+    return HTTPException(502, detail=said)
+
+
 def raise_for_adapter_result(result: Any, *, not_found_ok: bool = False) -> None:
     """Raise the appropriate error for a failed ``AdapterResult``; no-op on success.
 

@@ -62,6 +62,9 @@ import { formatLocale } from '@/lib/formatLocale';
 import { formatDecimal } from '@/lib/number';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { useStepBack } from '@/hooks/useStepBack';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
+import { cn } from '@/lib/utils';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -352,8 +355,10 @@ export default function MarketplacePage() {
   const ended = (slug: string) => setInstallingSlugs((prev) => prev.filter((s) => s !== slug));
   const [restartNote, setRestartNote] = useState<string | null>(null);
 
-  const { data, isLoading, isError } = useQuery<BrowseResponse>({
-    queryKey: ['marketplace-plugins', search, category, sort, page],
+  const pluginsKey = ['marketplace-plugins', search, category, sort, page];
+  const { data, isLoading, isError, isPlaceholderData: waiting } = useQuery<BrowseResponse>({
+    queryKey: pluginsKey,
+    placeholderData: keepWhilePaging(pluginsKey, 4),
     queryFn: () =>
       api
         .get('/marketplace/plugins', {
@@ -368,6 +373,7 @@ export default function MarketplacePage() {
         .then((r) => r.data),
   });
 
+  const [shownPage, list] = usePageTurn(page, waiting);
   useStepBack(page, data?.pages, setPage);
   const filtered = search !== '' || category !== ALL_CATEGORIES;
 
@@ -567,7 +573,7 @@ export default function MarketplacePage() {
             </p>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div ref={list} className={cn('grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4', waiting && WAITING_ROWS)} aria-busy={waiting || undefined}>
             {data?.plugins.map((plugin) => (
               <PluginCard
                 key={plugin.slug}
@@ -585,21 +591,23 @@ export default function MarketplacePage() {
 
           {data && data.pages > 1 && (
             <div className="flex items-center justify-center gap-2 pt-4">
-              <Button
+              <Button turnsPage
                 variant="outline"
                 size="sm"
-                disabled={page === 1}
+                disabled={shownPage === 1}
+                busy={waiting}
                 onClick={() => setPage((p) => p - 1)}
               >
                 {t('MarketplacePage.pagination.previous')}
               </Button>
               <span className="whitespace-nowrap text-sm text-muted-foreground">
-                {t('MarketplacePage.pagination.pageOf', { page, total: data.pages })}
+                {t('MarketplacePage.pagination.pageOf', { page: shownPage, total: data.pages })}
               </span>
-              <Button
+              <Button turnsPage
                 variant="outline"
                 size="sm"
-                disabled={page === data.pages}
+                disabled={shownPage === data.pages}
+                busy={waiting}
                 onClick={() => setPage((p) => p + 1)}
               >
                 {t('MarketplacePage.pagination.next')}

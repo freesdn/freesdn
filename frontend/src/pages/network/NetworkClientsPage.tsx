@@ -71,7 +71,8 @@ import { cn } from '@/lib/utils';
 import { useBulkRun } from '@/hooks/useBulkRun';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { downloadCsv, escapeCell } from '@/lib/csv';
+import { wholeList } from '@/lib/api/readAllPages';
+import { cutFileName, downloadCsv, escapeCell } from '@/lib/csv';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -315,6 +316,9 @@ function ClientDetailsSheet({
 // Page
 // ───────────────────────────────────────────────────────────────────
 
+/** The most the server sends in one answer. */
+const CLIENTS_PAGE = 1000;
+
 export default function NetworkClientsPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
@@ -335,13 +339,12 @@ export default function NetworkClientsPage() {
   const confirmAction = useConfirm();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['network-clients', { siteId: selectedSiteId }],
-    // 1000 is the most the server sends in one answer.
-    queryFn: () => networkApi.clients.list({ site_id: selectedSiteId ?? undefined, limit: 1000 }),
+    queryFn: () => networkApi.clients.list({ site_id: selectedSiteId ?? undefined, limit: CLIENTS_PAGE }),
   });
 
   const allClients: NetworkClient[] = data?.data?.items || [];
 
-  const clients = allClients.filter((c) => {
+  const isShown = (c: NetworkClient) => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       const hay =
@@ -357,7 +360,8 @@ export default function NetworkClientsPage() {
     if (connectionFilter !== 'all' && c.connection_type !== connectionFilter) return false;
     if (statusFilter !== 'all' && c.status !== statusFilter) return false;
     return true;
-  });
+  };
+  const clients = allClients.filter(isShown);
 
   // The other counts are of the loaded rows; the note above the list says so when there are more.
   const totalClients = Math.max(data?.data?.total ?? 0, allClients.length);
@@ -401,10 +405,26 @@ export default function NetworkClientsPage() {
   const hasActiveFilters =
     searchQuery !== '' || connectionFilter !== 'all' || statusFilter !== 'all';
 
-  // Export (client-side CSV from loaded/filtered rows)
-  const handleExport = useCallback(() => {
-    const rows = clients;
-    if (rows.length === 0) return;
+  // The page holds the newest rows, the file every row the filters match.
+  const [exporting, setExporting] = useState(false);
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const every = totalClients > allClients.length
+        ? (await wholeList<NetworkClient>(CLIENTS_PAGE, (skip) => networkApi.clients.list({ site_id: selectedSiteId ?? undefined, skip, limit: CLIENTS_PAGE }))).data
+        : { items: allClients, total: allClients.length };
+      saveClients(every.items.filter(isShown), cutFileName(`network-clients-${localDate()}`, every.items.length, every.total));
+    } catch (err) {
+      toast({ title: t('common:exportFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
+    } finally {
+      setExporting(false);
+    }
+  };
+  const saveClients = (rows: NetworkClient[], name: string) => {
+    if (rows.length === 0) {
+      toast({ title: t('common:exportEmpty') });
+      return;
+    }
     const headers = [
       'name',
       'hostname',
@@ -446,8 +466,8 @@ export default function NetworkClientsPage() {
           .join(','),
       ),
     ].join('\n');
-    downloadCsv(`network-clients-${localDate()}.csv`, csv);
-  }, [clients]);
+    downloadCsv(name, csv);
+  };
 
   const columns: DataTableColumn<NetworkClient>[] = [
     {
@@ -604,7 +624,7 @@ export default function NetworkClientsPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('NetworkClientsPage.actions.export'), icon: Download, onClick: handleExport },
+          { label: t('NetworkClientsPage.actions.export'), icon: Download, onClick: () => void handleExport(), disabled: exporting || totalClients === 0 },
         ]}
       />
 

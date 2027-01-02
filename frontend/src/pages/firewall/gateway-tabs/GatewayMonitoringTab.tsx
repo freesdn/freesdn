@@ -259,7 +259,7 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                         <div key={i} className="p-3 rounded-lg border space-y-1.5">
                           <div className="flex items-center justify-between">
                             <span className="font-medium text-sm">{g.name || t('GatewayMonitoringTab.gatewayHealth.gatewayN', { n: i + 1 })}</span>
-                            <Badge variant={isOnline ? 'default' : degraded ? 'secondary' : 'destructive'}>
+                            <Badge variant={isOnline ? 'success' : degraded ? 'warning' : 'destructive'}>
                               {stateText}
                             </Badge>
                           </div>
@@ -379,13 +379,13 @@ export function GatewayMonitoringTab({ gatewayId, isActive }: GatewayMonitoringT
                   </div>
                 )}
                 {settings.influx_url && (
-                  <div>
+                  <div className="max-md:col-span-2">
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.influxUrl')}</dt>
                     <dd className="wrap-anywhere font-mono text-xs">{settings.influx_url}</dd>
                   </div>
                 )}
                 {settings.influx_v2_url && (
-                  <div>
+                  <div className="max-md:col-span-2">
                     <dt className="text-muted-foreground">{t('GatewayMonitoringTab.telegraf.influxV2Url')}</dt>
                     <dd className="wrap-anywhere font-mono text-xs">{settings.influx_v2_url}</dd>
                   </div>

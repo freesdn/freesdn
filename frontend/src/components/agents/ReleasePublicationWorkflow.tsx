@@ -6,7 +6,11 @@ import { useTranslation } from 'react-i18next';
 import { releaseButtonClassName, releaseCheckLabelClassName, releaseCheckboxClassName, releaseControlClassName, releaseFileClassName, releaseLabelClassName, releaseTextareaClassName } from './releaseFormClasses';
 import { useAuthStore } from '@/stores/authStore';
 import { captureReleasePublication, type ReleasePublicationDraft } from '@/lib/api/releasePublicationComposer';
+import { fileProblem, tooLong } from '@/lib/intake';
 import { ReleaseIntentRecoveryPanel } from './ReleaseIntentRecoveryPanel';
+
+const BINARY_MAX = 500 * 1024 ** 2;
+const NOTES_MAX = 20000;
 
 type Form = { storage: 'owned' | 'external'; organization: string; version: string;
   platform: 'linux' | 'windows' | 'macos'; agentType: 'daemon' | 'desktop'; notes: string;
@@ -106,6 +110,9 @@ export function ReleasePublicationWorkflow() {
       if (alive.current && generation.current === token) { pending.current = undefined; setHashing(false); }
     }
   };
+  const binaryProblem = form.storage === 'owned' && form.file ? fileProblem(form.file, { max: BINARY_MAX }) : undefined;
+  // A longer text used to be cut off by the box, without a word.
+  const notesProblem = tooLong(form.notes, NOTES_MAX);
   const locked = hashing || activity.hasIntent || activity.busy;
   const account = useAuthStore.getState().user;
   return <div className="space-y-6">
@@ -132,8 +139,8 @@ export function ReleasePublicationWorkflow() {
             onChange={event => edit({ agentType: event.currentTarget.value as Form['agentType'] })}>
             <option value="daemon">daemon</option><option value="desktop">desktop</option>
           </select></div>
-          <div><label className={releaseLabelClassName} htmlFor={`${id}-notes`}>{t('ReleasePublicationWorkflow.notes')}</label><textarea className={releaseTextareaClassName} id={`${id}-notes`} value={form.notes} maxLength={40000}
-            onChange={event => edit({ notes: event.currentTarget.value })} /><p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.notesHelp')}</p></div>
+          <div><label className={releaseLabelClassName} htmlFor={`${id}-notes`}>{t('ReleasePublicationWorkflow.notes')}</label><textarea className={releaseTextareaClassName} id={`${id}-notes`} value={form.notes} aria-invalid={notesProblem ? true : undefined}
+            onChange={event => edit({ notes: event.currentTarget.value })} />{notesProblem && <p role="alert" className="mt-1 text-sm text-destructive">{notesProblem}</p>}<p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.notesHelp')}</p></div>
           <div><label className={releaseLabelClassName} htmlFor={`${id}-minimum`}>{t('ReleasePublicationWorkflow.minimum')}</label><input className={releaseControlClassName} id={`${id}-minimum`} value={form.minimumVersion} maxLength={100}
             onChange={event => edit({ minimumVersion: event.currentTarget.value })} /></div>
           <label className={releaseCheckLabelClassName}><input className={releaseCheckboxClassName} type="checkbox" checked={form.prerelease} onChange={event => edit({ prerelease: event.currentTarget.checked })} />{t('ReleasePublicationWorkflow.prerelease')}</label>
@@ -141,6 +148,7 @@ export function ReleasePublicationWorkflow() {
           <p className="text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.signingHelp')}</p>
           {form.storage === 'owned' ? <div><label className={releaseLabelClassName} htmlFor={`${id}-binary`}>{t('ReleasePublicationWorkflow.binary')}</label>
             <input className={releaseFileClassName} key={`${epoch}-${form.storage}`} id={`${id}-binary`} type="file" onChange={event => edit({ file: event.currentTarget.files?.[0] })} />
+            {binaryProblem && <p role="alert" className="mt-1 text-sm text-destructive wrap-anywhere">{binaryProblem}</p>}
             <p className="mt-1 text-sm text-muted-foreground">{form.file ? t('ReleasePublicationWorkflow.fileSelected', { name: form.file.name, bytes: form.file.size }) : t('ReleasePublicationWorkflow.chooseFile')} {t('ReleasePublicationWorkflow.verifyBytes')}</p>
           </div> : <>
             <div><label className={releaseLabelClassName} htmlFor={`${id}-url`}>{t('ReleasePublicationWorkflow.url')}</label><input inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} className={releaseControlClassName} id={`${id}-url`} value={form.url} required maxLength={1000}
@@ -150,7 +158,7 @@ export function ReleasePublicationWorkflow() {
             <div><label className={releaseLabelClassName} htmlFor={`${id}-size`}>{t('ReleasePublicationWorkflow.size')}</label><input className={releaseControlClassName} id={`${id}-size`} inputMode="numeric" value={form.size} required maxLength={11}
               onChange={event => edit({ size: event.currentTarget.value })} /><p className="mt-1 text-sm text-muted-foreground">{t('ReleasePublicationWorkflow.sizeHelp')}</p></div>
           </>}
-          <button className={releaseButtonClassName} type="submit">{t('ReleasePublicationWorkflow.prepare')}</button>
+          <button className={releaseButtonClassName} type="submit" disabled={!!binaryProblem || !!notesProblem}>{t('ReleasePublicationWorkflow.prepare')}</button>
         </fieldset>
       </form>
       {hashing && <div><progress aria-label={t('ReleasePublicationWorkflow.progress')} value={progress} max={100} />

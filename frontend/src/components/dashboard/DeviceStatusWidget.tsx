@@ -51,8 +51,10 @@ export function DeviceStatusWidget({ data, className }: DeviceStatusWidgetProps)
       {/* Chart */}
       <div className="relative h-48">
         <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
+          {/* The numbers stand below as text: for the keyboard the ring was two stops without a name. */}
+          <PieChart accessibilityLayer={false}>
             <Pie
+              rootTabIndex={-1}
               data={chartData}
               cx="50%"
               cy="50%"

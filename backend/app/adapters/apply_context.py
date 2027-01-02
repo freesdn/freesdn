@@ -66,7 +66,7 @@ def refuse_live_action_in_read_only(action: str, *, adapter_id: str | None = Non
 
     They change no stored configuration, and used to keep working in read-only mode
     when the caller passed ``force=True`` (the camera and VoIP APIs always did). The
-    owner's rule (2026-12-12): read-only mode stops every device action, live ones
+    project's rule (2026-12-12): read-only mode stops every device action, live ones
     too, and ``force`` never lifts it. A live action is never part of a staged apply,
     so an apply window does not open it either."""
     from app.adapters.exceptions import AdapterReadOnlyError
@@ -82,7 +82,7 @@ def refuse_live_action_in_read_only(action: str, *, adapter_id: str | None = Non
 
 def is_ptz_stop(action: object) -> bool:
     """Whether a PTZ command is a stop, the one live action read-only mode lets through
-    (owner, 2026-12-17 night, SORT row 74): it ends a move started before the switch was
+    (decided 2026-12-17 night, SORT row 74): it ends a move started before the switch was
     turned on and changes nothing lasting. Moves, presets, patrols, two-way audio and
     call control stay refused. Spelled as the adapters read it (``action.lower()``)."""
     return isinstance(action, str) and action.lower() == "stop"

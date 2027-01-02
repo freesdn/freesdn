@@ -48,6 +48,7 @@ BODIES = {
     "file-write": {"file": "/tmp/motd", "content": "hello"},
 }
 ASKED_FIRST = "GET network-get-interfaces"
+JSON = "application/json; charset=utf-8"
 
 
 @pytest.fixture
@@ -88,10 +89,11 @@ def guest(db_session: Any, proxmox: Any, mode: Any, monkeypatch: pytest.MonkeyPa
         app.dependency_overrides[who] = lambda: CurrentUser(user, ["*"])
     url = f"/controllers/{proxmox.ctrl.id}/nodes/pve1/qemu/101/agent/"
 
-    async def send(call: str) -> httpx.Response:
+    async def send(call: str, **body: Any) -> httpx.Response:
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        body = body or {"json": BODIES[call]}
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            return await client.post(url + call, json=BODIES[call], params={"confirmed": "true"})
+            return await client.post(url + call, params={"confirmed": "true"}, **body)
 
     host.send = send
     return host
@@ -115,6 +117,28 @@ async def test_a_command_the_guest_never_got_is_refused(
     guest.refuses["exec"] = line
     await _is_a_refusal(db_session, await guest.send("exec"), reason, advice)
     assert guest.asked == ["POST exec"]
+
+
+async def test_a_file_that_is_described_wrong_is_told_so(guest: Any) -> None:
+    """E1925: this route reads its JSON itself, with the answers of all the others."""
+    wrong = await guest.send("file-write", json={"file": "relative", "content": 7})
+    assert wrong.status_code == 422, wrong.text
+    fields = [detail["field"] for detail in wrong.json()["error"]["details"]]
+    assert fields == ["body.file", "body.content"]
+    assert "relative" not in wrong.text
+    broken = await guest.send("file-write", content=b"{", headers={"content-type": JSON})
+    assert broken.status_code == 422, broken.text
+    form = await guest.send("file-write", data=BODIES["file-write"])
+    assert form.status_code == 415, form.text
+    assert guest.asked == []
+
+
+async def test_a_file_of_the_largest_size_arrives(guest: Any) -> None:
+    """1 MB of a character that takes six bytes in JSON."""
+    body = {"file": "/tmp/motd", "content": "\x07" * 1024**2}
+    answer = await guest.send("file-write", json=body)
+    assert answer.status_code == 200, answer.text
+    assert guest.asked == [ASKED_FIRST, "POST file-write"]
 
 
 @pytest.mark.parametrize(("line", "reason", "advice"), REFUSALS)

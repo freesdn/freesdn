@@ -10,7 +10,9 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { ToastProvider, useToast } from '../toast';
 
 let add: ReturnType<typeof useToast>['addToast'];
-const Catch = () => { add = useToast().addToast; return null; };
+/** What the app holds. On the screen a message is still there while it fades out, and with a stopped clock it fades for ever. */
+let held: ReturnType<typeof useToast>['toasts'];
+const Catch = () => { ({ addToast: add, toasts: held } = useToast()); return null; };
 beforeEach(() => { render(<ToastProvider><Catch /></ToastProvider>); });
 
 it('shows the same message once, with how often it came', async () => {
@@ -31,10 +33,16 @@ it('keeps apart what is not the same, and what has a button', () => {
 });
 
 it('stays until the time of the newest one is over', async () => {
-  act(() => { add({ title: 'Saved', type: 'success', duration: 30 }); });
-  act(() => { add({ title: 'Saved', type: 'success', duration: 1500 }); });
-  await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
-  expect(screen.getByText('Saved')).toBeInTheDocument();
+  vi.useFakeTimers();
+  try {
+    act(() => { add({ title: 'Saved', type: 'success', duration: 30 }); });
+    act(() => { add({ title: 'Saved', type: 'success', duration: 1500 }); });
+    act(() => { vi.advanceTimersByTime(1400); });
+    expect(held).toHaveLength(1);
+    expect(screen.getByText('Saved')).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(held).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
   await waitFor(() => expect(screen.queryByText('Saved')).not.toBeInTheDocument(), { timeout: 5000 });
 });
 

@@ -45,7 +45,19 @@ describe('notification preferences', () => {
     expect(screen.getAllByRole('switch')).toHaveLength(2);
     expect(screen.getByRole('combobox', { name: /start.*utc/i })).toHaveTextContent('22:00');
     expect(screen.getByRole('combobox', { name: /end.*utc/i })).toHaveTextContent('07:00');
-    expect(screen.queryByText(/critical alerts|time ?zone|digest|threshold|bypass/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/critical alerts|digest|threshold|bypass/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /time ?zone/i })).not.toBeInTheDocument();
+  });
+
+  it("says what the hours are on the reader's own clock", async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Kathmandu';
+    try {
+      renderWithProviders(<NotificationsSettingsTab />);
+      expect(await screen.findByText(/^In your time zone, Asia\/Kathmandu, that is 0?3:45\sAM to 12:45\sPM today\.$/)).toBeInTheDocument();
+    } finally {
+      if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
+    }
   });
 
   it('keeps the other stored channels and the mutes when it saves', async () => {

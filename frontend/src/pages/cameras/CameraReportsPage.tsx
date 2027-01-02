@@ -14,7 +14,7 @@ import { cameraReportsApi, type CameraReport } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { formatDecimal } from '@/lib/number';
 
 function pct(v?: number | null): string {
@@ -32,10 +32,12 @@ function uptimeColor(v?: number | null): string {
 export default function CameraReportsPage() {
   const { t } = useTranslation('cameras');
 
-  const { data, isLoading, isError, error: failure, refetch } = useQuery({
+  const { data: answer, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['camera-reports'],
-    queryFn: () => cameraReportsApi.list({ limit: 60 }).then((r) => r.data.items),
+    queryFn: () => cameraReportsApi.list({ limit: 60 }).then((r) => r.data),
   });
+
+  const data = answer?.items;
 
   return (
     <div className="space-y-6">
@@ -62,6 +64,12 @@ export default function CameraReportsPage() {
           description={t('CameraReportsPage.empty.description')}
         />
       ) : (
+        <>
+        {(answer?.total ?? 0) > data.length && (
+          <p role="note" className="text-sm text-muted-foreground">
+            {t('CameraReportsPage.newestOnly', { shown: formatCount(data.length), total: formatCount(answer?.total ?? 0) })}
+          </p>
+        )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {data.map((rep: CameraReport) => (
             <Card key={rep.id}>
@@ -69,7 +77,8 @@ export default function CameraReportsPage() {
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-sm font-medium">
                     <CalendarDays className="h-4 w-4 text-muted-foreground" />
-                    {formatDateTime(new Date(rep.period_start), 'date')}
+                    {/* The 24 hours it counts. The date of their start alone was the day before for a reader in New York. */}
+                    {t('CameraReportsPage.period', { from: formatDateTime(new Date(rep.period_start), 'dayTime'), to: formatDateTime(new Date(rep.period_end), 'dayTime') })}
                   </span>
                   <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
                     {t('CameraReportsPage.dailySummary')}
@@ -89,7 +98,7 @@ export default function CameraReportsPage() {
                   <div>
                     <div className="inline-flex items-center gap-1 text-sm font-medium">
                       <Camera className="h-3.5 w-3.5 text-muted-foreground" />
-                      {rep.data.online_cameras ?? 0}/{rep.data.total_cameras ?? 0}
+                      {formatCount(rep.data.online_cameras ?? 0)}/{formatCount(rep.data.total_cameras ?? 0)}
                     </div>
                     <div className="text-[11px] text-muted-foreground">
                       {t('CameraReportsPage.online')}
@@ -98,14 +107,14 @@ export default function CameraReportsPage() {
                   <div>
                     <div className="inline-flex items-center gap-1 text-sm font-medium">
                       <Activity className="h-3.5 w-3.5 text-muted-foreground" />
-                      {rep.data.total_events ?? 0}
+                      {formatCount(rep.data.total_events ?? 0)}
                     </div>
                     <div className="text-[11px] text-muted-foreground">
                       {t('CameraReportsPage.events24h')}
                     </div>
                   </div>
                   <div>
-                    <div className="text-sm font-medium">{rep.data.total_snapshots ?? 0}</div>
+                    <div className="text-sm font-medium">{formatCount(rep.data.total_snapshots ?? 0)}</div>
                     <div className="text-[11px] text-muted-foreground">
                       {t('CameraReportsPage.samples')}
                     </div>
@@ -120,6 +129,7 @@ export default function CameraReportsPage() {
             </Card>
           ))}
         </div>
+        </>
       )}
     </div>
   );

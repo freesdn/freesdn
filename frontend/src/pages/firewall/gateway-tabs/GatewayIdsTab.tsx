@@ -37,6 +37,7 @@ import { flagOn } from '@/lib/vendorFlag';
 import { vendorWord } from './vendorWords';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
 import { DisabledReason } from '@/components/ui/disabled-reason';
+import { DateTimeText } from '@/components/ui/date-time-text';
 
 export type IdsAction = 'start' | 'stop' | 'restart' | 'update-rules';
 
@@ -131,7 +132,7 @@ export function GatewayIdsTab({
 
   const idsAlertColumns: DataTableColumn<any>[] = [
     { id: 'timestamp', header: t('GatewayIdsTab.alertColumns.time'), accessorFn: (r: any) => r.timestamp || r.date || '-', sortable: true, className: 'min-w-32', cell: (r: any) => (
-      <span className="text-xs">{r.timestamp ? formatDateTime(new Date(r.timestamp)) : r.date || '-'}</span>
+      r.timestamp ? <DateTimeText value={new Date(r.timestamp)} className="text-xs" /> : <span className="text-xs">{r.date || '-'}</span>
     )},
     { id: 'severity', phoneLead: true, header: t('GatewayIdsTab.alertColumns.severity'), cell: (r: any) => (
       <Badge variant={r.severity === 'critical' || r.severity === 'high' || r.severity === 1 ? 'destructive' : r.severity === 'medium' || r.severity === 2 ? 'default' : 'secondary'}>

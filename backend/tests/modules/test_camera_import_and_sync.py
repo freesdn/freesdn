@@ -160,6 +160,108 @@ async def test_a_hikvision_camera_is_imported_as_one(monkeypatch: pytest.MonkeyP
     assert camera.rtsp_sub_stream.startswith("rtsp://192.0.2.9:554/Streaming/")
 
 
+# ── E1811: a camera that can be moved is stored as one ───────────────────────
+
+
+def _ptz_answer(*spaces: str) -> str:
+    inside = "".join(f"<{space}><XRange/></{space}>" for space in spaces)
+    return f'<PTZChanelCap xmlns="http://www.hikvision.com/ver20/XMLSchema">{inside}</PTZChanelCap>'
+
+
+@pytest.mark.parametrize(
+    ("answer", "model", "movable", "kind"),
+    [
+        (_ptz_answer("ContinuousPanTiltSpace", "ContinuousZoomSpace"), "DS-2DE4425IW-DE", 1, "ptz"),
+        (_ptz_answer("ContinuousPanTiltSpace", "ContinuousZoomSpace"), "DS-2CD2787G3T", 1, "ip"),
+        (_ptz_answer(), "DS-2CD2183G0-I", 0, "ip"),
+        (httpx.Response(500), "DS-2DE4425IW-DE", 0, "ip"),
+    ],
+    ids=["dome", "motor-lens", "fixed", "not-read"],
+)
+async def test_an_imported_hikvision_camera_says_whether_it_can_be_moved(
+    monkeypatch: pytest.MonkeyPatch, answer: Any, model: str, movable: int, kind: str
+) -> None:
+    """Fails on the old import: only a device type with "ptz" in it did, and a Hikvision
+    dome says "IPDome"."""
+    db = _db()
+    service = NVRDiscoveryService(db)
+    adapter = _hikvision({"/ISAPI/PTZCtrl/channels/1/capabilities": answer})
+    adapter.device_info = {**adapter.device_info, "model": model}
+    _finds(service, adapter, monkeypatch)
+
+    await service.import_standalone_camera(organization_id=uuid4(), site_id=uuid4(), **LOGIN)
+
+    camera = db.add.call_args.args[0]
+    assert camera.has_ptz is bool(movable)
+    assert camera.camera_type == f"{kind}_camera"
+    read = (camera.settings or {}).get("ptz_controls")
+    assert (read is None) == isinstance(answer, httpx.Response)  # else the poll asks again
+    if read is not None:
+        assert read["zoom"] is bool(movable) and read["pan_tilt"] is (kind == "ptz")
+        assert camera.settings["ptz_controls_firmware"] == "V5.6"
+
+
+@pytest.mark.parametrize("movable", [False, True])
+async def test_an_imported_onvif_camera_says_whether_it_can_be_moved(
+    monkeypatch: pytest.MonkeyPatch, movable: bool
+) -> None:
+    db = _db()
+    service = NVRDiscoveryService(db)
+    adapter = _onvif()
+    # Both have a PTZ service: a fixed camera can advertise one too (E1822).
+    adapter._onvif_caps.has_ptz = True
+    named = SimpleNamespace(token="ptz") if movable else None
+    adapter._profiles = [
+        SimpleNamespace(token="p1"),
+        SimpleNamespace(token="p2", PTZConfiguration=named),
+    ]
+    _finds(service, adapter, monkeypatch)
+
+    await service.import_standalone_camera(organization_id=uuid4(), site_id=uuid4(), **LOGIN)
+
+    camera = db.add.call_args.args[0]
+    assert (camera.has_ptz, camera.camera_type) == (
+        movable,
+        "ptz_camera" if movable else "ip_camera",
+    )
+
+
+async def test_a_camera_added_as_a_ptz_camera_is_one(db_session) -> None:
+    """The add dialog sends its type and nothing else: every PTZ request was refused."""
+    from app.models.core import Organization, Site
+    from app.modules.cameras.service import CameraService
+
+    org = Organization(name="ptz", slug=uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(name="s", slug=uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.commit()
+    service = CameraService(db_session)
+    where = {"organization_id": org.id, "site_id": site.id, "ip_address": "192.0.2.9"}
+
+    dome = await service.create_camera({**where, "name": "dome", "camera_type": "ptz_camera"})
+    fixed = await service.create_camera({**where, "name": "fixed", "camera_type": "ip_camera"})
+
+    assert (dome.has_ptz, fixed.has_ptz) == (True, False)
+    fixed = await service.update_camera(fixed.id, {"camera_type": "ptz_camera"})
+    assert fixed.has_ptz is True
+    fixed = await service.update_camera(fixed.id, {"has_ptz": False})
+    assert (fixed.has_ptz, fixed.camera_type) == (False, "ptz_camera")
+    fixed = await service.update_camera(
+        fixed.id, {"camera_type": "ptz_camera", "has_ptz": False}
+    )
+    assert fixed.has_ptz is False
+    # E1821: a client that sends the type again, and a camera that is added switched off.
+    fixed = await service.update_camera(fixed.id, {"camera_type": "ptz_camera", "name": "f2"})
+    assert (fixed.has_ptz, fixed.name) == (False, "f2")
+    off = {**where, "name": "off", "camera_type": "ptz_camera", "has_ptz": False}
+    assert (await service.create_camera(off)).has_ptz is False
+    # A "no" in the request is somebody's word with every type of camera.
+    told = await service.create_camera({**where, "name": "told", "has_ptz": False})
+    assert told.settings == {"ptz_set_by_hand": True}
+
+
 # ── E164: a read that failed is not an answer ────────────────────────────────
 
 

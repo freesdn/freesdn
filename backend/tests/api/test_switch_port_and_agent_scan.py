@@ -59,6 +59,9 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.adapters.base import AdapterResult
+from app.adapters.omada.adapter import OmadaAdapter
+from app.adapters.unifi.adapter import UniFiAdapter
 from app.api.v1.endpoints import switches as sw
 from app.models.devices import DevicePort
 
@@ -69,6 +72,9 @@ def _code(obj) -> str:
     return "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
 
 
+_ADAPTER = OmadaAdapter(host="192.0.2.30", username="u", password="p")
+
+
 def _change(**asked) -> dict:
     """What the endpoint hands the adapter for a request (it runs whole, with its VLANs,
     in test_switch_writes_are_honest.py)."""
@@ -76,7 +82,8 @@ def _change(**asked) -> dict:
         id=uuid4(), port_number=1, is_enabled=True, is_poe_enabled=False, port_metadata={}
     )
     asked.setdefault("security_config", sw.SecurityConfig(enabled=False))
-    return sw._port_change(port, sw.PortUpdateIn(**asked))
+    data = sw.PortUpdateIn(**asked)
+    return sw._port_change(port, data) | sw._port_limits(_ADAPTER, data)
 
 
 # ── 1. port security ─────────────────────────────────────────────
@@ -134,6 +141,118 @@ def test_a_poe_mode_or_power_limit_is_refused(asked: dict) -> None:
     with pytest.raises(HTTPException) as refused:
         _change(poe_config=sw.PoeConfig(enabled=True, **asked))
     assert refused.value.status_code == 501
+
+
+def test_poe_off_is_written_for_a_port_whose_poe_is_not_known() -> None:
+    """E1859: the dialog offers "Off" for it, and the answer was 200 with nothing sent. A
+    whole form still has its "off" for a port without PoE, and that is no change."""
+    off = sw.PoeConfig(enabled=False)
+    assert _change(poe_config=off, changed_fields=["poe_config"]) == {"poe_enabled": False}
+    assert _change(poe_config=off) == {}
+
+
+# ── 2b. isolation and limits, in the one write of a save (E1859) ──
+
+_ALL_OFF = {
+    "broadcast_enabled": False,
+    "multicast_enabled": False,
+    "unknown_unicast_enabled": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("asked", "sent"),
+    [
+        ({"port_isolation": False}, {"port_isolation": False}),
+        # Null is what a page was shown for a value that is not known: unchanged.
+        ({"port_isolation": None, "rate_limit": None, "storm_control": None}, {}),
+        ({"rate_limit": {}, "storm_control": {"confirm_switch_off": True}}, {}),
+        (
+            {
+                "rate_limit": {"ingress_rate": 640, "egress_rate": None},
+                "storm_control": {"broadcast_enabled": None, "broadcast_rate": None},
+            },
+            {"rate_limit": {"ingress_kbps": 640}},
+        ),
+        ({"rate_limit": {"ingress_rate": 640}}, {"rate_limit": {"ingress_kbps": 640}}),
+        (
+            {"rate_limit": {"bandwidth_ctrl_type": 1, "ingress_rate": 640, "egress_rate": 64}},
+            {"rate_limit": {"ingress_kbps": 640, "egress_kbps": 64}},
+        ),
+        (
+            {"rate_limit": {"bandwidth_ctrl_type": 0, "confirm_switch_off": True}},
+            {"rate_limit": None},
+        ),
+        ({"storm_control": {**_ALL_OFF, "confirm_switch_off": True}}, {"storm_control": None}),
+    ],
+)
+def test_isolation_and_limits_go_with_the_other_settings(asked: dict, sent: dict) -> None:
+    assert _change(name="desk 7", **asked) == {"name": "desk 7", **sent}
+
+
+@pytest.mark.parametrize(
+    ("asked", "status"),
+    [
+        ({"rate_limit": {"bandwidth_ctrl_type": 0}}, 409),
+        ({"storm_control": _ALL_OFF}, 409),
+        ({"rate_limit": {"bandwidth_ctrl_type": 1}}, 400),
+        ({"rate_limit": {"bandwidth_ctrl_type": 2, "ingress_rate": 640}}, 400),
+        ({"storm_control": {**_ALL_OFF, "broadcast_enabled": True}}, 501),
+        ({"storm_control": {"broadcast_enabled": False, "confirm_switch_off": True}}, 501),
+    ],
+)
+def test_a_limit_that_is_not_clear_stops_the_whole_change(asked: dict, status: int) -> None:
+    """Nothing of the request goes out: the port keeps its name too."""
+    with pytest.raises(HTTPException) as refused:
+        _change(name="desk 7", **asked)
+    assert refused.value.status_code == status
+    assert "Nothing was sent" in refused.value.detail
+
+
+@pytest.mark.parametrize(
+    ("asked", "config"),
+    [
+        (
+            {"rate_limit": {"bandwidth_ctrl_type": 1, "ingress_rate": 640}},
+            {"bandWidthCtrlType": 1, "bandCtrl": {"ingressRate": 640}},
+        ),
+        (
+            {"storm_control": {**_ALL_OFF, "confirm_switch_off": True}},
+            {"broadcastEnable": False, "multicastEnable": False, "unknownUnicastEnable": False},
+        ),
+    ],
+)
+async def test_the_save_and_the_route_of_one_limit_write_the_same(
+    asked: dict, config: dict, monkeypatch
+) -> None:
+    """One conversion for both: a second one would learn a new firmware's fields alone."""
+    adapter = OmadaAdapter(host="192.0.2.30", username="u", password="p")
+    sent: list[dict] = []
+
+    async def change(_mac: str, _port: int, asked: dict) -> AdapterResult:
+        sent.append(asked)
+        return AdapterResult.ok({})
+
+    monkeypatch.setattr(adapter, "change_switch_port", change)
+    if "rate_limit" in asked:
+        await adapter.set_switch_port_bandwidth("02:00:00:00:02:00", 7, config)
+    else:
+        await adapter.set_switch_port_storm_control("02:00:00:00:02:00", 7, config)
+
+    assert sent == [_change(**asked)]
+
+
+def test_a_vendor_without_these_limits_says_so() -> None:
+    asked = sw.PortUpdateIn(rate_limit={"ingress_rate": 640})
+    with pytest.raises(HTTPException) as refused:
+        sw._port_limits(UniFiAdapter(host="192.0.2.31", username="u", password="p"), asked)
+    assert refused.value.status_code == 501
+    assert "FreeSDN cannot write a rate limit to this controller" in refused.value.detail
+
+
+def test_the_whole_form_of_an_old_page_is_still_known() -> None:
+    """The new fields are in no old page, so they are no part of what tells one."""
+    assert not {"port_isolation", "rate_limit", "storm_control"} & sw._WHOLE_FORM
 
 
 # ── 3. the controls with no mapping ──────────────────────────────

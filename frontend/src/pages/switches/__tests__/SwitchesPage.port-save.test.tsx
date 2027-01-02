@@ -16,9 +16,9 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import SwitchesPage from '../SwitchesPage';
-import { apiPort, fakeSwitchApi, refused, type Routes, type Write } from './fakeSwitchApi';
+import { apiPort, fakeSwitchApi, refused, type Routes } from './fakeSwitchApi';
 
 // A whole page with dialogs: a busy machine needs more than the usual 5 s.
 vi.setConfig({ testTimeout: 20_000 });
@@ -62,13 +62,11 @@ async function answerOff(user: ReturnType<typeof userEvent.setup>, button: 'Swit
   return text;
 }
 
-const config = (writes: Write[]) => writes.filter((w) => w.method === 'PATCH');
-
 describe('port dialog', { timeout: 20_000 }, () => {
   it('sends nothing when nothing was changed', async () => {
     const { writes, user, dialog } = await openPort();
     await user.click(save(dialog));
-    await new Promise((r) => setTimeout(r, 50));
+    await turns();
     expect(writes).toEqual([]);
   });
 
@@ -188,7 +186,7 @@ describe('port dialog', { timeout: 20_000 }, () => {
     await user.type(tagged, '10, 5000');
     expect(await within(dialog).findByText(/“5000” is not a VLAN/)).toBeInTheDocument();
     await user.click(save(dialog));
-    await new Promise((r) => setTimeout(r, 50));
+    await turns();
     expect(writes).toEqual([]);
   });
 
@@ -197,7 +195,50 @@ describe('port dialog', { timeout: 20_000 }, () => {
     expect(within(dialog).queryByRole('textbox', { name: 'Description' })).toBeNull();
   });
 
-  it('turns the port and its PoE off over the routes that read the result back', async () => {
+  it('sends everything of one save in one request, so a port never has half of it', async () => {
+    const { writes, user, dialog, tab } = await openPort(withPort(newPort()));
+    const name = within(dialog).getByRole('textbox', { name: 'Port name' });
+    await user.clear(name);
+    await user.type(name, 'Uplink');
+    await user.click(within(dialog).getByRole('switch', { name: 'Flow control' }));
+    await tab('VLAN');
+    const native = within(dialog).getByRole('spinbutton', { name: 'Native VLAN (PVID)' });
+    await user.clear(native);
+    await user.type(native, '7');
+    await tab('PoE');
+    await user.click(within(dialog).getByRole('switch', { name: 'PoE enabled' }));
+    await tab('Security');
+    await pick(user, dialog, 'Port isolation', 'On');
+    await pick(user, dialog, 'Rate limiting', 'Off');
+    await user.click(save(dialog));
+    await answerOff(user, 'Switch off');
+    await screen.findByText('Port configuration saved');
+    expect(writes).toEqual([{ method: 'PATCH', path: '/switches/sw-1/ports/1', body: {
+      name: 'Uplink', vlan_config: { native_vlan: 7 }, flow_control: true, port_isolation: true,
+      rate_limit: { bandwidth_ctrl_type: 0, confirm_switch_off: true }, poe_config: { enabled: false },
+      changed_fields: ['name', 'vlan_config', 'flow_control', 'port_isolation', 'rate_limit', 'poe_config'],
+    } }]);
+  });
+
+  it('names all that was not saved when that request is refused, and sends all of it again', async () => {
+    let answer = refused(502, 'Controller error');
+    const { writes, user, dialog } = await openPort({ 'PATCH /switches/sw-1/ports/1': () => answer });
+    const name = within(dialog).getByRole('textbox', { name: 'Port name' });
+    await user.clear(name);
+    await user.type(name, 'Uplink');
+    await user.click(within(dialog).getByRole('switch', { name: 'Flow control' }));
+    await user.click(save(dialog));
+    expect(await screen.findByText(/Port name, Flow control: Controller error/)).toBeInTheDocument();
+    expect(screen.queryByText('Port configuration saved')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    answer = { data: apiPort(1) as never };
+    await user.click(save(dialog));
+    await screen.findByText('Port configuration saved');
+    expect(writes).toHaveLength(2);
+    expect(writes[1].body).toEqual(writes[0].body);
+  });
+
+  it('turns the port and its PoE off in the same request, after it asked', async () => {
     const { writes, user, dialog, tab } = await openPort();
     await user.click(within(dialog).getByRole('switch', { name: 'Port enabled' }));
     await tab('PoE');
@@ -205,10 +246,10 @@ describe('port dialog', { timeout: 20_000 }, () => {
     await user.click(save(dialog));
     expect(await answerOff(user, 'Switch off')).toMatch(/Switch these off on Port 1\?.*loses its power.*PoE/);
     await screen.findByText('Port configuration saved');
-    expect(writes).toEqual([
-      { method: 'POST', path: '/switches/sw-1/ports/1/poe', body: { enabled: false, force: true } },
-      { method: 'POST', path: '/switches/sw-1/ports/1/toggle', body: { enabled: false, force: true } },
-    ]);
+    expect(writes).toEqual([{
+      method: 'PATCH', path: '/switches/sw-1/ports/1',
+      body: { poe_config: { enabled: false }, enabled: false, changed_fields: ['poe_config', 'enabled'] },
+    }]);
   });
 
   it('asks before it switches settings off, and says to the server that it is meant', async () => {
@@ -226,13 +267,14 @@ describe('port dialog', { timeout: 20_000 }, () => {
     await user.click(save(dialog));
     await answerOff(user, 'Switch off');
     await screen.findByText('Port configuration saved');
-    expect(writes.map((w) => [w.path.split('/').pop(), w.body])).toEqual([
-      ['flow-control', { enabled: false, confirm_switch_off: true }],
-      ['bandwidth', { bandwidth_ctrl_type: 0, confirm_switch_off: true }],
-      ['storm-control', {
+    expect(writes.map((w) => w.body)).toEqual([{
+      flow_control: false,
+      rate_limit: { bandwidth_ctrl_type: 0, confirm_switch_off: true },
+      storm_control: {
         broadcast_enabled: false, multicast_enabled: false, unknown_unicast_enabled: false, confirm_switch_off: true,
-      }],
-    ]);
+      },
+      changed_fields: ['flow_control', 'rate_limit', 'storm_control'],
+    }]);
   });
 
   it('does not ask when something is switched on, and sends no confirmation with it', async () => {
@@ -240,10 +282,10 @@ describe('port dialog', { timeout: 20_000 }, () => {
     await user.click(within(dialog).getByRole('switch', { name: 'Flow control' }));
     await user.click(save(dialog));
     await screen.findByText('Port configuration saved');
-    expect(writes.map((w) => w.body)).toEqual([{ enabled: true }]);
+    expect(writes.map((w) => w.body)).toEqual([{ flow_control: true, changed_fields: ['flow_control'] }]);
   });
 
-  it('sends a rate limit only when it limits something a switch can hold', async () => {
+  it('sends a rate limit only when it limits something a switch can hold, and 0 for the way without one', async () => {
     const { writes, user, dialog, tab } = await openPort();
     await tab('Security');
     await pick(user, dialog, 'Rate limiting', 'On');
@@ -255,7 +297,9 @@ describe('port dialog', { timeout: 20_000 }, () => {
     await user.clear(ingress);
     await user.type(ingress, '640');
     await user.click(save(dialog));
-    await waitFor(() => expect(writes.map((w) => w.body)).toEqual([{ bandwidth_ctrl_type: 1, ingress_rate: 640 }]));
+    await waitFor(() => expect(writes.map((w) => w.body)).toEqual([
+      { rate_limit: { bandwidth_ctrl_type: 1, ingress_rate: 640, egress_rate: 0 }, changed_fields: ['rate_limit'] },
+    ]));
   });
 
   it('sends isolation when it is turned off', async () => {
@@ -264,33 +308,7 @@ describe('port dialog', { timeout: 20_000 }, () => {
     await pick(user, dialog, 'Port isolation', 'Off');
     await user.click(save(dialog));
     await waitFor(() => expect(writes).toEqual([
-      { method: 'POST', path: '/switches/sw-1/ports/1/isolation', body: { enabled: false } },
-    ]));
-  });
-
-  it('names what was refused, keeps the dialog open and sends only that again', async () => {
-    let answer = refused(502, 'Controller error');
-    const { writes, user, dialog, tab } = await openPort({
-      'POST /switches/sw-1/ports/1/flow-control': { data: { success: false, enabled: true } },
-      'POST /switches/sw-1/ports/1/isolation': () => answer,
-    });
-    const name = within(dialog).getByRole('textbox', { name: 'Port name' });
-    await user.clear(name);
-    await user.type(name, 'Uplink');
-    await user.click(within(dialog).getByRole('switch', { name: 'Flow control' }));
-    await tab('Security');
-    await pick(user, dialog, 'Port isolation', 'On');
-    await user.click(save(dialog));
-    expect(await screen.findByText(/Flow control: .*Port isolation: Controller error/)).toBeInTheDocument();
-    expect(screen.queryByText('Port configuration saved')).toBeNull();
-    expect(config(writes)).toHaveLength(1);
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    answer = { data: { success: true } };
-    writes.length = 0;
-    await user.click(save(dialog));
-    await waitFor(() => expect(writes.map((w) => w.path)).toEqual([
-      '/switches/sw-1/ports/1/flow-control', '/switches/sw-1/ports/1/isolation',
+      { method: 'PATCH', path: '/switches/sw-1/ports/1', body: { port_isolation: false, changed_fields: ['port_isolation'] } },
     ]));
   });
 });

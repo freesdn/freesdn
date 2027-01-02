@@ -22,17 +22,22 @@ export function ClusterOperationDialog({ controllerId, intent, onClose, onTracke
   const client = useQueryClient();
   const readOnly = useUIStore((s) => s.readOnlyMode);
   const [frozen] = useState(() => ({ controllerId, intent: structuredClone(intent), request_id: newHypervisorRequestId() }));
-  const [confirmation, setConfirmation] = useState('');
+  const [typed, setTyped] = useState({ text: '', digest: '' });
   const changed = controllerId !== frozen.controllerId || JSON.stringify(intent) !== JSON.stringify(frozen.intent);
   const review = useQuery({
     queryKey: ['hypervisor', 'cluster-review', frozen.request_id],
     queryFn: () => hypervisorApi.reviewClusterOperation(frozen.controllerId, frozen.intent.action, frozen.intent.target,
       frozen.intent.action === 'ha.resource.create' ? frozen.intent.options.group : ''),
-    retry: false, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    // Never read again by itself, not even with everything else on the page once the server is back after a restart.
+    retry: false, staleTime: 'static', refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
   const reviewed = review.data?.data;
   const valid = reviewed && /^[0-9a-f]{64}$/.test(reviewed.expected_digest)
     && reviewed.snapshot.action === frozen.intent.action && reviewed.snapshot.target === frozen.intent.target;
+  // A typed name confirms the review it was typed under, and no other.
+  const digest = valid ? reviewed.expected_digest : '';
+  const reviewChanged = !!typed.text && typed.digest !== digest;
+  const confirmation = reviewChanged ? '' : typed.text;
   const mutation = useMutation({
     retry: false,
     mutationFn: () => {
@@ -76,8 +81,9 @@ export function ClusterOperationDialog({ controllerId, intent, onClose, onTracke
       </div>}
       {'options' in frozen.intent && <div><h3 className="text-sm font-semibold">{t('ClusterOperationDialog.options')}</h3><pre className="text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(frozen.intent.options, null, 2)}</pre></div>}
       <p className="font-mono text-xs wrap-anywhere">{frozen.controllerId} · {frozen.request_id}</p>
-      <div><Label htmlFor="cluster-confirm">{t('ClusterOperationDialog.confirm', { target: frozen.intent.target })}</Label><Input id="cluster-confirm" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={mutation.isPending || !!mutation.data} autoComplete="off" /></div>
+      <div><Label htmlFor="cluster-confirm">{t('ClusterOperationDialog.confirm', { target: frozen.intent.target })}</Label><Input id="cluster-confirm" value={confirmation} onChange={(e) => setTyped({ text: e.target.value, digest })} disabled={!valid || mutation.isPending || !!mutation.data} autoComplete="off" /></div>
       {changed && <p role="alert">{t('ClusterOperationDialog.changed')}</p>}
+      {reviewChanged && valid && <p role="alert">{t('ClusterOperationDialog.reviewChanged')}</p>}
       {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
       {mutation.isError && <p role="alert">{t('ClusterOperationDialog.retry')}</p>}
       {/* A refusal says why as the server put it, a missing Proxmox privilege among them. */}

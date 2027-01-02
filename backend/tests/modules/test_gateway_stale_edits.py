@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""An edit made from a row the firewall has changed since is refused (owner decision D5).
+"""An edit made from a row the firewall has changed since is refused (project decision D5).
 
 An edit dialog sent what it read, and apply wrote it whatever the device held by then, so a
 change made on the firewall in between was overwritten (a port forward edit sends the whole

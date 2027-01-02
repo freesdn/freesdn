@@ -564,6 +564,26 @@
     outline: 2px solid hsl(var(--ring));
     outline-offset: 2px;
   }
+  /*
+    A part that scrolls and holds nothing to press is a stop by itself in Chrome and Edge, without any mark in the code.
+    The browser's own line around it is black, on dark not to be seen. Drawn inside: the part around it often cuts off
+    what stands out.
+  */
+  :where(
+      :not(a, button, summary, select, input, textarea, iframe, audio, video, [tabindex], [contenteditable])
+    ):focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: -2px;
+  }
+  /* The sample text of a field without a colour of its own was half as strong as its text: too pale on light. */
+  ::placeholder {
+    color: hsl(var(--muted-foreground));
+    opacity: 1;
+  }
+  /* The place of something that went away holds the focus for a moment (useFocusInPlace): nothing there to press. */
+  [data-focus-place]:focus-visible {
+    outline: none;
+  }
 
   /*
     Tailwind CSS v4 removed cursor: pointer from interactive elements.
@@ -579,6 +599,12 @@
   [type="submit"]:not(:disabled),
   [type="reset"]:not(:disabled) {
     cursor: pointer;
+  }
+
+  /* The top bar stays over the page: a field further up that got the focus lay under it. The same below, in the demo. */
+  html {
+    scroll-padding-top: 5rem;
+    scroll-padding-bottom: calc(var(--demo-banner, 0px) + 0.5rem);
   }
 
   body {
@@ -1102,14 +1128,15 @@
   z-index: 1;
   background-color: var(--surface, hsl(var(--background)));
 }
-/* A field or button that takes the focus is scrolled into view, and the pinned column covered it there. */
-[data-x-overflow] > table:has(.ui-actions-col) > tbody > tr > td:not(.ui-actions-col) :is(a[href], button, input, select, textarea),
-[data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr > td:not(:last-child) :is(a[href], button, input, select, textarea) {
-  scroll-margin-right: 7rem;
-}
 /* The edge is drawn by a pseudo-element: these tables collapse their borders, and a cell in a collapsed-border table
    paints no box-shadow, so the old shadow never showed. A border-coloured line, and a soft shade over the rows that
-   pass under the column. */
+   pass under the column. On white the dark theme's shade read as a grey band, so light has a fainter one. */
+[data-x-overflow] {
+  --pinned-shade: rgb(0 0 0 / 0.06);
+}
+.dark [data-x-overflow] {
+  --pinned-shade: rgb(0 0 0 / 0.18);
+}
 [data-x-overflow] > table > :is(thead, tbody) > tr > .ui-actions-col::before,
 [data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > :is(thead, tbody) > tr > :is(th, td):last-child::before {
   content: '';
@@ -1118,7 +1145,7 @@
   left: -8px;
   width: 8px;
   border-right: 1px solid var(--color-border);
-  background: linear-gradient(to left, rgb(0 0 0 / 0.18), transparent);
+  background: linear-gradient(to left, var(--pinned-shade), transparent);
   pointer-events: none;
 }
 [data-x-overflow] > table > tbody > tr:hover > .ui-actions-col,
@@ -1149,12 +1176,13 @@
     > svg {
     margin: 0;
   }
-  /* Three buttons and more still took half of the phone: Fabric's five cut every connection's name. Two in a row. */
+  /* Three buttons and more still took half of the phone: Fabric's five cut every connection's name. Two in a row,
+     unless the row stacks them itself (/backups), which is narrower still. */
   :is(
       [data-x-overflow] > table > tbody > tr > .ui-actions-col,
       [data-x-overflow] > .ui-table:has(> tbody > tr > td:last-child :is(button, a[href])) > tbody > tr > td:last-child
     )
-    > div:has(> :nth-child(3)) {
+    > div:has(> :nth-child(3)):not([class*='flex-col']) {
     flex-wrap: wrap;
     width: min-content;
     min-width: 5rem;
@@ -1181,6 +1209,14 @@
 
 /* Forced colours (Windows High Contrast): the browser drops backgrounds and box-shadows, so state shown only by a
    background or a ring disappeared. Each rule below puts that state back in system colours. */
+/* The chart library writes its axis texts in a fixed grey: too dark on dark. */
+.recharts-cartesian-axis-tick-value,
+.recharts-polar-angle-axis-tick-value,
+.recharts-polar-radius-axis-tick-value,
+.recharts-cartesian-axis .recharts-label {
+  fill: hsl(var(--muted-foreground));
+}
+
 @media (forced-colors: active) {
   /* Focus rings are box-shadows (ring-*) next to outline-none: no focus was visible at all. */
   :focus-visible {

@@ -746,7 +746,7 @@ async def test_a_change_that_is_stopped_says_that_nobody_checked_the_user(
 async def test_an_extension_with_an_emergency_caller_id_stays(
     desk, db_session, staged, unread
 ) -> None:
-    """E587, review, owner rule: a delete takes the emergency caller ID with it. Second
+    """E587, review, project rule: a delete takes the emergency caller ID with it. Second
     review: when the read failed the answer was a 502 that did not say nothing was sent."""
     if unread:
         desk.box.errors["fetchExtension"] = "Internal server error"

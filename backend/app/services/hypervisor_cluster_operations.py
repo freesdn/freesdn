@@ -3,7 +3,7 @@
 """Reviewed node power and HA configuration changes with durable write claims.
 
 The provider exposes no task IDs or atomic review-digest preconditions for these
-commands. Node power completion is observed for a bounded window (owner decision
+commands. Node power completion is observed for a bounded window (project decision
 2026-12-08): a reboot is done when the node answers again with a boot time after the
 apply, a shutdown when the cluster the controller talks to reports the node offline.
 A shutdown nobody else can report (a single node, or the node the controller talks
@@ -63,7 +63,7 @@ ACTIONS = {
 FEATURES = {feature for feature, _ in ACTIONS.values()}
 NODE_POWER_FEATURES = frozenset({"proxmox.node.reboot", "proxmox.node.shutdown"})
 # How long a node reboot or shutdown is watched before the row is left for the operator
-# ("about 10-15 minutes", owner decision 2026-12-08). A nested lab node reboots in ~2.
+# ("about 10-15 minutes", project decision 2026-12-08). A nested lab node reboots in ~2.
 NODE_POWER_WINDOW = timedelta(minutes=15)
 # A shutdown that no other node can report, and the row detail that says so.
 NODE_POWER_MANUAL = {

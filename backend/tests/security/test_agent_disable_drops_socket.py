@@ -9,6 +9,7 @@ loop rechecks the agent's access as a second guard.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -244,8 +245,8 @@ class _RefusedSocket:
     async def accept(self) -> None:
         return None
 
-    async def receive_json(self) -> dict[str, str]:
-        return {"agent_key": "not-the-key", "site_id": str(uuid4())}
+    async def receive_text(self) -> str:
+        return json.dumps({"agent_key": "not-the-key", "site_id": str(uuid4())})
 
     async def send_json(self, _data: Any) -> None:
         return None

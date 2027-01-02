@@ -15,8 +15,10 @@ Domains exposed v1:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
 from typing import Any, ClassVar
 
 from app.adapters.apply_context import FORCE_DOES_NOT_LIFT_READ_ONLY, read_only_refuses_write
@@ -35,8 +37,11 @@ from app.adapters.exceptions import (
     AdapterReadOnlyError,
     AdapterRefusedError,
 )
-from app.adapters.truenas.client import TrueNASClient
-from app.adapters.truenas.constants import POOL_CREATE_TIMEOUT_SEC
+from app.adapters.truenas.client import TrueNASAPIError, TrueNASClient, TrueNASLoginLimitError
+from app.adapters.truenas.constants import (
+    LOGIN_RETRY_PAUSE_SEC,
+    POOL_CREATE_TIMEOUT_SEC,
+)
 from app.adapters.truenas.models import (
     Dataset,
     Disk,
@@ -199,6 +204,10 @@ class TrueNASAdapter(BaseAdapter):
             "verify_ssl": kwargs.get("verify_ssl", True),
             "timeout": kwargs.get("timeout"),
         }
+        #: How long ``connect`` asks again while TrueNAS takes no more logins this minute, in
+        #: seconds. Only a backup in a worker's task waits (``services/backup.py``): a page is
+        #: told at once, and a poll holds the appliance's turn, which others wait for.
+        self.login_patience = 0.0
         # Populated on connect(); tests may inject a mock here directly.
         self._api: Any = None
         self._transport: str | None = None
@@ -208,6 +217,22 @@ class TrueNASAdapter(BaseAdapter):
     # ------------------------------------------------------------------
 
     async def _open_transport(self) -> Any:
+        """``_open_one_transport``, asked again while TrueNAS takes no more logins.
+
+        Each step of a backup logs in anew, so the seventh one of the same minute failed,
+        and a schedule tried it again on its next day only (E1877).
+        """
+        until = time.monotonic() + self.login_patience
+        while True:
+            try:
+                return await self._open_one_transport()
+            except TrueNASLoginLimitError:
+                if time.monotonic() + LOGIN_RETRY_PAUSE_SEC > until:
+                    raise
+                logger.info("TrueNAS takes no more logins this minute; asking again")
+                await asyncio.sleep(LOGIN_RETRY_PAUSE_SEC)
+
+    async def _open_one_transport(self) -> Any:
         """Pick the live transport: modern WS JSON-RPC, REST fallback.
 
         TrueNAS 25.04+ / 26.0 only expose the JSON-RPC-over-WebSocket
@@ -548,7 +573,10 @@ class TrueNASAdapter(BaseAdapter):
         state = str(status.get("state") or "").upper()
         if state != "SUCCESS":
             err = status.get("error") or status.get("exception") or state
-            raise AdapterError(f"TrueNAS upload job {job_id} did not succeed: {err}")
+            raise TrueNASAPIError(
+                f"TrueNAS upload job {job_id} did not succeed: {err}",
+                reason=str(status.get("error") or f"the upload ended {state}"),
+            )
         return {"job_id": job_id, "path": dest, "size": len(blob), "state": state}
 
     # ------------------------------------------------------------------
@@ -661,7 +689,6 @@ class TrueNASAdapter(BaseAdapter):
         """
         api = self._require_ws()
         child = self._backup_child_name(base_dataset_path, backup_id)
-        from app.adapters.truenas.client import TrueNASAPIError
 
         try:
             await api.create_dataset(child, comments="FreeSDN backup")
@@ -857,7 +884,10 @@ class TrueNASAdapter(BaseAdapter):
         job = await api.job_wait(job_id, timeout=POOL_CREATE_TIMEOUT_SEC)
         state = str(job.get("state", "")).upper()
         if state != "SUCCESS":
-            raise AdapterError(f"TrueNAS pool {name} create ended {state}: {job.get('error')}")
+            raise TrueNASAPIError(
+                f"TrueNAS pool {name} create ended {state}: {job.get('error')}",
+                reason=str(job.get("error") or f"making the pool ended {state}"),
+            )
         made = job.get("result") if isinstance(job.get("result"), dict) else {}
         return {
             "pool": made.get("name") or name,

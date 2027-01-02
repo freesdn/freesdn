@@ -19,7 +19,7 @@ function boxesOf(el: Element, stop: Element): Element[] {
  * The heading that names `table`: the nearest heading above it whose boxes (card, section, tab panel, dialog) all
  * hold the table too, so a banner card's title above a table never names it. Null when there is none.
  */
-export function headingFor(table: HTMLElement): HTMLElement | null {
+export function headingFor(table: Element): HTMLElement | null {
   const region = table.closest(DIALOG) ?? table.closest('main') ?? table.ownerDocument.body;
   let found: HTMLElement | null = null;
   for (const h of region.querySelectorAll<HTMLElement>(HEADINGS)) {
@@ -31,9 +31,9 @@ export function headingFor(table: HTMLElement): HTMLElement | null {
   return found;
 }
 
-/** Name every unnamed table under `root` after its heading; a table that already has a name keeps it. */
+/** Name every unnamed table and chart under `root` after its heading; one that already has a name keeps it. */
 export function nameTables(root: ParentNode): void {
-  for (const table of root.querySelectorAll<HTMLTableElement>('table')) {
+  for (const table of root.querySelectorAll('table, svg[role="application"]')) {
     const ours = table.hasAttribute(MARK);
     if (!ours && (table.hasAttribute('aria-label') || table.hasAttribute('aria-labelledby') || table.querySelector(':scope > caption'))) {
       continue;
@@ -57,7 +57,8 @@ export function nameTables(root: ParentNode): void {
  *
  * A screen reader's table list read "table, table, table" on 28 pages: only DataTable named its table, while the
  * shared Table and plain tables under a card title ("Site Ranking", "HA Resources", "Report archive") had no name.
- * Watches the whole document, so tables in tabs and dialogs that open later are named too.
+ * Watches the whole document, so tables in tabs and dialogs that open later are named too. A chart that takes the
+ * keyboard focus (the arrow keys go along its points) had no name either: "application".
  */
 export function useTableNames(): void {
   useEffect(() => {

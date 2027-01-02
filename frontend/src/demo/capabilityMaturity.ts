@@ -62,10 +62,10 @@ export const demoCapabilityMaturity: CapabilityMaturityMap = {
       "Door/credential management works; physical door CONTROL refuses with 501 until a real door-controller adapter is added. Ships disabled by default.",
   },
   storage: {
-    maturity: "experimental",
+    maturity: "beta",
     title: "Storage (TrueNAS)",
     notes:
-      "Every read is recorded on a real appliance (lab TrueNAS Community Edition 25.10.8): pools, datasets, snapshots, disks (and which are free for a new pool), SMART, alerts and data-protection coverage. Every write FreeSDN offers is recorded there and was run end to end through FreeSDN (staged, applied, read back on the appliance): pool create (stripe, mirror, RAIDZ1 to 3, from free disks only), dataset create, snapshot create and delete, and scrub. The backup destination is validated live end to end: save, restore, verify and PRUNE. The middleware has no file-delete on any version, so each backup is its own child dataset and retention destroys the dataset. Pool delete, dataset delete and snapshot rollback stay withheld pending a confirmation flow that names what they destroy.",
+      "Every read is recorded on a real appliance (lab TrueNAS Community Edition 25.10.8): pools, datasets, snapshots, disks (and which are free for a new pool), SMART, alerts and data-protection coverage. Every write FreeSDN offers is recorded there and was run end to end through FreeSDN (staged, applied, read back on the appliance): pool create (stripe, mirror, RAIDZ1 to 3, from free disks only), dataset create, snapshot create and delete, and scrub. The backup destination is validated live end to end: save, restore, verify and PRUNE. The middleware has no file-delete on any version, so each backup is its own child dataset and retention destroys the dataset. Pool delete, dataset delete and snapshot rollback stay withheld pending a confirmation flow that names what they destroy. Not yet covered: pool and dataset changes on physical disks (the lab appliance is a virtual machine) and on other versions, where only snapshots and the backup destination were checked, by hand on 26.0.",
   },
   vpn: {
     maturity: "experimental",

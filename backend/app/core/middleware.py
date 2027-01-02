@@ -28,6 +28,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from app.core.audit_context import AuditContextMiddleware
+from app.core.known_caller import BEFORE_SIGN_IN, FIRST_PART_WITHIN_SECONDS, is_known
 from app.core.logging import request_id_var
 from app.core.url_secrets import reply_text
 
@@ -63,7 +64,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
     are NOT exempt and must carry a CSRF token.
     """
 
-    # Literal path prefixes that are always exempt. Kept narrow —
+    # These paths and what is below them are always exempt. Kept narrow:
     # everything else must be an exact match in _CSRF_EXEMPT_PATHS.
     _EXEMPT_PREFIX_WHITELIST = (
         "/health",
@@ -176,7 +177,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                 )
             return await call_next(request)
         # A tiny whitelist of legitimate prefix matches (health, WS upgrade).
-        if any(path.startswith(p) for p in self._EXEMPT_PREFIX_WHITELIST):
+        if any(path == p or path.startswith(f"{p}/") for p in self._EXEMPT_PREFIX_WHITELIST):
             return await call_next(request)
 
         # Skip CSRF only if X-API-Key is present AND no session cookie is
@@ -204,6 +205,14 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             for method, route in self._AGENT_KEY_ROUTES
         ):
             return await call_next(request)
+
+        # Nor has the sender of a plugin's signed call, which shows its signature and nothing
+        # else: it was refused here, before anybody looked at that (E1940).
+        if not has_cookie:
+            from app.plugins.loader import plugin_loader
+
+            if plugin_loader.plugin_with_public_route(path, request.method):
+                return await call_next(request)
 
         # For cookie-based auth: enforce CSRF
         csrf_cookie = request.cookies.get("freesdn_csrf")
@@ -560,22 +569,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         token = request.cookies.get(ACCESS_COOKIE)
         if not token:
             return None
-        try:
-            import jwt
+        from app.core.security import read_token
 
-            from app.core.config import settings
-
-            payload = jwt.decode(
-                token,
-                settings.jwt_signing_key,
-                algorithms=[settings.ALGORITHM],
-                options={"require": ["exp", "iat", "sub"]},
-                audience="freesdn-api",
-                issuer="freesdn",
-            )
-        except Exception:
-            return None
-        if payload.get("type") != "access":
+        payload = read_token(token)
+        if payload is None or payload.get("type") != "access":
             return None
         sub = payload.get("sub")
         return str(sub) if sub else None
@@ -1258,34 +1255,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
 # ===========================================
 
 
-# Routes that legitimately accept a large body. The global cap below is sized
-# for JSON control-plane writes; these are file uploads whose handlers enforce
-# their own, precise limit (64 MB vault restore, 50 MB config import, 4 GB ISO,
-# firmware/plugin/agent artifacts). Before this list existed the 1 MB global cap
-# silently won over every one of them, so `/setup/restore` -- the first-install
-# .fsdnvault rebuild -- 413'd on any vault over 1 MB, at exactly the moment an
-# operator has lost their instance and has no other copy.
-#
-# These are PREFIXES matched against request.url.path. They raise the ceiling
-# only; each handler still enforces its own limit, so this stays a backstop
-# rather than an exemption. Keep it in sync when a new upload route lands.
-_LARGE_BODY_PATH_PREFIXES: tuple[str, ...] = (
-    "/api/v1/setup/restore",  # .fsdnvault first-install restore (handler: 64 MB)
-    "/api/v1/backups/import",  # .fsdn config import (handler: MAX_CONFIG_IMPORT_BYTES, 50 MB)
-    "/api/v1/firmware/upload",  # vendor firmware image
-    "/api/v1/plugins/install",  # plugin package
-    "/api/v1/plugins/",  # covers /{plugin_id}/upgrade
-    "/api/v1/agents/releases",  # signed agent release artifacts
-    "/api/v1/data/imports",  # bulk data import + validate
-    "/api/v1/hypervisor/",  # Proxmox ISO upload (handler: 4 GB, chunked)
-    "/api/v1/cameras/",  # recording export
-)
-
-# Ceiling for the routes above. Deliberately generous: the streaming counter
-# never buffers, so this only bounds pathological uploads, and the handler's own
-# check is what produces a precise, user-facing error.
-_LARGE_BODY_MAX_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB
-
+_MB = 1024 * 1024
 
 # Only the operation's actual upload action receives this separate wire bound.
 # JSON commands/status and similarly named paths keep the control-plane ceiling.
@@ -1294,18 +1264,45 @@ _RELEASE_OPERATION_UPLOAD_PATH = re.compile(
     r"/api/v1/agents/release-operations/"
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/upload/?\Z"
 )
-_RELEASE_OPERATION_UPLOAD_MAX_BYTES = 500 * 1024 * 1024 + 300 * 1024 + 65536
+_RELEASE_OPERATION_UPLOAD_MAX_BYTES = 500 * _MB + 300 * 1024 + 65536
 
-# A Proxmox ISO or template upload (release gate 20): its file may be 4 GiB, the
-# handler's limit, so its body may be that plus the multipart framing and form fields.
-_STORAGE_UPLOAD_PATH = re.compile(
-    r"/api/v1/hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload/?\Z"
+# What else may be larger than a control-plane write: these calls, by method and whole path.
+# It was a list of prefixes for every method. FastAPI reads the JSON body of a route before
+# it asks who sends it, so any other route under one of them held gigabytes of a stranger in
+# memory (E1913). A web server compares a shortened address and hands on the one that was
+# written, so ours compare that one, and this does it again for any other in front of the
+# API: as the router does. A call that is not listed keeps the general limit.
+#
+# Each upload checks its caller before it reads its form (``core/upload_form.py``), has the
+# limit of its file there, and answers with it. Here is that limit with room for the form.
+_LARGE_BODIES: tuple[tuple[re.Pattern[str], int], ...] = tuple(
+    (re.compile(rf"/api/v1/{path}/?\Z"), limit)
+    for path, limit in (
+        (r"setup/restore", 201 * _MB),
+        (r"firmware/upload", 501 * _MB),
+        (r"backups/import", 51 * _MB),
+        (r"data/imports(/validate)?", 51 * _MB),
+        (r"plugins/(install|[^/]+/upgrade)", 51 * _MB),
+        # The UI takes an ISO of 4 GiB, the limit of its route (release gate 20).
+        (r"hypervisor/controllers/[^/]+/nodes/[^/]+/storage/[^/]+/upload", 4097 * _MB),
+        # No upload: JSON with a file of up to 1 MB, of which a character can take six bytes.
+        (r"hypervisor/controllers/[^/]+/nodes/[^/]+/qemu/[^/]+/agent/file-write", 7 * _MB),
+    )
 )
-_STORAGE_UPLOAD_MAX_BYTES = 4 * 1024 * 1024 * 1024 + 1024 * 1024
+
+
+def _largest_body(method: str, path: str, otherwise: int) -> int:
+    """How many bytes the body of this call may have."""
+    if method != "POST":
+        return otherwise
+    if _RELEASE_OPERATION_UPLOAD_PATH.fullmatch(path):
+        return _RELEASE_OPERATION_UPLOAD_MAX_BYTES
+    return next((limit for call, limit in _LARGE_BODIES if call.fullmatch(path)), otherwise)
 
 
 class _RequestBodyTooLarge(Exception):
-    """An overflow is a failed receive, never a normal end of the request."""
+    """An overflow, or a body that does not come, is a failed receive, never a normal end of
+    the request."""
 
 
 def _only_body_limit_errors(error: BaseException) -> bool:
@@ -1337,6 +1334,15 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
 
     1 MB is generous for any single Omada config op; the typical
     payload is < 4 KB.
+
+    That is for a caller with a credential of ours. Anybody else has
+    ``BEFORE_SIGN_IN``, on every route: FastAPI reads a JSON body before it
+    asks who sends it, and parsed it takes many times its size (E1935). The
+    uploads of ``_LARGE_BODIES`` are not asked here: each checks its caller
+    before it reads anything.
+
+    A body whose first ``BEFORE_SIGN_IN`` bytes do not come in time ends its request too
+    (E1939).
     """
 
     def __init__(self, app: ASGIApp, max_bytes: int = 1_048_576) -> None:
@@ -1346,28 +1352,42 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):  # type: ignore[override]
         # Upload routes carry their own (larger, precise) limit; the global cap
         # is sized for JSON control-plane writes and would otherwise win.
-        path = request.url.path
-        if request.method == "POST" and _RELEASE_OPERATION_UPLOAD_PATH.fullmatch(path):
-            max_bytes = _RELEASE_OPERATION_UPLOAD_MAX_BYTES
-        elif request.method == "POST" and _STORAGE_UPLOAD_PATH.fullmatch(path):
-            max_bytes = _STORAGE_UPLOAD_MAX_BYTES
-        elif path.startswith(_LARGE_BODY_PATH_PREFIXES):
-            max_bytes = _LARGE_BODY_MAX_BYTES
-        else:
-            max_bytes = self.max_bytes
+        listed = _largest_body(request.method, request.scope["path"], 0)
+        max_bytes = listed or self.max_bytes
+        known = bool(listed)
+
+        async def refusal(size: int) -> JSONResponse | None:
+            """Why a body of this size is not taken from this caller, or ``None``."""
+            nonlocal known
+            if size > max_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": (f"request body exceeds {max_bytes}-byte limit")},
+                )
+            if size <= BEFORE_SIGN_IN or known:
+                return None
+            known = await is_known(request)
+            if known:
+                return None
+            # 401, as the route would say: a page whose session has just ended renews it
+            # and sends the change again.
+            message = f"Sign in first. A request of more than {BEFORE_SIGN_IN // 1024} KB needs it."
+            return JSONResponse(
+                status_code=401,
+                content={"error": {"code": 401, "message": message}},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
         # 1. Fast path: reject an oversize *declared* Content-Length up front.
         cl = request.headers.get("content-length")
         if cl is not None:
             try:
-                if int(cl) > max_bytes:
-                    return JSONResponse(
-                        status_code=413,
-                        content={"detail": (f"request body exceeds {max_bytes}-byte limit")},
-                    )
+                declared = int(cl)
             except ValueError:
                 # Bad header — let the framework reject it normally.
-                pass
+                declared = 0
+            if refused := await refusal(declared):
+                return refused
 
         # 2. Streaming guard: wrap ``receive`` to count actual body bytes so a
         # chunked / Content-Length-less request can't slip past the cap. We
@@ -1381,16 +1401,42 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
         # consumption — means every actual body chunk is counted as it
         # arrives, with no full-body buffering.
         original_receive = request.receive
-        state = {"total": 0, "exceeded": False}
+        total = 0
+        overflow: JSONResponse | None = None
+        waited, ended = 0.0, False
+
+        async def next_message() -> Any:
+            """The next part, waited for as long as the first part may still take."""
+            nonlocal waited, overflow
+            if ended or total > BEFORE_SIGN_IN:
+                return await original_receive()
+            since = time.monotonic()
+            try:
+                async with asyncio.timeout(FIRST_PART_WITHIN_SECONDS - waited) as limit:
+                    return await original_receive()
+            except TimeoutError:
+                if not limit.expired():
+                    raise
+                message = "The request did not arrive in time. Send it again."
+                overflow = JSONResponse(
+                    status_code=408,
+                    content={"error": {"code": 408, "message": message}},
+                    headers={"Connection": "close"},
+                )
+                raise _RequestBodyTooLarge("The request body did not arrive") from None
+            finally:
+                waited += time.monotonic() - since
 
         async def limited_receive() -> Any:
-            if state["exceeded"]:
+            nonlocal total, overflow, ended
+            if overflow is not None:
                 raise _RequestBodyTooLarge("Request body limit exceeded")
-            message = await original_receive()
+            message = await next_message()
+            ended = not message.get("more_body", False)
             if message.get("type") == "http.request":
-                state["total"] += len(message.get("body", b"") or b"")
-                if state["total"] > max_bytes:
-                    state["exceeded"] = True
+                total += len(message.get("body", b"") or b"")
+                overflow = await refusal(total)
+                if overflow is not None:
                     # Do not deliver the overflowing chunk, forge completion
                     # or accept another receive after the failure.
                     raise _RequestBodyTooLarge("Request body limit exceeded")
@@ -1403,18 +1449,10 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
         except Exception as error:
             # AnyIO may wrap receive failures. Never suppress cancellation or
             # an unrelated/mixed failure merely because overflow also occurred.
-            if not state["exceeded"] or not _only_body_limit_errors(error):
+            if overflow is None or not _only_body_limit_errors(error):
                 raise
-            return JSONResponse(
-                status_code=413,
-                content={"detail": (f"request body exceeds {max_bytes}-byte limit")},
-            )
-        if state["exceeded"]:
-            return JSONResponse(
-                status_code=413,
-                content={"detail": (f"request body exceeds {max_bytes}-byte limit")},
-            )
-        return response
+            return overflow
+        return response if overflow is None else overflow
 
 
 # Bumped whenever routes are added to a RUNNING app, which today means plugin
@@ -1538,11 +1576,13 @@ class TrailingSlashNormalizeMiddleware(BaseHTTPMiddleware):
         if path in slash_paths or path in no_slash_paths:
             return await call_next(request)
 
-        # No exact match — try the slash-flipped variant.
+        # No exact match: try the slash-flipped variant. The signature of a plugin's call is
+        # over the address that was sent, so that one is kept beside it (E1944).
         if path.endswith("/"):
             stripped = path.rstrip("/") or "/"
             if stripped in no_slash_paths:
                 request.scope["path"] = stripped
+                request.scope["freesdn.path_sent"] = path
                 if "raw_path" in request.scope:
                     raw = request.scope["raw_path"] or b""
                     if raw.endswith(b"/") and len(raw) > 1:
@@ -1551,6 +1591,7 @@ class TrailingSlashNormalizeMiddleware(BaseHTTPMiddleware):
             added = path + "/"
             if added in slash_paths:
                 request.scope["path"] = added
+                request.scope["freesdn.path_sent"] = path
                 if "raw_path" in request.scope:
                     raw = request.scope["raw_path"] or b""
                     if not raw.endswith(b"/"):

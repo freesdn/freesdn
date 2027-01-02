@@ -101,12 +101,10 @@ async def test_queued_imports_same_filename_keep_immutable_distinct_sources(
 async def test_preview_failure_removes_only_its_own_file(
     monkeypatch, tmp_path, upload_context, failure
 ):
-    from app.core import security_utils
-
     unrelated = tmp_path / "uploads" / "queued.upload"
     write_private(unrelated, b"keep")
     if failure == "oversize":
-        monkeypatch.setattr(security_utils, "MAX_CONFIG_IMPORT_BYTES", 2)
+        monkeypatch.setattr(data, "MAX_CONFIG_IMPORT_BYTES", 2)
     else:
         monkeypatch.setattr(data.Svc, "validate_import_file", AsyncMock(side_effect=RuntimeError))
     with pytest.raises(HTTPException if failure == "oversize" else RuntimeError):

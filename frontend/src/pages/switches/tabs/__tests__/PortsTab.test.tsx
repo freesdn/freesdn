@@ -9,7 +9,7 @@
  * disabled.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 
@@ -146,6 +146,32 @@ describe('PortsTab table', () => {
     await user.click(screen.getByRole('button', { name: 'Actions for Port 3' }));
     await screen.findByRole('menuitem', { name: 'Configure' });
     expect(screen.queryByRole('menuitem', { name: /PoE/ })).toBeNull();
+  });
+
+  it('does not bounce a port that is switched off, and says why', async () => {
+    const user = userEvent.setup();
+    const bounce = { isPending: false, mutate: vi.fn() };
+    renderTab({ ports: [port(1, { enabled: false, link_status: 'down' }), port(2)], portBounceMutation: bounce });
+    await user.click(screen.getByRole('button', { name: 'Actions for Port 1' }));
+    const off = await screen.findByRole('menuitem', { name: /^Bounce port/ });
+    expect(off).toHaveAttribute('aria-disabled', 'true');
+    expect(off).toHaveTextContent('The port is switched off');
+    fireEvent.click(off);
+    expect(bounce.mutate).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('button', { name: 'Actions for Port 2' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Bounce port' }));
+    const ask = await screen.findByRole('alertdialog', { name: 'Bounce “Port 2”?' });
+    expect(ask).toHaveTextContent(/the port that leads to the controller: .* it stays off\./);
+    // Enter on the button that has the focus dismisses the question.
+    await waitFor(() => expect(within(ask).getByRole('button', { name: 'Cancel' })).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(bounce.mutate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Actions for Port 2' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Bounce port' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Bounce port' }));
+    await waitFor(() => expect(bounce.mutate).toHaveBeenCalledWith({ switchId: 'sw-1', portIndex: 2 }));
   });
 
   it('gives the disabled control its reason', async () => {

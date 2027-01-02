@@ -161,8 +161,9 @@ async def test_a_camera_that_answers_goes_online_with_its_facts(site, monkeypatc
 
 
 async def test_the_poll_stores_which_ptz_controls_the_camera_offers(site, monkeypatch):
-    """A motorized lens without pan or tilt (lab .22) reads zoom only; has_ptz is left
-    alone (the UI keys its PTZ controls on ptz_controls first, 2026-12-09)."""
+    """A motorized lens without pan or tilt (lab .22) reads zoom only, and can be zoomed:
+    has_ptz stayed false, so the page had no controls and every request was refused
+    (E1811)."""
     from app.modules.cameras.schemas import CameraResponse
     from app.tasks import cameras
 
@@ -173,9 +174,116 @@ async def test_the_poll_stores_which_ptz_controls_the_camera_offers(site, monkey
     assert row.settings["ptz_controls"] == ZOOM_ONLY
     assert row.settings["ptz_controls_firmware"] == INFO["firmware"]
     assert double.ptz_reads == [INFO["model"]], "the model decides pan and tilt"
-    assert row.has_ptz is False
+    assert row.has_ptz is True
     reply = CameraResponse.model_validate(row)
     assert reply.ptz_controls is not None and reply.ptz_controls.model_dump() == ZOOM_ONLY
+
+
+NO_PTZ = {"pan_tilt": False, "zoom": False, "presets": False}
+
+
+async def test_an_answer_stored_before_it_was_used_gives_the_controls(site, monkeypatch):
+    """Every camera of a published version has its answer and no has_ptz: it is not read
+    again before a new firmware."""
+    from app.tasks import cameras
+
+    double = _camera_double(ptz=ZOOM_ONLY)
+    kept = {"ptz_controls": ZOOM_ONLY, "ptz_controls_firmware": INFO["firmware"], "note": 1}
+    cam = await _camera(site, monkeypatch, double, settings=kept)
+    await cameras._poll_standalone_camera_health(cam.id)
+    row = await _row(cam)
+    assert double.ptz_reads == []
+    assert row.has_ptz is True and row.settings["note"] == 1
+
+
+async def test_ptz_switched_off_by_hand_stays_off(site, monkeypatch):
+    from app.modules.cameras.models import Camera
+    from app.tasks import cameras
+
+    cam = await _camera(site, monkeypatch, _camera_double(ptz=ZOOM_ONLY))
+    await cameras._poll_standalone_camera_health(cam.id)
+    async with CelerySessionLocal() as db:
+        await db.execute(update(Camera).where(Camera.id == cam.id).values(has_ptz=False))
+        await db.commit()
+    await cameras._poll_standalone_camera_health(cam.id)
+    assert (await _row(cam)).has_ptz is False
+
+    # A new firmware with the same answer says nothing new, nor does a preset list that was
+    # not read this time (E1821); another answer does.
+    double = _camera_double(
+        ptz={**ZOOM_ONLY, "presets": not ZOOM_ONLY["presets"]},
+        info={**INFO, "firmware": "V5.8.40 build 260821"},
+    )
+    monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", double)
+    await cameras._poll_standalone_camera_health(cam.id)
+    assert double.ptz_reads and (await _row(cam)).has_ptz is False
+    double = _camera_double(ptz={**ZOOM_ONLY, "pan_tilt": True}, info={**INFO, "firmware": "V6"})
+    monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", double)
+    await cameras._poll_standalone_camera_health(cam.id)
+    assert (await _row(cam)).has_ptz is True
+
+
+async def test_what_somebody_set_is_not_undone_by_a_later_answer(site, monkeypatch):
+    """E1821: a camera set up as a PTZ camera while it was off, and switched off on its page
+    before it ever answered, was switched on again by its first answer."""
+    from app.modules.cameras.service import CameraService
+    from app.tasks import cameras
+
+    double = _camera_double(ptz=ZOOM_ONLY)
+    cam = await _camera(site, monkeypatch, double, has_ptz=True, settings={"note": 1})
+    async with CelerySessionLocal() as db:
+        await CameraService(db).update_camera(cam.id, {"has_ptz": False})
+    await cameras._poll_standalone_camera_health(cam.id)
+    row = await _row(cam)
+    assert row.has_ptz is False
+    assert row.settings["ptz_controls"] == ZOOM_ONLY and row.settings["note"] == 1
+
+    double = _camera_double(ptz={**ZOOM_ONLY, "pan_tilt": True}, info={**INFO, "firmware": "V6"})
+    monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", double)
+    await cameras._poll_standalone_camera_health(cam.id)
+    assert double.ptz_reads and (await _row(cam)).has_ptz is False
+
+
+async def test_the_ptz_switch_keeps_what_was_stored_beside_it(site, monkeypatch):
+    """The settings are written back whole (E396): what the poll or a preset stored after the
+    request had read the camera was lost with the switch (E1821)."""
+    from sqlalchemy import update
+
+    from app.modules.cameras.models import Camera
+    from app.modules.cameras.service import CameraService
+
+    cam = await _camera(site, monkeypatch, _camera_double(), settings={"note": 1})
+    async with CelerySessionLocal() as db:
+        service = CameraService(db)
+        read = service.get_camera
+
+        async def and_then_another_request(*args: Any, **kw: Any) -> Any:
+            row = await read(*args, **kw)
+            async with CelerySessionLocal() as other:
+                stored = {"note": 1, "ptz_presets": [{"id": 1, "name": "Gate"}]}
+                await other.execute(
+                    update(Camera).where(Camera.id == cam.id).values(settings=stored, has_ptz=True)
+                )
+                await other.commit()
+            return row
+
+        monkeypatch.setattr(service, "get_camera", and_then_another_request)
+        # The first answer of the camera came in between too and switched PTZ on: the value
+        # of the request is the one read before it, and was not written.
+        await service.update_camera(cam.id, {"has_ptz": False})
+    row = await _row(cam)
+    assert row.has_ptz is False and row.settings["ptz_presets"] == [{"id": 1, "name": "Gate"}]
+
+
+async def test_a_camera_without_ptz_keeps_what_it_was_set_up_as(site, monkeypatch):
+    from app.tasks import cameras
+
+    cam = await _camera(site, monkeypatch, _camera_double(ptz=NO_PTZ), has_ptz=True)
+    await cameras._poll_standalone_camera_health(cam.id)
+    assert (await _row(cam)).has_ptz is True
+    fixed = await _camera(site, monkeypatch, _camera_double(ptz=NO_PTZ))
+    await cameras._poll_standalone_camera_health(fixed.id)
+    assert (await _row(fixed)).has_ptz is False
 
 
 async def test_ptz_controls_are_read_once_and_again_after_a_firmware_change(site, monkeypatch):

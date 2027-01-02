@@ -93,13 +93,43 @@ async def test_a_login_it_refuses_is_sent_once(status: int) -> None:
     sent: list[str] = []
     refusal = httpx.Response(status, json=WRONG_PASSWORD)
     client = await _client(_network_application(sent, login=refusal))
-    if status == 400:
-        assert await client.login() is False
-    else:
-        with pytest.raises(UniFiAPIError if status == 429 else UniFiAuthError):
-            await client.login()
+    with pytest.raises(UniFiAPIError if status == 429 else UniFiAuthError):
+        await client.login()
     assert sent == [OS_LOGIN, CLASSIC_LOGIN]
     assert client._authenticated is False
+
+
+async def test_a_wrong_password_there_is_told_and_not_sent_again_at_once() -> None:
+    """The classic login refuses with 400, not with 401: it was sent again with every poll."""
+    sent: list[str] = []
+    answer = _network_application(sent, login=httpx.Response(400, json=WRONG_PASSWORD))
+    with pytest.raises(UniFiAuthError, match="credentials rejected"):
+        await (await _client(answer)).login()
+    sent.clear()
+    with pytest.raises(UniFiAuthError):  # the next poll: a client of its own, the same login
+        await (await _client(answer)).login()
+    assert sent == []
+
+
+async def test_a_400_that_names_no_wrong_login_stays_another_address() -> None:
+    sent: list[str] = []
+    other = httpx.Response(400, json={"meta": {"rc": "error", "msg": "api.err.InvalidPayload"}})
+    assert await (await _client(_network_application(sent, login=other))).login() is False
+
+
+async def test_its_alarms_are_read_at_the_address_of_version_10() -> None:
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if request.url.path.endswith("/list/alarm"):
+            return httpx.Response(200, json={"meta": {"rc": "ok"}, "data": [{"key": "EVT_1"}]})
+        return httpx.Response(404, json={"meta": {"rc": "error", "msg": "api.err.NotFound"}})
+
+    client = await _client(answer, unifi_os=False)
+    client._authenticated = True
+    assert (await client.get_alerts(limit=5))["data"] == [{"key": "EVT_1"}]
+    assert asked == ["/api/s/default/stat/alarm", "/api/s/default/list/alarm"]
 
 
 @pytest.mark.parametrize(

@@ -2666,6 +2666,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                 if refusal := await self._others_wait(None, f"creating VLAN {vlan_id}"):
                     return refusal
                 descr = _interface_descr(name, vlan_id)
+                await self._api.refuse_name_of_an_alias(descr)
 
                 # 1. Create the VLAN. Threads ``self._direct_write_force`` so
                 # the client's ADAPTER_READ_ONLY gate decides.
@@ -3273,6 +3274,7 @@ class PfSenseAdapter(SideInPlace, BaseAdapter):
                 and str(iface.get("descr") or "") != new_descr
             ):
                 rename_too = str(iface["id"])
+                await self._api.refuse_name_of_an_alias(new_descr)
                 if refusal := await self._others_wait(rename_too, f"renaming VLAN {tag}"):
                     return refusal
             changed: list[str] = []

@@ -129,3 +129,8 @@ it('an agent that could not be read says why', async () => {
   open();
   expect(await screen.findByText('No access to this site')).toBeInTheDocument();
 });
+
+it('says that the times of the schedules are UTC', async () => {
+  open('schedules');
+  expect(await screen.findByRole('columnheader', { name: 'Cron (UTC)' })).toBeInTheDocument();
+});

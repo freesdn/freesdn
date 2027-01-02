@@ -53,6 +53,7 @@ import { Button } from './button';
 import { Input } from './input';
 import { Label } from './label';
 import { cn } from '../../lib/utils';
+import { WindowScope, WindowScopeLine } from './window-scope';
 import i18n from 'i18next';
 
 export interface ConfirmOptions {
@@ -75,6 +76,8 @@ export interface ConfirmOptions {
    * the confirm button enables (the resource name works well).
    */
   confirmationText?: string;
+  /** What the page acts on (window-scope.tsx). useConfirm fills it in: the dialog is drawn outside the page. */
+  scope?: string;
 }
 
 export type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
@@ -96,6 +99,7 @@ function tr(key: string, defaultValue: string, options: Record<string, unknown> 
 function toPlainText(options: ConfirmOptions): string {
   const parts = [options.title];
   if (typeof options.description === 'string' && options.description) parts.push(options.description);
+  if (options.scope) parts.push(options.scope);
   if (typeof options.count === 'number') {
     parts.push(tr('affects', 'This affects {{count}} items.', { count: options.count }));
   }
@@ -124,7 +128,10 @@ export function useConfirm(): ConfirmFn {
       ),
     [],
   );
-  return fromProvider ?? fallback;
+  const ask = fromProvider ?? fallback;
+  const scope = useContext(WindowScope);
+  const askWithScope = useCallback<ConfirmFn>((options) => ask({ ...options, scope: scope ?? undefined }), [ask, scope]);
+  return scope ? askWithScope : ask;
 }
 
 interface PendingConfirm {
@@ -219,10 +226,11 @@ function ConfirmDialog({ options, onConfirm, onCancel }: ConfirmDialogProps) {
             />
             {shown.title}
           </AlertDialogTitle>
-          {(shown.description || typeof shown.count === 'number') && (
+          {(shown.description || shown.scope || typeof shown.count === 'number') && (
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 {shown.description && <p>{shown.description}</p>}
+                {shown.scope && <p><WindowScopeLine scope={shown.scope} /></p>}
                 {typeof shown.count === 'number' && (
                   <p className="font-medium text-foreground" data-testid="confirm-count">
                     {t('ConfirmDialog.affects', { count: shown.count })}

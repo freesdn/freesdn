@@ -366,6 +366,7 @@ async def test_import_request_lookup_failure_is_generic_http_500(caplog, failure
     session = _service().db
     session.execute.side_effect = failure(IMPORT_PRIVATE_MARKER)
     session.rollback = AsyncMock()
+    session.commit = AsyncMock()  # before the file is read
     api = FastAPI()
     api.include_router(backups.router)
 

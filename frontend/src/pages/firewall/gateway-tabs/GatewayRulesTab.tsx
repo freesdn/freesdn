@@ -95,7 +95,7 @@ export function GatewayRulesTab({
       return <YesNoIcon yes={enabled} />;
     }},
     { id: 'log', header: t('GatewayRulesTab.columns.log'), cell: (r: any) => {
-      return <YesNoIcon yes={!!r.log} yesColor="text-info" noColor="text-muted-foreground/30" />;
+      return <YesNoIcon yes={!!r.log} yesColor="text-info" />;
     }},
     { id: 'actions', header: '', cell: (r: any) => {
       if (ordered && isReadOnlyGatewayRow(r) && !isAutomaticGatewayRow(r)) {

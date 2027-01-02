@@ -14,6 +14,7 @@ import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
+import { savedFiles } from '@/test-utils/savedFiles';
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import LogsPage from '../LogsPage';
@@ -156,6 +157,54 @@ it('an export the server ended early says so, whatever the number of rows', asyn
   await exportAs('CSV');
   expect(await screen.findByText('The file does not hold every row')).toBeInTheDocument();
   expect(screen.queryByText('Export downloaded')).toBeNull();
+});
+
+it.each([
+  ['the rows it holds of all', 48_213, 10_000, {}, /^freesdn-logs-\d{4}-\d\d-\d\d-first-10000-of-48213\.csv$/],
+  ['the rows it holds, of a number nobody knows', 0, 600, { 'x-export-truncated': 'true' }, /^freesdn-logs-\d{4}-\d\d-\d\d-first-600\.csv$/],
+  ['nothing of it when it is whole', 2, 2, {}, /^freesdn-logs-\d{4}-\d\d-\d\d\.csv$/],
+] as const)('the name of the file says %s, and a spreadsheet reads its accents', async (_name, all, rows, headers, name) => {
+  total = all;
+  exported = { rows, headers };
+  const saved = savedFiles();
+  renderWithProviders(<LogsPage />, { initialPath: '/logs/all-logs', routePath: '/logs/:tab' });
+  await screen.findByText('Sign-in refused');
+  await userEvent.click(screen.getByRole('button', { name: 'CSV' }));
+  const file = await saved.one();
+  expect(file.name).toMatch(name);
+  expect(file.text).toMatch(/^\uFEFFtimestamp,/);
+});
+
+it('the keyboard reads the bars one after the other, as the mouse does', async () => {
+  renderWithProviders(<LogsPage />, { initialPath: '/logs/all-logs', routePath: '/logs/:tab' });
+  const chart = await screen.findByRole('slider');
+  expect(chart).toHaveAttribute('aria-valuetext', expect.stringMatching(/^14:00 · 1 event/));
+  const shown = () => [...chart.querySelectorAll('.opacity-100')].map((el) => el.textContent);
+  expect(shown()).toEqual([]);
+  chart.focus();
+  await waitFor(() => expect(shown()).toEqual([expect.stringMatching(/^14:00/)]));
+  await userEvent.keyboard('{ArrowLeft}');
+  expect(shown()).toEqual([expect.stringMatching(/^09:00/)]);
+  await userEvent.keyboard('{Home}{ArrowLeft}');
+  expect(chart).toHaveAttribute('aria-valuetext', expect.stringMatching(/^00:00 · 1 event/));
+  await userEvent.keyboard('{End}');
+  expect(chart).toHaveAttribute('aria-valuenow', '3');
+  await userEvent.tab();
+  expect(shown()).toEqual([]);
+});
+
+it('a click on a bar does not show the numbers of the newest one as well', async () => {
+  renderWithProviders(<LogsPage />, { initialPath: '/logs/all-logs', routePath: '/logs/:tab' });
+  const chart = await screen.findByRole('slider');
+  const shown = () => [...chart.querySelectorAll('.opacity-100')].map((el) => el.textContent);
+  // A focus that came by the mouse is not drawn, and jsdom does not tell the two apart
+  const byMouse = vi.spyOn(chart, 'matches').mockImplementation((s) => s !== ':focus-visible' && Element.prototype.matches.call(chart, s));
+  await userEvent.click(chart.firstElementChild!);
+  expect(document.activeElement).toBe(chart);
+  expect(shown()).toEqual([]);
+  byMouse.mockRestore();
+  await userEvent.keyboard('{Home}');
+  expect(shown()).toEqual([expect.stringMatching(/^00:00/)]);
 });
 
 it('says what the hourly bars are, and keeps the duration in the opened row', async () => {

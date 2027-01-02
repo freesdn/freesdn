@@ -245,15 +245,22 @@ def storage_controller_types() -> list[str]:
 async def read_controller_storage(controller: Any) -> StorageReading | None:
     """Read one controller through its provider, or None if it is not storage.
 
-    Never raises: one unreachable appliance must not empty an org-wide rollup.
-    The caller counts what it got against what it asked for, so a partial
+    One unreachable appliance must not empty an org-wide rollup, so an error is None. The
+    caller counts what it got against what it asked for, so a partial
     answer is visible as a partial answer.
+
+    The one error it raises is TrueNASLoginLimitError: an appliance that takes no more
+    logins this minute did answer, and nothing was learned about its pools (E1877).
     """
+    from app.adapters.truenas.client import TrueNASLoginLimitError
+
     provider = STORAGE_PROVIDERS.get(str(getattr(controller, "controller_type", "")).lower())
     if provider is None:
         return None
     try:
         return await provider.read(controller)
+    except TrueNASLoginLimitError:
+        raise
     except Exception as exc:
         logger.warning(
             "storage: controller %s (%s) did not answer: %s",

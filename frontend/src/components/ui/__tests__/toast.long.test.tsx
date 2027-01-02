@@ -10,7 +10,9 @@ import userEvent from '@testing-library/user-event';
 import { readingTime, ToastProvider, useToast } from '../toast';
 
 let add: ReturnType<typeof useToast>['addToast'];
-const Catch = () => { add = useToast().addToast; return null; };
+/** What the app holds. On the screen a message is still there while it fades out, and with a stopped clock it fades for ever. */
+let held: ReturnType<typeof useToast>['toasts'];
+const Catch = () => { ({ addToast: add, toasts: held } = useToast()); return null; };
 beforeEach(() => { render(<ToastProvider><Catch /></ToastProvider>); });
 const LONG = `Put these back by hand: ${'mailbox 1201, pin; '.repeat(60)}end of the list`;
 
@@ -51,6 +53,7 @@ describe('the time a message stays', () => {
     try {
       act(() => { add({ title: 'Tunnel', description: 'b'.repeat(250), type: 'success' }); add({ title: 'Saved', type: 'success' }); });
       act(() => { vi.advanceTimersByTime(10_000); });
+      expect(held.map((toast) => toast.title)).toEqual(['Tunnel']);
       expect(screen.getByText('Tunnel')).toBeInTheDocument();
       act(() => { vi.advanceTimersByTime(15_000); });
     } finally { vi.useRealTimers(); }

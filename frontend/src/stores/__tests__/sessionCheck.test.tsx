@@ -20,13 +20,14 @@ type Answer = number | 'none';
 const answers: Record<string, Answer[]> = {};
 const asked: string[] = [];
 let headers: Record<string, string> = {};
+const me = makeUser();
 const transport = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
   const path = (config.url ?? '').replace(/^.*\/api\/v1/, '');
   asked.push(path);
   const queue = answers[path] ?? [200];
   const status = queue.length > 1 ? queue.shift()! : queue[0];
   if (status === 'none') throw new AxiosError('Network Error', 'ERR_NETWORK', config);
-  const response = { config, status, statusText: '', headers, data: path === '/auth/me' && status === 200 ? makeUser() : {} } as AxiosResponse;
+  const response = { config, status, statusText: '', headers, data: path === '/auth/me' && status === 200 ? me : {} } as AxiosResponse;
   if (status >= 400) throw new AxiosError('failed', 'ERR', config, undefined, response);
   return response;
 };
@@ -114,12 +115,12 @@ it('asks at once on request, and lets the person sign in again', async () => {
 });
 
 it.each<[Answer, boolean]>([[503, true], [429, true], ['none', true], [401, false]])('a read whose renewal gets %s keeps the session: %s', async (answer, kept) => {
-  useAuthStore.setState({ user: makeUser(), _isAuthInitialized: true });
+  useAuthStore.setState({ user: me, _isAuthInitialized: true });
   answers['/devices/'] = [401]; answers['/auth/refresh'] = [answer];
   await expect(api.get('/devices/')).rejects.toBeTruthy();
   expect(useAuthStore.getState().isAuthenticated).toBe(kept);
   expect(!!useAuthStore.getState().user).toBe(kept);
-  useAuthStore.setState({ user: makeUser(), isAuthenticated: true });
+  useAuthStore.setState({ user: me, isAuthenticated: true });
   expect(await useAuthStore.getState().refreshSession()).toBe(kept);
 });
 

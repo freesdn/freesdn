@@ -294,6 +294,68 @@ describe('parseApiError: requests that never got an answer', () => {
     );
   });
 
+  it.each([AxiosError.ERR_NETWORK, AxiosError.ECONNABORTED])('does not say "try again" of a change that may have been made (%s)', async (code) => {
+    const failed = (method: string, url: string) => axios
+      .create({ adapter: async (config) => { throw new AxiosError('Network Error', code, config, {}); } })
+      .request({ method, url }).catch((err: unknown) => getApiErrorMessage(err));
+    const honest = 'The FreeSDN server did not answer. The change may have been made: look before you try again.';
+    for (const method of ['post', 'put', 'patch', 'delete']) expect(await failed(method, '/credentials')).toBe(honest);
+    // A list that did not load, and a sign-in: nothing to look for.
+    expect(await failed('get', '/credentials')).toMatch(/[Tt]ry again\.$/);
+    expect(await failed('get', '/credentials')).not.toBe(honest);
+    expect(await failed('post', '/auth/login')).not.toBe(honest);
+  });
+
+  describe('a change that the web server answered in place of the API', () => {
+    const PAGE = '<html><body><h1>502 Bad Gateway</h1></body></html>';
+    const honest = 'The FreeSDN server did not answer. The change may have been made: look before you try again.';
+    const failed = (status: number, data: unknown, method: string, url: string, more: object = {}) => axios
+      .create({ adapter: async (config) => { throw new AxiosError('failed', 'ERR_BAD_RESPONSE', config, {}, { status, data, statusText: '', headers: new AxiosHeaders(), config }); } })
+      .request({ method, url, ...more }).catch((err: unknown) => err);
+
+    it.each([[502, PAGE], [502, ''], [504, PAGE], [504, null], [524, PAGE]])('may have been made (HTTP %s, %j)', async (status, page) => {
+      for (const method of ['post', 'put', 'patch', 'delete']) {
+        const error = await failed(status, page, method, '/credentials');
+        expect(getApiErrorMessage(error)).toBe(honest);
+        // The page's own "could not be saved" said that it was not made.
+        expect(getApiErrorMessage(error, 'Could not save')).toBe(honest);
+        expect(parseApiError(error)).toMatchObject({ status, unanswered: true });
+      }
+    });
+
+    it('keeps the words of the API, whose device refused or did not answer', async () => {
+      for (const status of [502, 504]) {
+        const error = await failed(status, { error: { message: 'The camera refused the command', type: 'adapter_error' } }, 'post', '/cameras/1/ptz');
+        expect(getApiErrorMessage(error, 'Could not move')).toBe('The camera refused the command');
+        expect(parseApiError(error).unanswered).toBe(false);
+      }
+    });
+
+    it('says "try again" of a read, and of a server that did not take the change', async () => {
+      expect(getApiErrorMessage(await failed(502, PAGE, 'get', '/credentials'))).toMatch(/try again shortly/);
+      expect(getApiErrorMessage(await failed(503, PAGE, 'post', '/credentials'))).toBe('Service temporarily unavailable');
+      expect(getApiErrorMessage(await failed(500, PAGE, 'post', '/credentials'), 'Could not save')).toBe('Could not save');
+    });
+
+    it.each([
+      ['/auth/password'], ['/auth/me'], ['/auth/mfa/disable'], ['/auth/sso/providers'], ['/auth/register'], ['/backups/import'], ['/webhooks'],
+    ])('%s is a change', async (url) => { expect(parseApiError(await failed(502, PAGE, 'post', url)).unanswered).toBe(true); });
+
+    it.each([
+      ['/auth/login'], ['/auth/login/mfa'], ['/auth/refresh'], ['/auth/password/reset-request'], ['/auth/sso/oidc/callback'], ['/auth/sso/providers/1/test'],
+      ['/audit/export'], ['/cameras/1/recordings/export'], ['/analytics/metrics/query'], ['/controllers/test-connection'], ['/firmware/compatibility/check'],
+      ['/backups/import', { params: { dry_run: true } }], ['/backups/restore', { data: { backup_id: '1', dry_run: true } }],
+    ] as [string, object?][])('%s %j changes nothing to look for', async (url, more) => {
+      expect(parseApiError(await failed(502, PAGE, 'post', url, more)).unanswered).toBe(false);
+    });
+
+    it('a preview is told from the real thing', async () => {
+      expect(parseApiError(await failed(502, PAGE, 'post', '/backups/import', { params: { dry_run: false } })).unanswered).toBe(true);
+      expect(parseApiError(await failed(502, PAGE, 'post', '/backups/restore', { data: { dry_run: false } })).unanswered).toBe(true);
+      expect(parseApiError(await failed(502, PAGE, 'delete', '/controllers/test')).unanswered).toBe(true);
+    });
+  });
+
   it('says the browser is offline when it is', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     const err = await failWithoutResponse(AxiosError.ERR_NETWORK, 'Network Error');

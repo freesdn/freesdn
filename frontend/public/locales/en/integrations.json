@@ -134,8 +134,6 @@
         "url": {
           "label": "Webhook URL",
           "descN8n": "Copy the \"Webhook URL\" from your n8n workflow trigger node.",
-          "descSlack": "Create an incoming webhook in your Slack app settings.",
-          "descPagerduty": "Use your PagerDuty Events API v2 integration URL.",
           "descDefault": "The HTTPS address that receives the FreeSDN events."
         },
         "secret": {

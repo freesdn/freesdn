@@ -94,6 +94,11 @@
       "capabilities": {
         "title": "Capabilities",
         "ptz": "PTZ",
+        "movable": "This camera can be moved (PTZ)",
+        "movableHint": "Shows the PTZ controls for this camera. FreeSDN does not always find out by itself, and never for a channel of a recorder. Nothing is sent to the camera.",
+        "movableOn": "PTZ controls switched on",
+        "movableOff": "PTZ controls switched off",
+        "movableFailed": "Could not save the PTZ setting",
         "audio": "Audio",
         "twoWayAudio": "Two-way audio",
         "infrared": "Infrared",
@@ -315,6 +320,9 @@
   "rowAction": "{{action}}: {{row}}",
   "WallCell": {
     "enlarge": "Enlarge {{name}}",
+    "tileMenu": "Actions for {{name}}, tile {{n}}",
+    "chooseForEmpty": "Choose a camera for tile {{n}}",
+    "chooseOther": "Choose another camera",
     "remove": "Remove {{name}} from the wall"
   },
   "CameraAccessPanel": {
@@ -683,7 +691,9 @@
   "CameraReportsPage": {
     "title": "Camera Reports",
     "description": "Daily camera-system summaries, uptime, online cameras, and event volume",
+    "period": "{{from}} to {{to}}",
     "dailySummary": "Daily summary",
+    "newestOnly": "Reports shown: the newest {{shown}} of {{total}}.",
     "uptime": "uptime",
     "online": "online",
     "events24h": "events (24h)",
@@ -1321,7 +1331,14 @@
     "polygonHint": "{{count}}/{{max}} points, click to add, drag to move",
     "removePoint": "Remove point",
     "undo": "Undo",
-    "clear": "Clear"
+    "clear": "Clear",
+    "picture": "Camera picture, {{count}} of {{max}} points set",
+    "point": "Point {{n}} of {{count}}",
+    "place": "{{x}} % from the left, {{y}} % from the top",
+    "pointSet": "Point {{n}} set: {{place}}",
+    "pointRemoved": "Point {{n}} removed",
+    "full": "All {{max}} points are set",
+    "keys": "With the keyboard: the arrow keys move the cross or a point (Shift: larger steps), Enter sets a point, Delete removes one."
   },
   "RegionEditDialog": {
     "lineDesc": "Click two points on the image to place the tripwire line.",

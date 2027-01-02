@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,7 @@ from app.core.dependencies import (
 )
 from app.core.http_client import build_async_client
 from app.core.kept_secrets import same_address, secret_would_move
+from app.core.upload_form import NoFields, form_schema, uploaded
 from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models.plugins import InstalledPlugin, PluginOrganizationState, PluginSetting
@@ -43,6 +44,7 @@ from app.plugins.capabilities import (
     known_codes,
 )
 from app.plugins.loader import (
+    MAX_ZIP_SIZE,
     STOP_CANCEL_SECONDS,
     STOP_HOOK_SECONDS,
     PluginBeingUpdated,
@@ -464,7 +466,7 @@ async def _start_plugin_for_org(
     return True
 
 
-#: The note an upload or URL install answers with (owner, 2026-12-17 night): such a
+#: The note an upload or URL install answers with (decided 2026-12-17 night): such a
 #: plugin carries no publisher signature, unlike a marketplace install.
 UNSIGNED_PLUGIN_WARNING = (
     "Unsigned plugin: it was uploaded or downloaded directly, so no publisher signature "
@@ -1118,19 +1120,33 @@ async def get_plugin(
     return _serialize_plugin(plugin, org_state)
 
 
-@router.post("/install", response_model=PluginDetail, status_code=status.HTTP_201_CREATED)
+def _may_upload(caller: CurrentUser) -> None:
+    _require_plugin_platform_admin(caller)
+    _refuse_uploads_when_off()
+
+
+_archive = uploaded(_may_upload, NoFields, MAX_ZIP_SIZE)
+
+
+def _file(received: Annotated[tuple[UploadFile, NoFields], Depends(_archive)]) -> UploadFile:
+    return received[0]
+
+
+@router.post(
+    "/install",
+    response_model=PluginDetail,
+    status_code=status.HTTP_201_CREATED,
+    openapi_extra=form_schema(),
+)
 async def install_plugin(
     request: Request,
     current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    file: UploadFile = File(None),
+    file: Annotated[UploadFile, Depends(_file)],
 ) -> InstalledPlugin:
     """Install a plugin from a ZIP file upload."""
-    _require_plugin_platform_admin(current_user)
-    _refuse_uploads_when_off()
+    _may_upload(current_user)
     check_authority = capture_plugin_mutation_authority(request, current_user, session)
-    if not file:
-        raise HTTPException(status_code=400, detail="No file provided")
     actor = _actor_as_read(current_user)  # the loader may roll back (an on_install cut off)
     try:
         record = await plugin_loader.install_plugin(
@@ -1582,20 +1598,17 @@ async def disable_plugin(
     )
 
 
-@router.post("/{plugin_id}/upgrade", response_model=PluginDetail)
+@router.post("/{plugin_id}/upgrade", response_model=PluginDetail, openapi_extra=form_schema())
 async def upgrade_plugin(
     plugin_id: str,
     request: Request,
     current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    file: UploadFile = File(None),
+    file: Annotated[UploadFile, Depends(_file)],
 ) -> InstalledPlugin:
     """Upgrade an installed plugin by uploading a new ZIP."""
-    _require_plugin_platform_admin(current_user)
-    _refuse_uploads_when_off()
+    _may_upload(current_user)
     check_authority = capture_plugin_mutation_authority(request, current_user, session)
-    if not file:
-        raise HTTPException(status_code=400, detail="No file provided")
     # Capture pre-upgrade version for audit trail
     pre_result = await session.execute(
         select(InstalledPlugin).where(InstalledPlugin.plugin_id == plugin_id)

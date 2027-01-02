@@ -472,7 +472,7 @@ class TestFreePBXReadOnlyGate:
     @pytest.mark.asyncio
     async def test_originate_refused_even_with_force(self) -> None:
         # Live call control is a device action: read-only mode refuses it, force or
-        # not (owner, 2026-12-12; it used to pass with force).
+        # not (decided 2026-12-12; it used to pass with force).
         a = _freepbx_adapter(read_only=True)
         result = await a.originate_call(
             channel="SIP/1001",

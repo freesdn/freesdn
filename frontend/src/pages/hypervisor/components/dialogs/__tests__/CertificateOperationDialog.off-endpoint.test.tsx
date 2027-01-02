@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * A certificate change on a node FreeSDN does not connect to ends "Outcome unverified" and holds later Proxmox writes
+ * A certificate change on a node FreeSDN does not connect to ends "Result not known" and holds later Proxmox writes
  * until it is marked resolved, and Proxmox may refuse that node's reads (596) for up to a minute afterwards (main
  * agent, lab run 2026-12-08). Until then the dialog said neither; the review and the receipt now say both, and only
  * for such a node.

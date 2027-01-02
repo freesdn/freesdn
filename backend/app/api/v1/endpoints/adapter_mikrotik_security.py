@@ -88,7 +88,7 @@ async def list_users(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSecurityService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -103,6 +103,7 @@ async def list_users(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -115,7 +116,7 @@ async def list_certificates(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSecurityService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -130,6 +131,7 @@ async def list_certificates(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -157,7 +159,7 @@ async def list_snmp_communities(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSecurityService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -172,6 +174,7 @@ async def list_snmp_communities(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 
@@ -222,7 +225,7 @@ async def list_radius_servers(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSecurityService(session)
-    await svc._resolve_controller_or_gateway(
+    ctrl = await svc._resolve_controller_or_gateway(
         controller_id, user.organization_id, is_superuser=user.is_superuser
     )
     return await _paginate_cached(
@@ -237,6 +240,7 @@ async def list_radius_servers(
         ),
         limit=limit,
         offset=offset,
+        ctrl=ctrl,
     )
 
 

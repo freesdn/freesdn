@@ -372,7 +372,8 @@
       "everyHour": "Every hour",
       "everyHourAt": "Every hour, at minute {{minute}}",
       "daysAt": "{{days}} at {{time}}",
-      "monthDayAt": "Day {{day}} of each month at {{time}}"
+      "monthDayAt": "Day {{day}} of each month at {{time}}",
+      "monthLastDayAt": "Day {{day}} of each month, or the last day of a shorter one, at {{time}}"
     },
     "toasts": {
       "error": "Error",
@@ -420,7 +421,7 @@
       "downloadBackupFailed": "Failed to download backup",
       "exportComplete": {
         "title": "Export complete",
-        "message": "Configuration backup downloaded successfully"
+        "message": "The file holds no passwords or keys. Names and notes are in it as somebody typed them."
       },
       "exportFailed": {
         "title": "Export failed"
@@ -433,6 +434,7 @@
       "importComplete": {
         "title": "Import complete"
       },
+      "importLost": "The connection ended before the server answered, so the import may be done or not. You can import the file again: what is already here is kept.",
       "importConfigFailed": "Failed to import configuration",
       "dryRunFailed": {
         "title": "Dry run found errors",

@@ -306,7 +306,7 @@ export function MikroTikTopologyTab({
 
   function submitSettings() {
     // Only what changed: an emptied protocol or interface list stayed on the router while the page said saved. An
-    // empty protocol switches discovery off (RouterOS 7.25.2, main agent's lab check, 3d0db6bf4); an empty interface
+    // empty protocol switches discovery off (RouterOS 7.25.2, our lab check, 3d0db6bf4); an empty interface
     // list the router reads as a name prefix, so it is not staged.
     const current = (value: unknown) => (asStr(value) === '-' ? '' : asStr(value));
     const edit = routerosEdit(

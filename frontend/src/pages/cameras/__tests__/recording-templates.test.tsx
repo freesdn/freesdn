@@ -6,10 +6,10 @@
  */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
-import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
+import { makeTestQueryClient, renderWithProviders, turns } from '@/test-utils';
 import CamerasPage from '../CamerasPage';
 import { templateToRecordingSchedule } from '../recordingTemplates';
-import { settle, signIn, Status, stubApi } from './camerasApiStub';
+import { signIn, Status, stubApi } from './camerasApiStub';
 
 const cameras = ['Front door', 'Yard'].map((name, i) => ({
   id: `11111111-0000-4000-8000-00000000000${i + 1}`, name, site_id: 'site-a', status: 'online', vendor: 'hikvision', ip_address: `198.51.100.${i + 7}`,
@@ -72,7 +72,7 @@ it('asks before it replaces the schedules, and says what they become', async () 
   expect(dialog).toHaveTextContent('Front door');
   expect(dialog).toHaveTextContent('Yard');
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-  await settle(50);
+  await turns();
   expect(puts()).toHaveLength(0);
 
   fireEvent.click(screen.getAllByRole('button', { name: 'Apply to 2 selected' })[1]);

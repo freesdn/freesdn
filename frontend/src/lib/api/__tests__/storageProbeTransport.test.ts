@@ -7,7 +7,7 @@ import { api } from '../client';
 import { beginStorageProbe, StorageProbeError } from '../storageProbeTransport';
 
 vi.mock('@/demo/mode', () => ({ isDemoMode: false }));
-vi.mock('@/lib/queryClient', () => ({ queryClient: { clear: vi.fn() } }));
+vi.mock('@/lib/queryClient', () => ({ forgetPerson: vi.fn() }));
 vi.mock('@/stores/authStore', async () => {
   const { createStore } = await import('zustand/vanilla');
   return { useAuthStore: createStore(() => ({ user: null, isAuthenticated: false, _isHydrated: true,

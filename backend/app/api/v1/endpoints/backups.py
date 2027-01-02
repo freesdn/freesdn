@@ -18,7 +18,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-from datetime import UTC
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
@@ -26,7 +25,6 @@ from uuid import UUID
 from fastapi import (
     APIRouter,
     Depends,
-    File,
     HTTPException,
     Query,
     Request,
@@ -50,8 +48,10 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
-from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES
+from app.core.file_names import utc_stamp
+from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES, MAX_CONFIG_IMPORT_BYTES
 from app.core.site_access import assert_can_access_site, reachable_site_ids
+from app.core.upload_form import NoFields, form_schema, uploaded
 from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models import User
@@ -524,9 +524,7 @@ async def export_config(
         organization_id=org_id,
     )
 
-    from datetime import datetime
-
-    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    ts = utc_stamp()
     if compress:
         filename = _safe_download_filename(f"freesdn_config_{ts}.json.gz", "config.json.gz")
         media = "application/gzip"
@@ -541,11 +539,28 @@ async def export_config(
     )
 
 
-@router.post("/import", response_model=ImportResult)
+def _may_import(caller: Any) -> None:
+    if not is_unscoped_superuser(caller):  # scope-aware
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Super admin required for import (aligned with /restore)",
+        )
+
+
+_configuration = uploaded(_may_import, NoFields, MAX_CONFIG_IMPORT_BYTES)
+
+
+def _file(
+    received: Annotated[tuple[UploadFile, NoFields], Depends(_configuration)],
+) -> UploadFile:
+    return received[0]
+
+
+@router.post("/import", response_model=ImportResult, openapi_extra=form_schema())
 async def import_config(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, Depends(_file)],
     dry_run: bool = Query(True),
     overwrite_existing: bool = Query(False),
 ) -> Any:
@@ -563,14 +578,8 @@ async def import_config(
     Use dry_run=true to preview what would be imported. Super administrators only, as
     for a restore.
     """
-    if not is_unscoped_superuser(current_user):  # scope-aware
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Super admin required for import (aligned with /restore)",
-        )
+    _may_import(current_user)
     org_id = _org_id(current_user)
-
-    from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
 
     # Enforce file size limit — read in chunks
     chunks: list[bytes] = []
@@ -929,7 +938,8 @@ async def preview_backup_manifest(
     except Exception as exc:
         log.error("Backup manifest failed for org=%s (%s)", org_id, type(exc).__name__)
         raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "Backup manifest is unavailable"
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            reply_text(backup_failure_detail(exc, "Backup manifest is unavailable")),
         ) from None
 
 
@@ -1121,7 +1131,7 @@ async def create_backup(
             current_user.id,
             type(exc).__name__,
         )
-        detail = "Backup creation failed"
+        detail = backup_failure_detail(exc, "Backup creation failed")
         if isinstance(exc, BackupRecoveryError) and exc.reply:
             detail = reply_text(exc.reply)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail) from None
@@ -1219,7 +1229,8 @@ async def download_backup(
     except Exception as exc:
         log.error("Backup download failed for org=%s (%s)", org_id, type(exc).__name__)
         raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "Backup file is unavailable"
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            reply_text(backup_failure_detail(exc, "Backup file is unavailable")),
         ) from None
     if not result:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup file not found")

@@ -16,6 +16,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
+from app.core.backup_schedule import validate_backup_timezone
+
 # =============================================================================
 # Base
 # =============================================================================
@@ -40,6 +42,21 @@ def _web_address(v: str | None) -> str | None:
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("Enter a web address that begins with https:// or http://.")
     return v
+
+
+def _known_zone(v: str | None) -> str | None:
+    """Any text was saved, and the schedule then ran on UTC without a word, hours off."""
+    return validate_backup_timezone(v.strip()) if v and v.strip() else None
+
+
+def _clock_time(v: str | None) -> str | None:
+    """``HH:MM``. Anything else was saved, and the schedule ran at two."""
+    if v is None or not v.strip():
+        return None
+    found = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)(:[0-5]\d)?", v.strip())
+    if found is None:
+        raise ValueError("Enter a time of day such as 02:00 or 23:30.")
+    return f"{int(found[1]):02d}:{found[2]}"
 
 
 # =============================================================================
@@ -279,8 +296,9 @@ class ScheduleCreate(BaseSchema):
     release_type: str = "stable"
     frequency: str = "weekly"
     time_of_day: str | None = None
-    day_of_week: int | None = None
-    day_of_month: int | None = None
+    day_of_week: int | None = Field(default=None, ge=0, le=6)  # Monday is 0
+    #: 29 to 31: the last day of a month that has no such day.
+    day_of_month: int | None = Field(default=None, ge=1, le=31)
     timezone: str | None = None
     maintenance_window_start: str | None = None
     maintenance_window_end: str | None = None
@@ -295,6 +313,8 @@ class ScheduleCreate(BaseSchema):
     notify_on_failure: bool = True
 
     _name = field_validator("name")(_not_blank)
+    _zone = field_validator("timezone")(_known_zone)
+    _time = field_validator("time_of_day")(_clock_time)
 
 
 class ScheduleUpdate(BaseSchema):
@@ -314,8 +334,9 @@ class ScheduleUpdate(BaseSchema):
     release_type: str | None = None
     frequency: str | None = None
     time_of_day: str | None = None
-    day_of_week: int | None = None
-    day_of_month: int | None = None
+    day_of_week: int | None = Field(default=None, ge=0, le=6)  # Monday is 0
+    #: 29 to 31: the last day of a month that has no such day.
+    day_of_month: int | None = Field(default=None, ge=1, le=31)
     timezone: str | None = None
     maintenance_window_start: str | None = None
     maintenance_window_end: str | None = None
@@ -330,6 +351,8 @@ class ScheduleUpdate(BaseSchema):
     notify_on_failure: bool | None = None
 
     _name = field_validator("name")(_not_blank)
+    _zone = field_validator("timezone")(_known_zone)
+    _time = field_validator("time_of_day")(_clock_time)
 
 
 class ScheduleResponse(BaseSchema):

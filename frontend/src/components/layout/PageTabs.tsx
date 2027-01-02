@@ -92,11 +92,11 @@ export function PageTabs({
       </TabsList>}
 
       {/* A hidden or single tab has no trigger, so its panel would name a missing one: it gets a panel only while it is
-          open (reached by URL), and then without the dangling label. */}
+          open (reached by URL), and then with its own name in place of the dangling one. */}
       {tabs
         .filter((tab) => !tab.hidden || tab.value === activeTab)
         .map((tab) => (
-          <TabsContent key={tab.value} value={tab.value} {...(tab.hidden || visibleTabs.length < 2 ? { 'aria-labelledby': undefined } : {})}>
+          <TabsContent key={tab.value} value={tab.value} {...(tab.hidden || visibleTabs.length < 2 ? { 'aria-labelledby': undefined, 'aria-label': typeof tab.label === 'string' ? tab.label : undefined } : {})}>
             {tab.content}
           </TabsContent>
         ))}

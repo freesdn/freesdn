@@ -11,6 +11,6 @@ import page from '../../HypervisorPage.tsx?raw';
 
 it('a guest row opens its detail from the keyboard too', () => {
   const row = page.slice(page.indexOf('key={`${vm.node}-${vm.vmid}`}'), page.indexOf('<TableCell>', page.indexOf('key={`${vm.node}-${vm.vmid}`}')));
-  expect(row).toContain('{...pressable(onRowClick && (() => onRowClick(vm)), { role: null })}');
+  expect(row).toContain('{...pressable(onRowClick && (() => onRowClick(vm)), { role: null, label: vm.name })}');
   expect(row).toContain("cn('cursor-pointer', PRESSABLE_ROW_FOCUS)");
 });

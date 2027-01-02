@@ -46,12 +46,15 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { DateTimeText } from '@/components/ui/date-time-text';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
 import { cn } from '@/lib/utils';
 import { statusText } from '@/lib/statusText';
 import { PageHeader } from '@/components/layout';
 import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { useTestResult } from '@/hooks/useTestResult';
-import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { formatLocale } from '@/lib/formatLocale';
 import { formatSpan, formatUnit } from '@/lib/duration';
 import { formatDecimal } from '@/lib/number';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -487,10 +490,13 @@ function GovernancePanel() {
 
   const logsRead = useQuery<{ logs: LLMCallLogEntry[]; total: number }>({
     queryKey: ['ai-governance-logs', logPage],
+    placeholderData: keepWhilePaging(['ai-governance-logs', logPage], 1),
     queryFn: () =>
       api.get(`/ai/governance/logs?size=${logsPageSize}&page=${logPage + 1}`).then((r) => r.data),
   });
   const logsData = logsRead.data;
+  const logsWait = logsRead.isPlaceholderData;
+  const [shownLogPage, callLog] = usePageTurn(logPage, logsWait);
 
   useStepBack(logPage + 1, logsData && Math.ceil((logsData.total ?? 0) / logsPageSize), (last) => setLogPage(last - 1));
 
@@ -634,7 +640,7 @@ function GovernancePanel() {
       {/* Call log */}
       <ReadProblem read={logsRead} message={t('AISettingsPage.callLog.loadError')} />
       {logsData && (logsData.logs?.length ?? 0) > 0 && (
-        <Card>
+        <Card ref={callLog}>
           <CardHeader>
             <CardTitle className="text-base">{t('AISettingsPage.callLog.title')}</CardTitle>
             <CardDescription>
@@ -642,7 +648,7 @@ function GovernancePanel() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="overflow-x-auto">
+            <div className={cn('overflow-x-auto', logsWait && WAITING_ROWS)} aria-busy={logsWait || undefined}>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
@@ -657,8 +663,8 @@ function GovernancePanel() {
                 <tbody>
                   {logsData.logs.map((log) => (
                     <tr key={log.id} className="border-b last:border-0">
-                      <td className="whitespace-nowrap py-1.5 pr-3 text-xs text-muted-foreground">
-                        {formatDateTime(new Date(log.created_at))}
+                      <td className="py-1.5 pr-3 text-xs text-muted-foreground">
+                        <DateTimeText value={new Date(log.created_at)} />
                       </td>
                       <td className="py-1.5 pr-3">
                         <Badge variant="outline" className="text-xs">{log.operation}</Badge>
@@ -677,7 +683,7 @@ function GovernancePanel() {
                           )}
                           {statusText(t, log.success ? 'succeeded' : 'failed')}
                         </span>
-                        {log.error && <p className="mt-0.5 min-w-48 max-w-md text-muted-foreground wrap-break-word">{log.error}</p>}
+                        {log.error && <p className="mt-0.5 min-w-36 max-w-md text-muted-foreground wrap-break-word">{log.error}</p>}
                       </td>
                     </tr>
                   ))}
@@ -689,25 +695,27 @@ function GovernancePanel() {
               <div className="flex items-center justify-between pt-3 border-t mt-3">
                 <p className="text-xs text-muted-foreground">
                   {t('AISettingsPage.pagination.showing', {
-                    from: logPage * logsPageSize + 1,
-                    to: Math.min((logPage + 1) * logsPageSize, logsData.total),
+                    from: shownLogPage * logsPageSize + 1,
+                    to: Math.min((shownLogPage + 1) * logsPageSize, logsData.total),
                     total: logsData.total,
                   })}
                 </p>
                 <div className="flex gap-1">
-                  <Button
+                  <Button turnsPage
                     variant="outline"
                     size="sm"
                     onClick={() => setLogPage((p) => Math.max(0, p - 1))}
-                    disabled={logPage === 0}
+                    disabled={shownLogPage === 0}
+                    busy={logsWait}
                   >
                     {t('AISettingsPage.pagination.previous')}
                   </Button>
-                  <Button
+                  <Button turnsPage
                     variant="outline"
                     size="sm"
                     onClick={() => setLogPage((p) => p + 1)}
-                    disabled={(logPage + 1) * logsPageSize >= logsData.total}
+                    disabled={(shownLogPage + 1) * logsPageSize >= logsData.total}
+                    busy={logsWait}
                   >
                     {t('AISettingsPage.pagination.next')}
                   </Button>

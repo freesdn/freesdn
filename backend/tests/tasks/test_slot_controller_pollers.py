@@ -16,8 +16,10 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+import pytest
 
-from app.core.device_breaker import controller_key
+from app.core import device_poll
+from app.core.device_breaker import controller_breaker, controller_key
 from app.core.device_slot import controller_slot_key, device_slots
 from app.db.models import ControllerStatus
 from app.tasks import sync as sync_tasks
@@ -50,7 +52,25 @@ def test_two_controllers_on_one_box_are_probed_one_after_another(env):
     assert a.status == b.status == ControllerStatus.CONNECTED
 
 
-def test_a_controller_discovery_is_talking_to_is_not_probed_or_marked(env):
+def test_the_health_check_waits_out_a_monitor(env):
+    """It holds the box for seconds, and starts just before the check each time (E1886)."""
+    row = _row(ControllerStatus.UNREACHABLE)
+    env([(row, lambda w: _Controller(w))])
+    held = _hold(controller_slot_key(row), "storage monitor")
+
+    async def one_tick():
+        async def let_go():
+            await asyncio.sleep(0.5)
+            await asyncio.to_thread(device_slots.release, held)
+
+        await asyncio.gather(let_go(), sync_tasks._check_controller_health())
+
+    asyncio.run(one_tick())
+    assert row.status == ControllerStatus.CONNECTED
+
+
+def test_a_controller_discovery_is_talking_to_is_not_probed_or_marked(env, monkeypatch):
+    monkeypatch.setattr(device_poll, "CONTROLLER_TURN_WAIT_S", 0.2)
     row = _row(ControllerStatus.CONNECTED)
     _, adapters = env([(row, lambda w: _Controller(w))])
     held = _hold(controller_slot_key(row), "controller discovery")
@@ -69,6 +89,55 @@ def test_an_unreachable_controller_is_left_alone_after_two_failed_checks(env):
         asyncio.run(sync_tasks._check_controller_health())
     assert adapters[row.id].calls == ["connect", "connect"]
     assert row.status == ControllerStatus.UNREACHABLE
+
+
+def test_a_check_during_the_pause_uses_up_no_login(env, monkeypatch):
+    """A check that asked nothing counted as the one login of five minutes, so the check
+    after the pause was "probed recently" (E1886)."""
+    given_back: list = []
+    monkeypatch.setattr(sync_tasks, "_free_probe_window", given_back.append)
+    row = _row(ControllerStatus.UNREACHABLE, name="unifi")
+    _, adapters = env([(row, lambda w: _Controller(w))])
+    for _ in range(controller_breaker.failure_threshold):
+        controller_breaker.record_failure(controller_key(row.id), "ConnectTimeout")
+    asyncio.run(sync_tasks._check_controller_health())
+    assert adapters[row.id].calls == []
+    assert given_back == [row.id]
+
+
+def test_a_controller_that_went_silent_is_asked_again_before_the_next_login(env, monkeypatch):
+    """Its login was less than five minutes ago (up to an hour, when set so), and its
+    monitors wait for this check: they stood still for all that time (E1886)."""
+    monkeypatch.setattr(sync_tasks, "_claim_probe_window", lambda *_a: False)
+    row = _row(ControllerStatus.CONNECTED, name="nas")
+    _, adapters = env([(row, lambda w: _Controller(w))])
+    asyncio.run(sync_tasks._check_controller_health())
+    assert adapters[row.id].calls == [], "no login while it answers"
+    key = controller_key(row.id)
+    for _ in range(controller_breaker.failure_threshold):
+        controller_breaker.record_failure(key, "ConnectTimeout")
+    controller_breaker._store(key, {**controller_breaker.status(key), "opened_until": 1.0})
+    asyncio.run(sync_tasks._check_controller_health())
+    assert adapters[row.id].calls == ["connect"]
+    assert controller_breaker.peek(key) == "closed"
+
+
+@pytest.mark.parametrize("missed", [1, controller_breaker.failure_threshold])
+def test_a_silence_the_status_does_not_show_yet_is_checked_at_once(env, monkeypatch, missed):
+    """A TrueNAS that was off read "connected" for seven minutes: the first check had asked it
+    less than five minutes ago, and the next two fell into the pause (lab, E1886)."""
+    monkeypatch.setattr(sync_tasks, "_claim_probe_window", lambda *_a: False)
+    row = _row(ControllerStatus.CONNECTED, name="nas")
+    gone = httpx.ConnectTimeout("no answer")
+    _, adapters = env([(row, lambda w: _Controller(w, fail=gone))])
+    for _ in range(missed):  # what its monitor saw
+        controller_breaker.record_failure(controller_key(row.id), "ConnectTimeout")
+    asyncio.run(sync_tasks._check_controller_health())
+    assert adapters[row.id].calls == ["connect"]
+    assert row.status == ControllerStatus.UNREACHABLE
+    # Said once: from here on the pauses count again.
+    asyncio.run(sync_tasks._check_controller_health())
+    assert adapters[row.id].calls == ["connect"]
 
 
 def test_a_refused_login_does_not_pause_the_controller(env):

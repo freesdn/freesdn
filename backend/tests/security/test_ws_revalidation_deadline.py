@@ -11,6 +11,7 @@ client sending ``auth`` frames kept a revoked session's socket receiving events.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -26,6 +27,7 @@ class _Socket:
     def __init__(self, frame: dict) -> None:
         self.headers = {"origin": "https://freesdn.test", "host": "freesdn.test"}
         self.cookies: dict[str, str] = {}
+        self.client = None
         self.frame = frame
         self.first = True
         self.frames = 0
@@ -35,15 +37,15 @@ class _Socket:
     async def accept(self) -> None:
         return None
 
-    async def receive_json(self) -> dict:
+    async def receive_text(self) -> str:
         if self.first:
             self.first = False
-            return {"type": "auth", "token": "signed-in"}
+            return json.dumps({"type": "auth", "token": "signed-in"})
         await asyncio.sleep(FRAME_GAP)
         self.frames += 1
         if self.frames > 12 or self.closed is not None:
             raise WebSocketDisconnect()
-        return dict(self.frame)
+        return json.dumps(self.frame)
 
     async def send_json(self, message: dict) -> None:
         self.sent.append(message)

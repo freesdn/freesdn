@@ -6,10 +6,12 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { api, getCookie, getApiErrorMessage } from '../lib/api';
+import { dropOpenRenewal, renewSession } from '../lib/api/client';
 import { isSessionUnknown, parseApiError } from '../lib/api/errors';
-import type { AxiosError } from 'axios';
+import { AxiosError } from 'axios';
 import { demoUser } from '@/demo/identity';
 import { isDemoMode } from '@/demo/mode';
+import { forgetEdits } from '@/lib/unsavedEdits';
 
 /**
  * Mirror the backend CurrentUser.has_permission wildcard semantics so the UI
@@ -117,6 +119,8 @@ export interface AuthState {
   _isAuthInitialized: boolean;
   /** Set while the server does not say who is signed in (busy, restarting); the page asks again at `retryAt`. */
   sessionWait: { message: string; retryAt: number } | null;
+  /** What the sign-in page says about the end of the last sign-in. */
+  endedNotice: 'sessionEnded' | 'serverNotTold' | null;
   error: string | null;
   mfaPending: boolean;
   mfaToken: string | null;
@@ -143,6 +147,9 @@ export interface AuthState {
   hasAllPermissions: (...permissions: string[]) => boolean;
 }
 
+/** Somebody who signs out goes away from the screen: a server that does not answer must not keep the page open. */
+const LOGOUT_ANSWER_MS = 5_000;
+
 export const useAuthStore = create<AuthState>()(
   devtools(
     persist(
@@ -154,6 +161,7 @@ export const useAuthStore = create<AuthState>()(
         _isHydrated: false,
         _isAuthInitialized: false,
         sessionWait: null,
+        endedNotice: null,
         error: null,
         mfaPending: false,
         mfaToken: null,
@@ -163,6 +171,7 @@ export const useAuthStore = create<AuthState>()(
           set((state) => {
             state.isLoading = true;
             state.error = null;
+            state.endedNotice = null;
             state.mfaPending = false;
             state.mfaToken = null;
           });
@@ -325,17 +334,42 @@ export const useAuthStore = create<AuthState>()(
             return;
           }
 
+          let told = true;
+          // The question whose cookies these are and a renewal can go before it, and have no limit of their own. What
+          // is still under way then is not sent any more: it could sign out the next person.
+          const limit = new AbortController();
+          let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             // Call logout endpoint to invalidate session + clear cookies
-            await api.post('/auth/logout');
-          } catch {
-            // Ignore errors during logout
+            await Promise.race([
+              api.post('/auth/logout', undefined, { signal: limit.signal }),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                  reject(new AxiosError('No answer', AxiosError.ECONNABORTED));
+                  limit.abort();
+                }, LOGOUT_ANSWER_MS);
+              }),
+            ]);
+          } catch (error: unknown) {
+            const { kind, status } = parseApiError(error);
+            // The cookies are those of another person by now. The page is being loaded again for them.
+            if (kind === 'cancelled') return;
+            told = status === 401; // ended already
+            // The server could not end the session, and only it can take its cookies away. Without this one the page
+            // asks for a sign-in: the next person at this computer had only to load it again to be signed in.
+            if (!told) {
+              dropOpenRenewal();
+              document.cookie = 'freesdn_csrf=; path=/; max-age=0';
+            }
+          } finally {
+            clearTimeout(timer);
           }
 
           // Clear local state
           set((state) => {
             state.user = null;
             state.isAuthenticated = false;
+            state.endedNotice = told ? null : 'serverNotTold';
             state.mfaPending = false;
             state.mfaToken = null;
           });
@@ -352,8 +386,7 @@ export const useAuthStore = create<AuthState>()(
           // payloads (query keys are not principal-scoped). Lazy import avoids a
           // circular dependency at module load.
           try {
-            const { queryClient } = await import('@/lib/queryClient');
-            queryClient.clear();
+            (await import('@/lib/queryClient')).forgetPerson();
           } catch {
             // Ignore · cache clear is best-effort
           }
@@ -386,8 +419,7 @@ export const useAuthStore = create<AuthState>()(
           }
 
           try {
-            // httpOnly refresh cookie is sent automatically
-            await api.post('/auth/refresh', {});
+            await renewSession();
 
             set((state) => {
               state.isAuthenticated = true;
@@ -396,8 +428,7 @@ export const useAuthStore = create<AuthState>()(
             return true;
           } catch (error: unknown) {
             if (isSessionUnknown(error)) return true;
-            // Refresh failed, clear auth state
-            await get().logout();
+            await sessionIsOver();
             return false;
           }
         },
@@ -411,10 +442,9 @@ export const useAuthStore = create<AuthState>()(
               state.user = normalizeUser(response.data);
             });
           } catch (error: unknown) {
-            // If unauthorized, clear auth state
             const axiosErr = error as AxiosError;
             if (axiosErr.response?.status === 401) {
-              await get().logout();
+              await sessionIsOver();
             }
           }
         },
@@ -470,6 +500,7 @@ export const useAuthStore = create<AuthState>()(
             state.isAuthenticated = true;
             state.isLoading = false;
             state.error = null;
+            state.endedNotice = null;
             state.mfaPending = false;
             state.mfaToken = null;
           });
@@ -551,6 +582,28 @@ export function checkSession(): Promise<void> {
     }
   })().finally(() => { sessionCheck = null; });
   return sessionCheck;
+}
+
+/**
+ * The server says that the sign-in is over. The sign-in page opens and says so. A browser that is opened again after a
+ * long time had no page open, so there is no text to speak of.
+ *
+ * It does not ask the server to sign out: the cookies can be the new ones of another tab, whose sign-in is good.
+ */
+export async function sessionIsOver(): Promise<void> {
+  const { user, isAuthenticated } = useAuthStore.getState();
+  // Every request that was under way hears it. The first one has done all of this.
+  if (!user && !isAuthenticated) return;
+  forgetEdits();
+  useAuthStore.setState({ user: null, isAuthenticated: false, endedNotice: user ? 'sessionEnded' : null });
+  // Drop ALL cached query data, exactly as the explicit logout path does. Query keys are not principal-scoped, so
+  // leaving the cache behind means the next user on a shared browser is served the previous user's device lists,
+  // connections and run payloads until each query refetches. Lazy import avoids a circular dependency at module load.
+  try {
+    (await import('@/lib/queryClient')).forgetPerson();
+  } catch {
+    // Ignore - cache clear is best-effort
+  }
 }
 
 /** Do not wait for the next try. */

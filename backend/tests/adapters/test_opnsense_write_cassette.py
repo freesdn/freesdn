@@ -1281,7 +1281,7 @@ async def kea_scope_lifecycle(adapter: Any) -> None:
     assert await adapter._detect_dhcp_backend() == "dnsmasq"
 
 
-# The lab's WAN gateway (lab-edge), which answers ping, and a name that never resolves.
+# The lab's WAN gateway, which answers ping, and a name that never resolves.
 PROBE_TARGET = "10.250.0.1"
 NO_SUCH_HOST = "no-such-host.invalid"
 

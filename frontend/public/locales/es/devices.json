@@ -10,7 +10,7 @@
   "discoverDevices": "Descubrir dispositivos",
   "status": {
     "online": "En línea",
-    "offline": "Fuera de línea",
+    "offline": "Sin conexión",
     "warning": "Advertencia",
     "error": "Error",
     "unknown": "Desconocido",
@@ -71,7 +71,7 @@
   "filters": {
     "allDevices": "Todos los dispositivos",
     "onlineOnly": "Solo en línea",
-    "offlineOnly": "Solo fuera de línea",
+    "offlineOnly": "Solo sin conexión",
     "byType": "Por tipo",
     "bySite": "Por sitio"
   },
@@ -123,7 +123,7 @@
     },
     "statusOptions": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "degraded": "Degradado",
       "adopting": "Adoptando",
       "provisioning": "Aprovisionando",
@@ -140,7 +140,7 @@
         "noDevices": "Sin dispositivos"
       },
       "offline": {
-        "title": "Desconectado",
+        "title": "Sin conexión",
         "degraded": "{{n}} degradados",
         "needsAttention": "Requiere atención"
       },
@@ -152,20 +152,20 @@
     },
     "cards": {
       "otherVendors": "Otros fabricantes",
-      "healthOverview": "Resumen de estado",
+      "healthOverview": "Resumen de salud",
       "byType": "Por tipo",
       "byVendor": "Por fabricante"
     },
     "metrics": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "degraded": "Degradado",
       "pending": "Pendiente",
       "avgCpu": "CPU promedio",
       "avgMemory": "Memoria promedio"
     },
     "filters": {
-      "searchPlaceholder": "Buscar por nombre, IP, MAC, modelo o fabricante…",
+      "searchPlaceholder": "Nombre, IP, MAC, modelo…",
       "byTypeAria": "Filtrar por tipo de dispositivo",
       "byStatusAria": "Filtrar por estado",
       "byVendorAria": "Filtrar por fabricante",
@@ -254,7 +254,7 @@
     },
     "statuses": {
       "online": "En línea",
-      "offline": "Desconectado",
+      "offline": "Sin conexión",
       "degraded": "Degradado",
       "adopting": "Adoptando",
       "provisioning": "Aprovisionando",
@@ -399,7 +399,7 @@
       "unknown": "Desconocido"
     },
     "systemHealth": {
-      "title": "Estado del sistema",
+      "title": "Salud del sistema",
       "cpu": "CPU",
       "memory": "Memoria",
       "uptime": "Tiempo activo",

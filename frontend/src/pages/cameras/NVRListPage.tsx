@@ -69,6 +69,7 @@ import { vendorLabel } from '@/components/ui/type-badge';
 import { useToast } from '@/hooks/use-toast';
 import { Download } from 'lucide-react';
 import { AddDeviceDialog } from '@/components/cameras/AddDeviceDialog';
+import { wholeList } from '@/lib/api/readAllPages';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import {
   AlertDialog,
@@ -199,7 +200,7 @@ function NVRCard({
   return (
     <Card
       className={cn('cursor-pointer hover:border-primary/40 transition-colors group', PRESSABLE_FOCUS)}
-      {...opensPage(`/cameras/nvrs/${nvr.id}`, () => onNavigate(nvr.id), { role: null })}
+      {...opensPage(`/cameras/nvrs/${nvr.id}`, () => onNavigate(nvr.id), { role: 'group', label: nvr.name })}
     >
       <CardContent noOffset className="p-4 space-y-3">
         {/* Header */}
@@ -319,7 +320,7 @@ export default function NVRListPage() {
   // ── Data Queries ──
   const { data: nvrsData, isLoading, isError, error: failure, refetch } = useQuery({
     queryKey: ['nvrs', { siteId: selectedSiteId }],
-    queryFn: async () => (await nvrApi.getAll({ limit: 200, site_id: selectedSiteId || undefined })).data,
+    queryFn: async () => (await wholeList<NVRDevice>(200, (offset) => nvrApi.getAll({ limit: 200, offset, site_id: selectedSiteId || undefined }))).data,
     refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
@@ -456,8 +457,8 @@ export default function NVRListPage() {
     },
   });
 
-  // Loading skeleton
-  if (isLoading) {
+  // Loading skeleton. Not over the open form: when the header's site is removed the list is read anew, and what was typed was lost.
+  if (isLoading && !addDialogOpen) {
     return (
       <div className="space-y-6">
         <Skeleton className="h-10 w-48" />
@@ -479,7 +480,7 @@ export default function NVRListPage() {
         icon={Server}
         onRefresh={() => { void refetch(); void refetchStats(); }}
         refreshing={isLoading}
-        secondaryActions={[{ label: t('NVRListPage.actions.export'), icon: Download, onClick: handleExport }]}
+        secondaryActions={[{ label: t('NVRListPage.actions.export'), icon: Download, onClick: handleExport, disabled: filteredNVRs.length === 0 }]}
         primaryAction={{ label: t('NVRListPage.actions.addNvr'), icon: Plus, onClick: () => setAddDialogOpen(true), disabled: !mayWrite }}
       />
 

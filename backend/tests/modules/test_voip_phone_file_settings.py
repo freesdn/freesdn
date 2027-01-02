@@ -3,7 +3,7 @@
 """A phone's file sets no emergency calling setting (E588).
 
 A template's raw P-values, a phone's own and another vendor's SIP settings go into the file
-under the names somebody typed. FreeSDN never touches those settings (owner rule): they are
+under the names somebody typed. FreeSDN never touches those settings (project rule): they are
 refused when they are saved, and a row saved before that gets no file. Real PostgreSQL; no
 phone is contacted.
 """

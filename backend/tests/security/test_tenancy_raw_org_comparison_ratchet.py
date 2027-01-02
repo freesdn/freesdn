@@ -8,7 +8,7 @@ can merge without a decision about how it is scoped. It does not gate ADOPTION.
 per-user site grants and the scoped-key fail-closed rule, all in one place), but
 most queries still hand-roll ``Model.organization_id == org``, and a newly
 written query that forgets the comparison, or gets the site grant wrong, merges
-as easily as one that does not. Owner decision 2026-11-13: CI ratchet only, the
+as easily as one that does not. Project decision 2026-11-13: CI ratchet only, the
 raw count can only go down.
 
 WHAT COUNTS

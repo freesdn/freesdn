@@ -21,7 +21,6 @@
  */
 
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Camera,
@@ -33,21 +32,22 @@ import {
   Move,
   Circle,
   Rewind,
-  ExternalLink,
-  Info,
 } from 'lucide-react';
+import { formatDateTime } from '@/lib/formatLocale';
+import { useServerReach } from '@/lib/serverReach';
 import { cn } from '@/lib/utils';
 import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { MseLivePlayer } from '../MseLivePlayer';
 import { cameraEventLabel } from '../cameraEventTypes';
 import type { WallCamera, CellHighlight, CellReplay } from './types';
 import { useCanvasStream } from './useCanvasStream';
+import { EmptyTileMenu, WallTileMenu, type TileChoice } from './WallTileMenu';
 
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
 
-interface WallCellProps {
+export interface WallCellProps {
   /** Camera to display (null = empty slot) */
   camera: WallCamera | null;
   /** Pre-fetched snapshot URL from the engine */
@@ -56,6 +56,10 @@ interface WallCellProps {
   snapshotLoading: boolean;
   /** Whether the snapshot had an error */
   snapshotError: boolean;
+  /** When the picture arrived */
+  snapshotAt?: number;
+  /** Every try since then failed: the tile says from when its picture is */
+  snapshotOld?: boolean;
   /** Cell index in the grid */
   index: number;
   /** Stream quality in live mode */
@@ -80,6 +84,10 @@ interface WallCellProps {
   onOpenDetail: (cameraId: string) => void;
   /** Called when a camera is dropped onto this cell (drag-drop) */
   onCameraAssign?: (index: number, cameraId: string) => void;
+  /** Cameras that the tile's menu can put here */
+  choices?: TileChoice[];
+  /** Called when one of them is chosen in the menu: the focus stays in the tile */
+  onCameraChoose?: (index: number, cameraId: string) => void;
   /** Called when user requests instant replay */
   onReplay?: (index: number, seconds: number) => void;
   /** Called when user cancels replay */
@@ -94,11 +102,15 @@ interface WallCellProps {
   liveLimit?: number;
 }
 
+const NO_CHOICES: TileChoice[] = [];
+
 export const WallCell = memo(function WallCell({
   camera,
   snapshotSrc,
   snapshotLoading,
   snapshotError,
+  snapshotAt,
+  snapshotOld = false,
   index,
   streamQuality,
   streamMode,
@@ -111,6 +123,8 @@ export const WallCell = memo(function WallCell({
   onRemove,
   onOpenDetail,
   onCameraAssign,
+  choices = NO_CHOICES,
+  onCameraChoose,
   onReplay,
   onCancelReplay,
   targetFps = 10,
@@ -122,9 +136,8 @@ export const WallCell = memo(function WallCell({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isOnline = camera && (camera.status === 'online' || camera.status === 'recording');
   const [dragOver, setDragOver] = useState(false);
-  const [showContextMenu, setShowContextMenu] = useState(false);
-  const [contextMenuPos, setContextMenuPos] = useState({ x: 0, y: 0 });
-  const contextMenuRef = useRef<HTMLDivElement>(null);
+  /** Where the right button was pressed, inside the tile */
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
 
   // Should this cell show a live stream? (live mode AND within budget)
   const shouldShowLive = streamMode === 'live' && withinLiveBudget && !!isOnline && !replay;
@@ -133,9 +146,12 @@ export const WallCell = memo(function WallCell({
   // to the canvas-MJPEG engine, then to snapshots. Reset when the camera changes.
   const [mseError, setMseError] = useState(false);
   const cellCameraId = camera?.id ?? null;
+  // Also when the server was away and is back. The streams give up after half a minute, and the tile then showed an old
+  // picture until the wall was opened again.
+  const returns = useServerReach((s) => s.returns);
   useEffect(() => {
     setMseError(false);
-  }, [cellCameraId]);
+  }, [cellCameraId, returns]);
   const useMjpegFallback = shouldShowLive && mseError;
 
   // Canvas-based MJPEG streaming with auto-reconnect, only after MSE fails, so
@@ -148,18 +164,6 @@ export const WallCell = memo(function WallCell({
     quality: streamQuality,
     staggerMs,
   });
-
-  // Close context menu on outside click
-  useEffect(() => {
-    if (!showContextMenu) return;
-    const handler = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setShowContextMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [showContextMenu]);
 
   const handleDoubleClick = useCallback(() => {
     if (camera) onOpenDetail(camera.id);
@@ -211,24 +215,15 @@ export const WallCell = memo(function WallCell({
     e.dataTransfer.effectAllowed = 'move';
   }, [camera, index]);
 
-  // ── Context menu ──
+  // ── The tile's menu, at the pointer ──
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
-    if (!camera || !isOnline) return;
     e.preventDefault();
     e.stopPropagation();
-    // Clamp to viewport to prevent overflow
-    const menuW = 200;
-    const menuH = 260;
-    const x = Math.min(e.clientX, window.innerWidth - menuW);
-    const y = Math.min(e.clientY, window.innerHeight - menuH);
-    setContextMenuPos({ x: Math.max(0, x), y: Math.max(0, y) });
-    setShowContextMenu(true);
-  }, [camera, isOnline]);
+    const tile = e.currentTarget.getBoundingClientRect();
+    setMenuAt({ x: e.clientX - tile.left, y: e.clientY - tile.top });
+  }, []);
 
-  const handleReplay = useCallback((seconds: number) => {
-    setShowContextMenu(false);
-    onReplay?.(index, seconds);
-  }, [index, onReplay]);
+  const choose = onCameraChoose && ((cameraId: string) => onCameraChoose(index, cameraId));
 
   // ── Empty cell ──
   if (!camera) {
@@ -243,10 +238,43 @@ export const WallCell = memo(function WallCell({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <Camera className={cn('text-muted-foreground/20', compact ? 'h-4 w-4' : 'h-6 w-6')} />
+        {choose && choices.length > 0 ? (
+          <EmptyTileMenu index={index} compact={compact} choices={choices} onChoose={choose} />
+        ) : (
+          <Camera className={cn('text-muted-foreground/20', compact ? 'h-4 w-4' : 'h-6 w-6')} />
+        )}
       </div>
     );
   }
+
+  /** An old picture looks like the present one, so it carries its time. */
+  const pictureTime = snapshotSrc && snapshotAt !== undefined && (
+    <div
+      className={cn(
+        'absolute left-1/2 -translate-x-1/2 z-10 max-w-full truncate rounded bg-warning text-black font-medium',
+        compact ? 'bottom-4 px-1 text-[9px]' : 'bottom-7 px-1.5 py-0.5 text-[11px]',
+      )}
+    >
+      {t('WallCell.status.pictureFrom', { time: formatDateTime(snapshotAt, Date.now() - snapshotAt < 12 * 3_600_000 ? 'timeShort' : 'dayTime') })}
+    </div>
+  );
+
+  const menu = (
+    <WallTileMenu
+      camera={camera}
+      index={index}
+      online={!!isOnline}
+      compact={compact}
+      choices={choices}
+      pointer={menuAt}
+      onPointerClose={() => setMenuAt(null)}
+      onChoose={choose}
+      onReplay={onReplay && ((seconds) => onReplay(index, seconds))}
+      onLiveView={() => onFocus(camera.id)}
+      onOpenDetail={() => onOpenDetail(camera.id)}
+      onRemove={() => onRemove(index)}
+    />
+  );
 
   // ── Offline cell ──
   if (!isOnline) {
@@ -258,6 +286,7 @@ export const WallCell = memo(function WallCell({
         )}
         style={{ contain: 'layout style paint' }}
         onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
         draggable
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
@@ -279,8 +308,8 @@ export const WallCell = memo(function WallCell({
             <Circle className="h-2 w-2 fill-destructive text-destructive" />
           </div>
         )}
-        {/* Remove button */}
-        <div className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+        <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+          {menu}
           <button aria-label={t('common:remove')}
             onClick={handleRemove}
             className="h-5 w-5 rounded bg-black/60 hover:bg-black/80 flex items-center justify-center text-white/80 hover:text-white"
@@ -335,12 +364,16 @@ export const WallCell = memo(function WallCell({
             <span className="text-[10px] text-white font-medium flex items-center gap-1">
               <Rewind className="h-3 w-3" /> {t('WallCell.replay.label')}
             </span>
-            <button aria-label={t('common:cancel')}
-              onClick={(e) => { e.stopPropagation(); onCancelReplay?.(index); }}
-              className="text-white/80 hover:text-white"
-            >
-              <X className="h-3 w-3" />
-            </button>
+            {/* The menu here too: a right click opened nothing, and the menu came up by itself once the replay was closed. */}
+            <div className="flex items-center gap-1">
+              {menu}
+              <button aria-label={t('common:cancel')}
+                onClick={(e) => { e.stopPropagation(); onCancelReplay?.(index); }}
+                className="text-white/80 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           </div>
         </>
       ) : shouldShowLive && !mseError ? (
@@ -360,12 +393,15 @@ export const WallCell = memo(function WallCell({
         canvasError ? (
           /* Stream failed · fall back to snapshot */
           snapshotSrc ? (
-            <img
-              src={snapshotSrc}
-              alt={camera.name}
-              className="w-full h-full object-contain"
-              draggable={false}
-            />
+            <>
+              <img
+                src={snapshotSrc}
+                alt={camera.name}
+                className="w-full h-full object-contain"
+                draggable={false}
+              />
+              {pictureTime}
+            </>
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-muted/50">
               <VideoOff className={cn('text-muted-foreground/30', compact ? 'h-4 w-4' : 'h-6 w-6')} />
@@ -403,12 +439,15 @@ export const WallCell = memo(function WallCell({
         /* Snapshot thumbnail with adaptive refresh */
         <>
           {snapshotSrc ? (
-            <img
-              src={snapshotSrc}
-              alt={camera.name}
-              className="w-full h-full object-contain"
-              draggable={false}
-            />
+            <>
+              <img
+                src={snapshotSrc}
+                alt={camera.name}
+                className="w-full h-full object-contain"
+                draggable={false}
+              />
+              {snapshotOld && pictureTime}
+            </>
           ) : snapshotError ? (
             /* Snapshot fetch failed and we have no cached frame · honest
                "unavailable" state instead of a permanent spinner. */
@@ -501,10 +540,11 @@ export const WallCell = memo(function WallCell({
       {/* Hover controls. The layer sits over the name label, so the full name is its hover hint. */}
       {!replay && (
         <div
-          className="absolute inset-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity z-20"
+          className="absolute inset-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity z-20"
           title={camera.name}
         >
           <div className="absolute top-1 right-1 flex gap-1">
+            {menu}
             {isOnline && (
               <button
                 onClick={handleFocus}
@@ -529,67 +569,6 @@ export const WallCell = memo(function WallCell({
             </button>
           </div>
         </div>
-      )}
-
-      {/* ── Right-click context menu (portal to escape CSS containment) ── */}
-      {showContextMenu && createPortal(
-        <div
-          ref={contextMenuRef}
-          className="fixed z-50 bg-popover border border-border rounded-md shadow-lg py-1 min-w-[180px] text-sm"
-          style={{ left: contextMenuPos.x, top: contextMenuPos.y }}
-        >
-          <div title={camera.name} className="px-2 py-1 text-xs font-medium text-muted-foreground truncate border-b border-border mb-1">
-            {camera.name}
-          </div>
-          {onReplay && (
-            <>
-              <button
-                className="w-full px-3 py-1.5 text-left hover:bg-accent flex items-center gap-2"
-                onClick={() => handleReplay(30)}
-              >
-                <Rewind className="h-3.5 w-3.5" /> {t('WallCell.menu.replayLast30s')}
-              </button>
-              <button
-                className="w-full px-3 py-1.5 text-left hover:bg-accent flex items-center gap-2"
-                onClick={() => handleReplay(60)}
-              >
-                <Rewind className="h-3.5 w-3.5" /> {t('WallCell.menu.replayLast1min')}
-              </button>
-              <button
-                className="w-full px-3 py-1.5 text-left hover:bg-accent flex items-center gap-2"
-                onClick={() => handleReplay(300)}
-              >
-                <Rewind className="h-3.5 w-3.5" /> {t('WallCell.menu.replayLast5min')}
-              </button>
-              <div className="border-t border-border my-1" />
-            </>
-          )}
-          <button
-            className="w-full px-3 py-1.5 text-left hover:bg-accent flex items-center gap-2"
-            onClick={() => { setShowContextMenu(false); if (camera) onFocus(camera.id); }}
-          >
-            <Maximize2 className="h-3.5 w-3.5" /> {t('WallCell.menu.openLiveView')}
-          </button>
-          <button
-            className="w-full px-3 py-1.5 text-left hover:bg-accent flex items-center gap-2"
-            onClick={() => { setShowContextMenu(false); if (camera) onOpenDetail(camera.id); }}
-          >
-            <ExternalLink className="h-3.5 w-3.5" /> {t('WallCell.menu.openDetailPage')}
-          </button>
-          {camera.ip_address && (
-            <div className="px-3 py-1 text-[10px] text-muted-foreground flex items-center gap-1">
-              <Info className="h-3 w-3" /> {camera.ip_address}
-            </div>
-          )}
-          <div className="border-t border-border my-1" />
-          <button
-            className="w-full px-3 py-1.5 text-left hover:bg-destructive/10 text-destructive flex items-center gap-2"
-            onClick={(e) => { setShowContextMenu(false); handleRemove(e); }}
-          >
-            <X className="h-3.5 w-3.5" /> {t('WallCell.menu.removeFromWall')}
-          </button>
-        </div>,
-        document.body,
       )}
     </div>
   );

@@ -11,7 +11,8 @@
     },
     "export": {
       "successTitle": "Export complete",
-      "successDescription": "The audit log has been downloaded. The action filter applies to it, the search and the site do not.",
+      "successDescription": "The audit log has been downloaded. The file holds the rows that the search, the action and the site leave.",
+      "successWhole": "The whole audit log has been downloaded. For a part of it, set a filter on the Audit logs tab and export there.",
       "truncatedTitle": "Export truncated",
       "truncatedDescription": "Exported the first {{limit}} of {{total}} matching rows. Choose one action on the Audit logs tab to export fewer rows.",
       "errorTitle": "Export failed",

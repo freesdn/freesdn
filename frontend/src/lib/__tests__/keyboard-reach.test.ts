@@ -31,4 +31,24 @@ describe('keyboard reach', () => {
     );
     expect(offenders).toEqual([]);
   });
+
+  /**
+   * What is dragged, drawn, double-clicked or right-clicked is no stop of the Tab key, so nothing above saw it: a camera
+   * got into a tile of the wall, and a detection area got its points, with the mouse only. Each file that has such a
+   * thing says here which way there is with the keys. A new one needs that way first, then its line.
+   */
+  it('what is dragged, drawn or right-clicked has a way with the keyboard', () => {
+    const WITH_KEYS: Record<string, string> = {
+      'CameraCanvasOverlay.tsx': 'the motion grid is one stop: arrow keys and Space',
+      'RecordingTimeline.tsx': 'the playhead is a slider',
+      'RegionEditor.tsx': 'the picture is a stop with a cross, each point is a slider',
+      'WallCameraSidebar.tsx': 'the menu of a tile puts a camera into it (WallTileMenu)',
+      'WallCell.tsx': 'the button of the tile opens the same menu as the right mouse button',
+    };
+    const found = Object.entries(sources)
+      .filter(([, text]) => /<[a-z][^<]*?\b(draggable(?=\s*\/?>|\s*\r?\n)|onDragStart=|onContextMenu=|onDoubleClick=|onPointerDown=|onMouseDown=)/.test(text.replace(/=>/g, '')))
+      .map(([file]) => file.split('/').pop()!)
+      .filter((file) => file !== 'WallTileMenu.tsx'); // only stops its own clicks
+    expect(found.sort()).toEqual(Object.keys(WITH_KEYS).sort());
+  });
 });

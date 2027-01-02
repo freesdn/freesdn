@@ -112,7 +112,7 @@ async def get_rule(
         )
 
 
-# The rule book is read-only since 27.01 (owner decision, 2026-12-08). Its rules are
+# The rule book is read-only since 27.01 (project decision, 2026-12-08). Its rules are
 # FreeSDN's own records: nothing ever sent them to a gateway, and a rule book that takes
 # edits reads like live rules. The list and one rule stay readable, and backup and
 # restore keep carrying them (``backup.py``); a later release removes the rule book with

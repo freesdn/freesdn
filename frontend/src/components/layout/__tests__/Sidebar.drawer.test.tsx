@@ -5,7 +5,7 @@
  * keeps it, and Escape closes it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { api } from '@/lib/api';
@@ -55,6 +55,15 @@ describe('the sidebar as a drawer', () => {
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(menu).toHaveFocus();
+  });
+
+  it('is never narrow, and has no button that makes it narrow', async () => {
+    // The button only set the width of the wide screen's sidebar and took room from the menu.
+    const user = userEvent.setup();
+    renderWithProviders(<MainLayout><p>Page</p></MainLayout>);
+    await user.click(screen.getByRole('button', { name: 'Open menu' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Main navigation' });
+    expect(within(dialog).queryByRole('button', { name: /collapse|expand sidebar/i })).toBeNull();
   });
 
   it('is as high as what a phone shows, not as the screen without the bars of the browser', () => {

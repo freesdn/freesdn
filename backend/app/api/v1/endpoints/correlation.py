@@ -275,6 +275,23 @@ async def list_incidents(
     return IncidentListResponse(incidents=await incidents_as_seen(db, incidents), total=total)
 
 
+async def _assert_site_in_use(db: AsyncSession, site_id: UUID, org_id: UUID | None) -> None:
+    """404 for a site of somebody else, and for one that was removed (E1856)."""
+    from sqlalchemy import select as _sql_select
+
+    from app.models.core import Site as _Site
+
+    check = await db.execute(
+        _sql_select(_Site.id).where(
+            _Site.id == site_id,
+            _Site.organization_id == org_id,
+            _Site.deleted_at.is_(None),
+        )
+    )
+    if check.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Site not found")
+
+
 @router.post(
     "/incidents",
     response_model=IncidentResponse,
@@ -293,18 +310,7 @@ async def create_incident(
     # incident against another tenant's site or surfaced as a raw 500
     # FK violation to the client. Verify ownership.
     if body.site_id is not None:
-        from sqlalchemy import select as _sql_select
-
-        from app.models.core import Site as _Site
-
-        check = await db.execute(
-            _sql_select(_Site.id).where(
-                _Site.id == body.site_id,
-                _Site.organization_id == org_id,
-            )
-        )
-        if check.scalar_one_or_none() is None:
-            raise HTTPException(status_code=404, detail="Site not found")
+        await _assert_site_in_use(db, body.site_id, org_id)
 
         # Per-user site grant: a site-limited operator may only anchor an
         # incident to a site they hold a grant for (no-op for admins).
@@ -473,6 +479,8 @@ async def trigger_correlation(
     # When a site_id IS supplied by an unrestricted caller, it must still be an
     # org-owned site they can access (no-op for admins / None site_id).
     assert_can_access_site(user, body.site_id, detail="Site not found")
+    if body.site_id is not None:
+        await _assert_site_in_use(db, body.site_id, org_id)
     service = EventCorrelationService(db)
     result = await service.correlate(
         organization_id=org_id,

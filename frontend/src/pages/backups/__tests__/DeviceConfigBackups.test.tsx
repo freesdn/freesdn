@@ -4,6 +4,7 @@
 import type { ReactNode } from 'react';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { turns } from '@/test-utils';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ToastProvider } from '@/components/ui/toast';
@@ -73,6 +74,8 @@ beforeEach(() => {
   useAuthStore.setState({ user: user('super_admin'), isAuthenticated: true });
   document.cookie = 'freesdn_csrf=synthetic-csrf; path=/';
   api.defaults.adapter = async (config) => {
+    // Before the first request the page asks whose cookies these are.
+    if (config.url === '/auth/me') return { config, data: useAuthStore.getState().user, status: 200, statusText: 'OK', headers: {} } as AxiosResponse;
     const key = `${config.method?.toUpperCase()} ${config.url}`;
     requests.push(key);
     const handler = routes[key];
@@ -119,7 +122,7 @@ describe('DatabaseBackupStatusCard', () => {
   it('is not even requested for a non-admin', async () => {
     useAuthStore.setState({ user: user('viewer') });
     renderWithClient(<DatabaseBackupStatusCard />);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turns();
     expect(requests).toEqual([]);
     expect(screen.queryByTestId('database-backup-status')).toBeNull();
   });
@@ -189,7 +192,7 @@ describe('DeviceConfigBackupsSection', () => {
     renderWithClient(<DeviceConfigBackupsSection />);
     fireEvent.click(await screen.findByRole('button', { name: /Back up now/ }));
     await waitFor(() => expect(requests).toContain(`POST /config-backups/${target.id}/capture`));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turns();
     expect(requests.filter((r) => r.startsWith('POST')).length).toBe(1);
   });
 

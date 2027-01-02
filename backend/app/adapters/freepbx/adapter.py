@@ -440,7 +440,7 @@ class FreePBXAdapter(BaseAdapter):
         ``ADAPTER_READ_ONLY=true`` blocks every PBX write (extensions, trunks,
         ring groups, queues, IVRs, routes, reload) except inside an approved staged
         apply, and live call control too (AMI originate, hang up, redirect, queue
-        member add/remove/pause: owner, 2026-12-12; they used to pass with
+        member add/remove/pause: decided 2026-12-12; they used to pass with
         ``force=True``). ``force=True`` never lifts read-only mode.
         """
         # Resolve the LIVE runtime read-only flag (Settings-UI/Redis override,

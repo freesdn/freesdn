@@ -6,7 +6,7 @@
  * container in "local". The store and node chosen for one archive also stayed for the next one. And the message after
  * it said a restore overwrites the guest, while FreeSDN never asks Proxmox to overwrite.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { body, installHypervisorFixture, MAIN, node } from './hypervisorPageFixture';
@@ -81,6 +81,27 @@ it('starts the next archive without the target chosen for the one before', async
   await pick(user, dialog, 'Target storage', 'fast');
   await user.type(within(dialog).getByLabelText('VMID (required)'), '300');
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+  const next = (await openRestore(VM)).dialog;
+  expect(within(next).getByRole('combobox', { name: 'Target node' })).toHaveTextContent('pve1');
+  expect(within(next).getByRole('combobox', { name: 'Target storage' })).toHaveTextContent('Same as in the backup');
+  expect(within(next).getByLabelText('VMID (required)')).toHaveValue(null);
+});
+
+it('starts empty for another cluster when the one it was opened for is removed', async () => {
+  const other = { id: 'c2', name: 'Attic', controller_type: 'proxmox' };
+  for (const path of ['nodes', 'nodes/pve1/storage', 'nodes/pve2/storage', 'nodes/pve1/storage/nas/content']) {
+    state.answers[`GET /hypervisor/controllers/c2/${path}`] = state.answers[`GET ${C}/${path}`];
+  }
+  state.controllers = [...state.controllers, other];
+  const { queryClient } = mount('storage');
+  const { user, dialog } = await openRestore(VM);
+  await pick(user, dialog, 'Target node', 'pve2');
+  await pick(user, dialog, 'Target storage', 'fast');
+  await user.type(within(dialog).getByLabelText('VMID (required)'), '300');
+  state.controllers = [other];
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['controllers'] }); });
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
   const next = (await openRestore(VM)).dialog;

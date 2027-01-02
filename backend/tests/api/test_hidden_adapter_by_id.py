@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 FreeSDN
-"""A hidden adapter is refused by its id too (owner decision 2026-12-19, SORT row 129).
+"""A hidden adapter is refused by its id too (project decision 2026-12-19, SORT row 129).
 
 UniFi Protect is hidden for 27.01 (``HIDDEN_ADAPTERS``): no list offers it. A caller that
 named it anyway still got it: an adoption by ``driver_id`` made a Protect device, and the

@@ -10,7 +10,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import AlertRulesPage from '../AlertRulesPage';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 
 // Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
 vi.setConfig({ testTimeout: 20_000 });
@@ -169,7 +169,7 @@ it('a save of another rule that finishes late leaves the open form alone', async
   await user.clear(nameB);
   await user.type(nameB, 'Uplink down');
   finish({ data: ruleA });
-  await new Promise((r) => setTimeout(r, 50));
+  await turns();
 
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   expect(screen.getByRole('textbox', { name: 'Rule name *' })).toHaveValue('Uplink down');
@@ -193,7 +193,7 @@ it('a slow save of a rule leaves the form alone once the rule is opened again', 
   await user.clear(name);
   await user.type(name, 'CPU very high');
   finish({ data: ruleA });
-  await new Promise((r) => setTimeout(r, 50));
+  await turns();
 
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   expect(screen.getByRole('textbox', { name: 'Rule name *' })).toHaveValue('CPU very high');

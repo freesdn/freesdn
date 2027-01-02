@@ -49,7 +49,7 @@ import { useTranslation } from 'react-i18next';
 import { controllersApi, type TestConnectionResult, type ControllerMetadata } from '@/lib/api';
 import { cn, formatRelativeTime, formatUptime, formatWatts } from '@/lib/utils';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { statusText, statusTone, STATUS_TONE_DOT } from '@/lib/statusText';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -392,7 +392,7 @@ export function ControllerDetailsSheet({
                 {/* Main counts */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                   <div className="rounded-lg border p-2.5 text-center">
-                    <div className="text-xl font-bold">{dc.total}</div>
+                    <div className="text-xl font-bold">{formatCount(dc.total)}</div>
                     <div className="text-xs text-muted-foreground">{t('ControllerDetailsSheet.devices.total')}</div>
                   </div>
                   <div className="rounded-lg border p-2.5 text-center">

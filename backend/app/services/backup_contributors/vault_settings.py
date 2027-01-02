@@ -271,13 +271,15 @@ def nothing_opened(left_out: dict[str, list[str]], *, only_the_salt: bool = Fals
             "None of the stored logins of devices and services can be opened here, while a "
             "second factor or a sign-in provider can. So ENCRYPTION_SALT is not the one they "
             f"were stored with, and no archive was stored. This concerns {counts}. Put the old "
-            "value back and restart. If it is lost, enter these logins again, then retry the "
-            "backup."
+            "value back in the env file and run install.sh again or docker compose up -d; a "
+            "restart does not read the file. If it is lost, enter these logins again, then "
+            "retry the backup."
         )
     return (
         "None of the stored secrets can be opened with the key of this installation, so a full "
         f"backup would hold none of them, and no archive was stored. This concerns {counts}. "
-        "If SECRET_KEY or ENCRYPTION_SALT was changed, put the old value back and restart. If "
+        "If SECRET_KEY or ENCRYPTION_SALT was changed, put the old value back in the env file "
+        "and run install.sh again or docker compose up -d; a restart does not read the file. If "
         "it is lost, enter these secrets again, then retry the backup."
     )
 

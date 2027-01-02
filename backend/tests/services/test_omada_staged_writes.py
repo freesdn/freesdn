@@ -58,7 +58,8 @@ def test_the_tables_hold_what_the_appliers_took() -> None:
     assert len(adapter_omada_firmware._APPLY) == 5
     # 6.3 WireGuard interfaces (create, update, delete) joined the VPN table.
     assert len(adapter_omada_vpn._APPLY) == 30
-    assert len(adapter_omada_switch_ports._APPLY) == 2
+    # The restart of a port joined its two states.
+    assert len(adapter_omada_switch_ports._APPLY) == 3
     # Every profile type takes create, update and delete.
     assert len(adapter_omada_profiles._APPLY) == 3 * len(adapter_omada_profiles._PROFILE_TYPES)
 

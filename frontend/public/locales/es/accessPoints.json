@@ -122,7 +122,7 @@
       "ssids": "SSID",
       "clients": "Clientes",
       "configuration": "Configuración",
-      "rfHealth": "Estado de RF",
+      "rfHealth": "Salud de RF",
       "rogueAps": "AP no autorizados",
       "radioSettings": "Configuración de radio"
     },
@@ -199,7 +199,7 @@
     },
     "rfHealth": {
       "noController": "No hay controlador disponible para los datos de RF.",
-      "loadError": "No se pudieron cargar los datos de estado de RF. El controlador puede no estar accesible o esta función puede no ser compatible.",
+      "loadError": "No se pudieron cargar los datos de salud de RF. El controlador puede no estar accesible o esta función puede no ser compatible.",
       "noChannelDataTitle": "Sin datos de canal",
       "noChannelDataDescription": "Los datos de utilización de canal aún no están disponibles. Estos datos se recopilan durante el funcionamiento del AP.",
       "utilization": "Utilización",

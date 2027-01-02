@@ -82,6 +82,7 @@
       "deleteDescription": "Please delete users individually for safety."
     },
     "toast": {
+      "nothingChanged": "Nothing was changed",
       "errorTitle": "Error",
       "createError": "Failed to create user",
       "deleteError": "Failed to delete user",

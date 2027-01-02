@@ -5,7 +5,7 @@
 FFmpeg takes an RTSP login only in the URL it is given, so live HLS and codec
 detection put the camera's (or its NVR's) login on the command line, where any
 account on the Docker host can read it in /proc/<pid>/cmdline while the stream runs
-(review on 26.12.0; owner 2026-12-05: fix in 27.01 through go2rtc). Now the
+(review on 26.12.0; decided 2026-12-05: fix in 27.01 through go2rtc). Now the
 URL with the login goes to go2rtc, which keeps it in memory, and FFmpeg and ffprobe
 read go2rtc's own RTSP copy of the stream on the compose network.
 """

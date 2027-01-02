@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Which roles a caller may give (owner, 2026-12-21: site admin is offered too, and nobody assigns a role above their
+ * Which roles a caller may give (decided 2026-12-21: site admin is offered too, and nobody assigns a role above their
  * own). Every caller is offered the roles strictly below theirs, as the server enforces. Edit shows the account's
  * current role also when it is not one of these; it cannot be changed then, and a role nobody changed is not sent.
  */

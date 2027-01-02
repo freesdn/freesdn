@@ -15,7 +15,7 @@ This module adds the missing op-aware checkpoint, mirroring
 ``adapter_opnsense_preflight`` / ``adapter_proxmox_preflight``: it classifies a
 staged change's destructiveness and BLOCKS a CATASTROPHIC / irreversible
 operation unless the staged payload carries an explicit ``confirmed=true``. Per
-the owner's rule the catastrophic set is **irreversible device/controller ops
+the project's rule the catastrophic set is **irreversible device/controller ops
 (factory-reset, forget/unadopt, firmware upgrade, backup restore) + ALL deletes**
 (a stray WLAN/VPN/NAT/route/ACL delete on the production network can cut access
 just as surely as a reboot). DESTRUCTIVE ops (bulk device reboot, client kick,
@@ -73,7 +73,7 @@ _DESTRUCTIVE_FEATURES: frozenset[str] = frozenset(
 def classify(feature: str, operation: str) -> Risk:
     """Base destructiveness of an Omada ``(feature, operation)`` pair.
 
-    Owner rule: irreversible device/controller ops + ANY delete require
+    Project rule: irreversible device/controller ops + ANY delete require
     confirmation (CATASTROPHIC). Caller must already have established that this
     is an Omada change (see :func:`enforce_omada_preflight`).
     """

@@ -33,6 +33,7 @@ from app.core.celery_app import celery_app
 from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.modules.cameras.event_types import MOTION, PUSH_ALERT_TYPES, normalize_event_type
+from app.modules.cameras.ptz import keep_ptz_controls, use_ptz_controls
 from app.tasks.base import async_task
 
 
@@ -725,14 +726,11 @@ async def _record_standalone_camera(
                 # key on this column (rows made through the API carried none).
                 camera.device_type = "hikvision"
             if ptz is not None:
-                # The reply's ptz_controls (CameraResponse). has_ptz is left as it is:
-                # the UI keys its PTZ controls on ptz_controls first.
+                # The reply's ptz_controls (CameraResponse).
                 firmware = (info.get("firmware") or camera.firmware_version or "").strip()
-                camera.settings = {
-                    **(camera.settings if isinstance(camera.settings, dict) else {}),
-                    "ptz_controls": dict(ptz),
-                    "ptz_controls_firmware": firmware,
-                }
+                keep_ptz_controls(camera, ptz, firmware)
+            # Also an answer stored before anything used it (E1811).
+            use_ptz_controls(camera)
             if previous in (None, "offline", "error", "unknown"):
                 camera.status = "online"
         elif previous not in ("maintenance", "offline"):
@@ -1461,7 +1459,7 @@ async def _export_evidence(archive_id: UUID, claim: _EvidenceClaim) -> dict[str,
         try:
             await adapter.connect()
             # The window moves by the recorder clock's measured error; the hold keeps
-            # how (owner decision 2026-12-07: never silently). A window the recorder
+            # how (project decision 2026-12-07: never silently). A window the recorder
             # has no footage for yet fails here, saying what its clock reads.
             clock = await adapter.ensure_recorded(start_iso, end_iso)
             arch.recorder_clock = clock

@@ -50,6 +50,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type SiteGroup, type DeviceGroup } from '@/lib/api';
 import { changedChoice, changedDescription } from '@/lib/changedDescription';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { jsonProblem, pasteOverEmpty, readJson } from '@/lib/jsonText';
 import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
 import { SiteGroupSitesDialog } from './components/SiteGroupSitesDialog';
 
@@ -181,15 +182,8 @@ export default function SiteGroupsPage() {
     })
     .superRefine((data, ctx) => {
       if (data.match_rules.trim()) {
-        try {
-          JSON.parse(data.match_rules);
-        } catch {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['match_rules'],
-            message: t('SiteGroupsPage.validation.invalidJson'),
-          });
-        }
+        const problem = jsonProblem(data.match_rules, 'object');
+        if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['match_rules'], message: problem });
       }
     });
   type DGFormValues = z.infer<typeof dgSchema>;
@@ -636,8 +630,7 @@ export default function SiteGroupsPage() {
         contentClassName="max-w-lg"
         onSubmit={async (values) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          let matchRules: Record<string, any> = {};
-          try { matchRules = JSON.parse(values.match_rules); } catch { /* validated by schema */ }
+          const matchRules: Record<string, any> = values.match_rules.trim() ? readJson(values.match_rules) : {}; // schema-validated
           const payload = {
             name: values.name,
             description: editingDG
@@ -702,9 +695,10 @@ export default function SiteGroupsPage() {
                   <FormLabel>{t('SiteGroupsPage.fields.matchRules.label')}</FormLabel>
                   <FormControl>
                     <textarea
-                      className="w-full h-32 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full h-32 font-mono text-sm bg-background border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
                       spellCheck={false}
                       placeholder='{"device_type": "access_point", "tags": ["floor-3"]}'
+                      onPaste={pasteOverEmpty}
                       {...field}
                     />
                   </FormControl>

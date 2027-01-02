@@ -220,7 +220,7 @@ function HealthGauge({
   return (
     <div className="flex flex-col items-center">
       <div className="relative" style={{ width, height: width }}>
-        <svg className="transform -rotate-90" width={width} height={width}>
+        <svg aria-hidden="true" className="transform -rotate-90" width={width} height={width}>
           <circle
             cx={width / 2}
             cy={width / 2}
@@ -271,8 +271,10 @@ function MiniPie({
     <div className="flex flex-wrap items-center gap-4">
       <div className="relative h-24 w-24 shrink-0">
         <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
+          {/* The numbers stand beside it as text: for the keyboard the ring was two stops without a name. */}
+          <PieChart accessibilityLayer={false}>
             <Pie
+              rootTabIndex={-1}
               data={hasData ? data : [{ name: 'empty', value: 1, color: COLORS.muted }]}
               cx="50%"
               cy="50%"
@@ -1376,7 +1378,7 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
         <span className="text-muted-foreground">-</span>
       ) : (
         <Badge
-          variant={s.health >= 80 ? 'default' : s.health >= 60 ? 'secondary' : 'destructive'}
+          variant={s.health >= 80 ? 'success' : s.health >= 60 ? 'warning' : 'destructive'}
           className="font-mono tabular-nums"
         >
           {formatPercent(s.health)}

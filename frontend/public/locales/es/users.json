@@ -82,6 +82,7 @@
       "deleteDescription": "Por seguridad, elimina los usuarios de forma individual."
     },
     "toast": {
+      "nothingChanged": "No se cambió nada",
       "errorTitle": "Error",
       "createError": "No se pudo crear el usuario",
       "deleteError": "No se pudo eliminar el usuario",

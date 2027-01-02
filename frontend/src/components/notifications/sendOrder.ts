@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * What a notification provider does for its channel (owner decision 2026-12-22): the first one sends, the other
+ * What a notification provider does for its channel (project decision 2026-12-22): the first one sends, the other
  * enabled ones are backups and send only when it fails. The server says the place of each in `send_order`; a server
  * that does not send the field has no backups, so nothing is said about them.
  */

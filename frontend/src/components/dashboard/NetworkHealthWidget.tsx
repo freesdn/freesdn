@@ -65,7 +65,7 @@ function MiniSparkline({
   return (
     <div style={{ height, width: '100%' }}>
       <ResponsiveContainer>
-        <AreaChart data={chartData} margin={{ top: 0, right: 0, left: 0, bottom: 0 }}>
+        <AreaChart accessibilityLayer={false} data={chartData} margin={{ top: 0, right: 0, left: 0, bottom: 0 }}>
           <defs>
             <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={color} stopOpacity={0.3} />

@@ -16,6 +16,7 @@ from app.adapters.exceptions import (
     AdapterOutcomeUnknownError,
     AdapterOutOfTimeError,
     AdapterPartialListError,
+    AdapterPartlyDoneError,
     AdapterRateLimitError,
     AdapterReadOnlyError,
     AdapterRefusedError,
@@ -64,6 +65,15 @@ _OWN_WORDS = (
 )
 
 
+#: What an error code says, where the number tells nobody what to change. -30105 is "Invalid
+#: password.", for an SNMP community too; the rule is the one of 6.3's own page (E1817).
+_ANSWERS = {
+    -1001: "it does not take the values that were sent, ",
+    -30105: "it does not take this password or community (one for SNMP needs at least 10 "
+    "characters, with letters, numbers and symbols, and no character twice in a row), ",
+}
+
+
 class OmadaApiError(OmadaError):
     """Omada returned a non-success API response."""
 
@@ -74,8 +84,7 @@ class OmadaApiError(OmadaError):
         was sent. "OmadaApiError" told nobody that a rule needs its WAN port (E1638)."""
         code = self.omada_error_code
         if code is not None:
-            why = "it does not take the values that were sent, " if code == -1001 else ""
-            return f"the controller's answer: {why}error {code}"
+            return f"the controller's answer: {_ANSWERS.get(code, '')}error {code}"
         said = str(self)
         return said if any(words in said for words in _OWN_WORDS) else None
 
@@ -129,6 +138,15 @@ class OmadaRefusedError(OmadaApiError, AdapterRefusedError):
 class OmadaPortUnknownError(OmadaUnsettledWriteError):
     """What became of a switch port is not known, or only a part of its change was made. The
     text is FreeSDN's own, none of the controller's."""
+
+
+class OmadaPortBounceError(OmadaApiError, AdapterPartlyDoneError):
+    """A switch port that was to go off and on again, and did not do both, as far as is
+    known. ``left_off``: it is off now, or may be. The text is FreeSDN's own."""
+
+    def __init__(self, message: str, *, left_off: bool) -> None:
+        super().__init__(message)
+        self.left_off = left_off
 
 
 class OmadaSiteNotNamedError(OmadaRefusedError):

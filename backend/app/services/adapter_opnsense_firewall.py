@@ -63,6 +63,7 @@ from app.adapters.opnsense.client import (
     FirewallRollbackPending,
     FirewallRunsPreviousRules,
     FirewallSavepointError,
+    NotInEffectError,
     OPNsenseAPIError,
     api_action,
     box_time,
@@ -71,6 +72,7 @@ from app.adapters.opnsense.client import (
 )
 from app.adapters.opnsense.rule_refs import builtin_alias_reason, unchangeable_reason
 from app.adapters.opnsense.saved_aliases import may_change_an_alias
+from app.core.device_slot import changed_since
 from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
@@ -125,7 +127,7 @@ from app.services.opnsense_waiting_loads import (
 # The cache is invalidated whenever a ``firewall.apply`` runs (the
 # applier closure clears the keys for that controller) so a fresh
 # write is always visible immediately after apply, not after the
-# TTL expires.
+# TTL expires. Another process learns of it with ``changed_since``.
 _TTL = 10.0
 _LIST_CACHE: dict[str, tuple[float, Any]] = {}
 
@@ -2597,13 +2599,14 @@ class GatewayOpnsenseFirewallService(OpnsenseLoadHistory):
         # first: that is the organization and site-grant check (E260).
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         cached = _cache_get(controller_id, "list_rules")
-        if cached is None:
+        if cached is None or await changed_since(ctrl, cached["fetched_at"].timestamp()):
+            asked_at = datetime.now(UTC)
             client = await self._get_client(ctrl)
             rules = await client.get_firewall_rules()
             cached = {
                 "controller_id": controller_id,
                 "items": search_rows(rules),
-                "fetched_at": datetime.now(UTC),
+                "fetched_at": asked_at,
             }
             _cache_put(controller_id, "list_rules", cached)
         return _paginate(cached, limit=limit, offset=offset)
@@ -2618,13 +2621,14 @@ class GatewayOpnsenseFirewallService(OpnsenseLoadHistory):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         cached = _cache_get(controller_id, "list_aliases")
-        if cached is None:
+        if cached is None or await changed_since(ctrl, cached["fetched_at"].timestamp()):
+            asked_at = datetime.now(UTC)
             client = await self._get_client(ctrl)
             aliases = await client.get_aliases()
             cached = {
                 "controller_id": controller_id,
                 "items": search_rows(aliases),
-                "fetched_at": datetime.now(UTC),
+                "fetched_at": asked_at,
             }
             _cache_put(controller_id, "list_aliases", cached)
         return _paginate(cached, limit=limit, offset=offset)
@@ -2746,4 +2750,11 @@ class GatewayOpnsenseFirewallService(OpnsenseLoadHistory):
                     _cache_invalidate(c.controller_id)
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
-        return _apply
+        async def _apply_or_say_why(c: Any) -> Any:
+            try:
+                return await _apply(c)
+            except NotInEffectError as exc:
+                # Nothing was written: a 409 with the reason, as for a port forward.
+                raise HTTPException(409, detail=reply_text(exc)) from exc
+
+        return _apply_or_say_why

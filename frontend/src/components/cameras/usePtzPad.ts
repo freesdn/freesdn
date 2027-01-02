@@ -15,6 +15,9 @@
  *  - Every way a press can end stops the camera: pointer up anywhere, a
  *    cancelled or lost pointer, key up, focus leaving the button, the window or
  *    tab losing focus, the pad being blocked, another camera, and unmounting.
+ *  - When the page itself is closed, a Stop that waits for its move goes out at
+ *    once: nothing runs in the page any more when that move is answered. That
+ *    also holds when the pad was closed before the page.
  */
 import { useCallback, useEffect, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
@@ -67,6 +70,8 @@ export function usePtzPad({ cameraId, speed, enabled, onFailed, onMoved }: PtzPa
   enabledRef.current = enabled;
   const heldRef = useRef<Press | null>(null);
   const lastRef = useRef<Promise<unknown> | null>(null);
+  /** The Stop of the last move, which may wait for that move to be answered; sends it, once. */
+  const waitingStopRef = useRef<(() => Promise<unknown>) | null>(null);
   /** Clicks on Stop so far. */
   const stopsRef = useRef(0);
 
@@ -82,7 +87,18 @@ export function usePtzPad({ cameraId, speed, enabled, onFailed, onMoved }: PtzPa
     if (!press) return;
     heldRef.current = null;
     press.released = true;
-    if (press.sent) run(() => press.send('stop'));
+    if (!press.sent) return;
+    let gone = false;
+    const stop = () => {
+      if (gone) return Promise.resolve();
+      gone = true;
+      window.removeEventListener('pagehide', stop);
+      return press.send('stop');
+    };
+    waitingStopRef.current = stop;
+    // By itself and not with the pad's listeners: they are gone once the pad is closed.
+    window.addEventListener('pagehide', stop);
+    run(stop);
   }, [run]);
 
   const start = (action: string, by: Press['by']) => {
@@ -108,15 +124,18 @@ export function usePtzPad({ cameraId, speed, enabled, onFailed, onMoved }: PtzPa
       if (heldRef.current?.by === (e as globalThis.PointerEvent).pointerId) release();
     };
     const onHidden = () => { if (document.hidden) release(); };
+    const onPageClosed = () => { release(); void waitingStopRef.current?.(); };
     window.addEventListener('pointerup', onPointerEnd);
     window.addEventListener('pointercancel', onPointerEnd);
     window.addEventListener('blur', release);
     document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageClosed);
     return () => {
       window.removeEventListener('pointerup', onPointerEnd);
       window.removeEventListener('pointercancel', onPointerEnd);
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageClosed);
     };
   }, [release]);
 

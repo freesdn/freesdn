@@ -19,7 +19,7 @@ same at the end (anything a server left there is removed).
 
 ``user``: a hotspot user ``fsdn-cassette-user`` on the default profile with an uptime
 limit, created, changed (limit, comment, switched off) and deleted in the same run (API
-only). Owner decision 2026-12-08, lab CHR only: its password is a random one this test
+only). Project decision 2026-12-08, lab CHR only: its password is a random one this test
 makes, never the lab login, never printed, and REDACTED in the recording.
 
 RECORD ONLY AGAINST THE DISPOSABLE LAB CHR (VM 1054, 10.250.0.14; recordings do not roll

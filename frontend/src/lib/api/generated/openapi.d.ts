@@ -29780,6 +29780,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/switches/{switch_id}/ports/{port_index}/bounce": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bounce Port
+         * @description Switch a port off and on again as one staged change; a port that is off is refused.
+         */
+        post: operations["bounce_port_api_v1_switches__switch_id__ports__port_index__bounce_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/switches/{switch_id}/ports/{port_index}/flow-control": {
         parameters: {
             query?: never;
@@ -35434,13 +35454,6 @@ export interface components {
             /** File */
             file: string;
         };
-        /** AgentFileWriteRequest */
-        AgentFileWriteRequest: {
-            /** Content */
-            content: string;
-            /** File */
-            file: string;
-        };
         /**
          * AgentFingerprintRequest
          * @description Typed body for /{agent_id}/fingerprint.
@@ -36231,7 +36244,7 @@ export interface components {
             /** Paused Reason */
             paused_reason?: string | null;
             /** Paused Reason Code */
-            paused_reason_code?: ("author_cannot_edit" | "author_lacks_all_sites" | "author_lacks_site" | "conditions_unreadable" | "comparison_unreadable" | "targets_gone" | "event_never_recorded") | null;
+            paused_reason_code?: ("author_cannot_edit" | "author_lacks_all_sites" | "author_lacks_site" | "conditions_unreadable" | "comparison_unreadable" | "targets_gone" | "event_never_recorded" | "pattern_unreadable") | null;
             /** Paused Site Name */
             paused_site_name?: string | null;
             /** Rule Type */
@@ -36694,6 +36707,10 @@ export interface components {
             format: string;
             /** Resource Types */
             resource_types?: string[] | null;
+            /** Search */
+            search?: string | null;
+            /** Site Id */
+            site_id?: string | null;
             /** Start Date */
             start_date?: string | null;
         };
@@ -37614,12 +37631,12 @@ export interface components {
             confirm_switch_off: boolean;
             /**
              * Egress Rate
-             * @description Egress rate limit in kbps
+             * @description Egress limit in kbps, 0 for none
              */
             egress_rate?: number | null;
             /**
              * Ingress Rate
-             * @description Ingress rate limit in kbps
+             * @description Ingress limit in kbps, 0 for none
              */
             ingress_rate?: number | null;
         };
@@ -37637,31 +37654,6 @@ export interface components {
         BodyLimitError: {
             /** Detail */
             detail: string;
-        };
-        /** Body_create_import_api_v1_data_imports_post */
-        Body_create_import_api_v1_data_imports_post: {
-            /**
-             * Conflict Resolution
-             * @default skip
-             */
-            conflict_resolution: string;
-            /** File */
-            file: string;
-            /**
-             * Source Format
-             * @default freesdn
-             */
-            source_format: string;
-        };
-        /** Body_import_config_api_v1_backups_import_post */
-        Body_import_config_api_v1_backups_import_post: {
-            /** File */
-            file: string;
-        };
-        /** Body_install_plugin_api_v1_plugins_install_post */
-        Body_install_plugin_api_v1_plugins_install_post: {
-            /** File */
-            file?: string;
         };
         /** Body_login_for_access_token_api_v1_auth_token_post */
         Body_login_for_access_token_api_v1_auth_token_post: {
@@ -37686,15 +37678,6 @@ export interface components {
             scope: string;
             /** Username */
             username: string;
-        };
-        /** Body_restore_from_vault_api_v1_setup_restore_post */
-        Body_restore_from_vault_api_v1_setup_restore_post: {
-            /** File */
-            file: string;
-            /** Org Name */
-            org_name?: string | null;
-            /** Passphrase */
-            passphrase: string;
         };
         /** Body_revoke_api_v1_oauth2_revoke_post */
         Body_revoke_api_v1_oauth2_revoke_post: {
@@ -37721,26 +37704,6 @@ export interface components {
             refresh_token?: string | null;
             /** Scope */
             scope?: string | null;
-        };
-        /** Body_upgrade_plugin_api_v1_plugins__plugin_id__upgrade_post */
-        Body_upgrade_plugin_api_v1_plugins__plugin_id__upgrade_post: {
-            /** File */
-            file?: string;
-        };
-        /** Body_upload_firmware_api_v1_firmware_upload_post */
-        Body_upload_firmware_api_v1_firmware_upload_post: {
-            /** File */
-            file: string;
-        };
-        /** Body_validate_import_file_api_v1_data_imports_validate_post */
-        Body_validate_import_file_api_v1_data_imports_validate_post: {
-            /** File */
-            file: string;
-            /**
-             * Source Format
-             * @default freesdn
-             */
-            source_format: string;
         };
         /**
          * BrowserAuthResponse
@@ -53505,6 +53468,17 @@ export interface components {
             power_limit?: number | null;
         };
         /**
+         * PortBounceIn
+         * @description The same intent for a port that is switched off and on again.
+         */
+        PortBounceIn: {
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /**
          * PortForwardRequest
          * @description Create/update a port forward rule.
          */
@@ -53687,7 +53661,7 @@ export interface components {
         /** PortUpdateIn */
         PortUpdateIn: {
             /** Changed Fields */
-            changed_fields?: ("name" | "enabled" | "speed" | "duplex" | "mtu" | "flow_control" | "vlan_config" | "poe_config" | "stp_config" | "security_config" | "loopback_detection")[] | null;
+            changed_fields?: ("name" | "enabled" | "speed" | "duplex" | "mtu" | "flow_control" | "vlan_config" | "poe_config" | "stp_config" | "security_config" | "loopback_detection" | "port_isolation" | "rate_limit" | "storm_control")[] | null;
             /** Duplex */
             duplex?: string | null;
             /** Enabled */
@@ -53701,9 +53675,13 @@ export interface components {
             /** Name */
             name?: string | null;
             poe_config?: components["schemas"]["PoeConfig"] | null;
+            /** Port Isolation */
+            port_isolation?: boolean | null;
+            rate_limit?: components["schemas"]["BandwidthControlIn"] | null;
             security_config?: components["schemas"]["SecurityConfig"] | null;
             /** Speed */
             speed?: string | null;
+            storm_control?: components["schemas"]["StormControlIn"] | null;
             stp_config?: components["schemas"]["StpConfig"] | null;
             vlan_config?: components["schemas"]["VlanChangeIn"] | null;
         };
@@ -75269,7 +75247,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_import_config_api_v1_backups_import_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -83317,7 +83298,14 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_create_import_api_v1_data_imports_post"];
+                "multipart/form-data": {
+                    /** @default skip */
+                    conflict_resolution?: string;
+                    /** Format: binary */
+                    file: string;
+                    /** @default freesdn */
+                    source_format?: string;
+                };
             };
         };
         responses: {
@@ -83328,15 +83316,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportJobResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -83350,7 +83329,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_validate_import_file_api_v1_data_imports_validate_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    /** @default freesdn */
+                    source_format?: string;
+                };
             };
         };
         responses: {
@@ -83361,15 +83345,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportValidationResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -95741,7 +95716,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upload_firmware_api_v1_firmware_upload_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -114311,7 +114289,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AgentFileWriteRequest"];
+                "application/json": {
+                    /** Content */
+                    content: string;
+                    /** File */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -120510,9 +120493,12 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_install_plugin_api_v1_plugins_install_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -120523,15 +120509,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginDetail"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -120982,9 +120959,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upgrade_plugin_api_v1_plugins__plugin_id__upgrade_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -122773,7 +122753,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_restore_from_vault_api_v1_setup_restore_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    org_name?: string;
+                    passphrase: string;
+                };
             };
         };
         responses: {
@@ -122786,15 +122771,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -125103,6 +125079,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bounce_port_api_v1_switches__switch_id__ports__port_index__bounce_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                switch_id: string;
+                port_index: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PortBounceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdapterActionResponse"];
                 };
             };
             /** @description Validation Error */

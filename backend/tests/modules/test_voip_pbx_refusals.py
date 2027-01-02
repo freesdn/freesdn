@@ -125,7 +125,7 @@ async def test_the_api_answers_409_with_the_reason(monkeypatch: pytest.MonkeyPat
 
 @pytest.fixture(autouse=True)
 def _read_only_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read-only mode refuses live device actions too (owner, 2026-12-12), and the
+    """Read-only mode refuses live device actions too (decided 2026-12-12), and the
     code default is on: these tests are about what happens once it is off."""
     import app.core.runtime_flags as runtime_flags
 

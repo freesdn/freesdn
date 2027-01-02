@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 FreeSDN
-"""Older VLAN records: the one-time stamp for the clear case (D4, owner 2026-12-11).
+"""Older VLAN records: the one-time stamp for the clear case (D4, decided 2026-12-11).
 
 A VLAN page record saved by 26.11.x carries no mark of whether FreeSDN made the VLAN
 on its controller. 26.11.x Distribute stored the id Omada answered even when Omada

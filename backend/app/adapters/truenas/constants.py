@@ -158,6 +158,11 @@ MAX_RESPONSE_BYTES = 50 * 1024 * 1024
 DEFAULT_CONNECT_TIMEOUT = 10.0
 DEFAULT_READ_TIMEOUT = 30.0
 
+# TrueNAS counts the logins of an address in windows of a minute (E1877). A task asks again
+# for a little longer than one window lasts: each refusal takes TrueNAS up to 10 seconds.
+LOGIN_WINDOW_WAIT_SEC = 75.0
+LOGIN_RETRY_PAUSE_SEC = 3.0
+
 # Circuit breaker — same defaults as the OpenWrt/Proxmox clients so
 # operators see consistent breaker behavior across adapters.
 BREAKER_FAILURE_THRESHOLD = 5

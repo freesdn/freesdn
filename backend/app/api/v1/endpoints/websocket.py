@@ -27,6 +27,7 @@ from starlette.websockets import WebSocketDisconnected
 import app.core.access_changes  # noqa: F401  (tells the manager below of a changed access)
 from app.api.v1.deps import get_current_active_user
 from app.core.events import Event, EventType
+from app.core.known_caller import AFTER_SIGN_IN, first_message, read_message, signed_in
 from app.core.security import verify_token
 
 # subscription RBAC + inbound message rate limiter live in a
@@ -172,7 +173,7 @@ async def _validate_ws_origin(websocket: WebSocket) -> bool:
     if not _is_origin_allowed(origin, settings.CORS_ORIGINS):
         logger.warning(
             "WebSocket rejected: origin %r not in allowed origins",
-            origin or "<missing>",
+            origin[:200] or "<missing>",
         )
         # Socket is not yet accepted — close with policy violation
         with contextlib.suppress(Exception):
@@ -199,7 +200,7 @@ async def _validate_ws_origin_optional(websocket: WebSocket) -> bool:
     if not _is_origin_allowed(origin, settings.CORS_ORIGINS):
         logger.warning(
             "Agent WebSocket rejected: origin %r not in allowed origins",
-            origin,
+            origin[:200],
         )
         with contextlib.suppress(Exception):
             await websocket.close(code=1008, reason="Origin not allowed")
@@ -1278,11 +1279,8 @@ async def websocket_endpoint(
     if not auth:
         # Accept the connection first, then wait for an auth message.
         # The WebSocket handshake must complete before we can receive frames.
-        await websocket.accept()
-
         try:
-            # Wait up to 10 seconds for the auth message
-            first_msg = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
+            first_msg = await first_message(websocket)
         except (TimeoutError, WebSocketDisconnect, json.JSONDecodeError):
             with contextlib.suppress(Exception):
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -1378,6 +1376,7 @@ async def websocket_endpoint(
             await manager.disconnect(connection_id)
             return
         _mark_revalidated(_ci)
+    signed_in(websocket)
 
     # ── Phase 2: Message loop ─────────────────────────────────────
     # Build a lightweight principal for per-subscription RBAC checks.
@@ -1406,7 +1405,7 @@ async def websocket_endpoint(
             try:
                 # Wait at most until the session is due for its next check.
                 data = await asyncio.wait_for(
-                    websocket.receive_json(),
+                    read_message(websocket, AFTER_SIGN_IN),
                     timeout=_seconds_until_revalidation(manager._connections.get(connection_id)),
                 )
                 # SECURITY: rate-limit inbound messages.

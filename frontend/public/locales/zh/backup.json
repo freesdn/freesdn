@@ -36,7 +36,7 @@
       "guideLink": "备份与恢复指南",
       "title": "这是配置快照，而非完整系统备份",
       "part1Before": "此处的",
-      "part1After": "归档文件包含站点、控制器、设备、用户和自动化规则。它们用于在本安装上恢复配置，而不能迁移到其他安装，因为加密的归档只能在此处打开。新安装的初始设置可以打开完整备份（.fsdnvault）。对于灾难恢复（审计日志 + 哈希链、加密凭据、代理注册表、插件安装状态、各模块的 VoIP/摄像头/虚拟化平台数据），请使用",
+      "part1After": "归档文件包含站点、控制器、设备、用户和自动化规则。它们用于在此实例上恢复配置，而不能迁移到其他实例，因为加密的归档只能在此处打开。新安装的初始设置可以打开完整备份（.fsdnvault）。对于灾难恢复（审计日志 + 哈希链、加密凭据、代理注册表、插件安装状态、各模块的 VoIP/摄像头/虚拟化平台数据），请使用",
       "part2": "容器输出并遵循"
     },
     "errors": {
@@ -147,7 +147,7 @@
       "encryptionLabel": "加密",
       "encryptionHelp": "加密备份数据",
       "fullBackupLabel": "完整备份（包含已采集的密钥）",
-      "fullBackupHelp": "包含已采集的凭据和密码哈希，并用您的口令封装。MFA/SSO 和完整的账户安全恢复尚未经过验证；灾难恢复请使用经过验证的数据库和主机备份。",
+      "fullBackupHelp": "包含已存储的登录信息和密码哈希，并用您的口令加密。从中恢复双因素认证、单点登录和其他所有账户安全设置尚未经过完整测试。为应对灾难，请另外保留经过测试的数据库和服务器备份。",
       "fullBackupWarnLabel": "此文件包含敏感凭据。",
       "fullBackupWarnText": "请分别保护 .fsdnvault 文件及其口令。配置快照（.fsdn）也包含敏感的资产和账户信息；分享前请检查并妥善保护。",
       "fullBackupNotHeld": "完整备份并不包含所有内容：告警规则、通知目标、自定义角色、API 密钥、Webhook 和插件需要在恢复后重新设置。",
@@ -360,7 +360,8 @@
       "everyHour": "每小时",
       "everyHourAt": "每小时的第 {{minute}} 分钟",
       "daysAt": "{{days}} {{time}}",
-      "monthDayAt": "每月 {{day}} 日 {{time}}"
+      "monthDayAt": "每月 {{day}} 日 {{time}}",
+      "monthLastDayAt": "每月 {{day}} 日（当月没有这一天时为最后一天）{{time}}"
     },
     "toasts": {
       "error": "错误",
@@ -408,7 +409,7 @@
       "downloadBackupFailed": "下载备份失败",
       "exportComplete": {
         "title": "导出完成",
-        "message": "配置备份已成功下载"
+        "message": "文件不包含密码或密钥。名称和备注按输入时的原文保存。"
       },
       "exportFailed": {
         "title": "导出失败"
@@ -421,6 +422,7 @@
       "importComplete": {
         "title": "导入完成"
       },
+      "importLost": "服务器回复之前连接已断开，因此导入可能已完成，也可能未完成。您可以再次导入该文件：已有的内容会保留。",
       "importConfigFailed": "导入配置失败",
       "dryRunFailed": {
         "title": "模拟运行发现错误",

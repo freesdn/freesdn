@@ -547,14 +547,14 @@ class Settings(BaseSettings):
 
     # Platform event history (events.event_records in the LogDB) and webhook
     # delivery records (core.webhook_deliveries and core.webhook_dead_letters):
-    # a daily task deletes rows older than this many days (1-36500). Owner
+    # a daily task deletes rows older than this many days (1-36500). Project
     # decision 2026-11-13: 30 days. The LogDB also has its own Timescale drop
     # policy on event_records (180 days, scripts/migrate_logdb.py), so on an
     # install where that policy exists a value above 180 keeps events for 180.
     EVENT_RETENTION_DAYS: int = 30
 
     # Reports, notifications, runs and resolved alerts: a daily task deletes what is older
-    # than this many days (1-36500). Owner decision 2026-12-26: one year. Never incidents,
+    # than this many days (1-36500). Project decision 2026-12-26: one year. Never incidents,
     # the audit log or evidence. See app/services/history_retention.py.
     HISTORY_RETENTION_DAYS: int = 365
 
@@ -734,7 +734,7 @@ class Settings(BaseSettings):
     # (non-MVC) firewall rules. Between downloads the last imported rules stand.
     GATEWAY_CONFIG_XML_REFRESH_SECONDS: int = Field(default=21600, ge=1800, le=604800)
 
-    # ── Polling budgets (owner decision 2026-11-13) ──────────────────────────
+    # ── Polling budgets (project decision 2026-11-13) ──────────────────────────
     # How often each scheduled poller contacts a device. Every one of them also
     # takes the device's slot (app/core/device_slot.py), so two pollers never
     # talk to one box at once, and skips a device whose shared breaker is open.
@@ -908,7 +908,7 @@ class Settings(BaseSettings):
     PLUGIN_ENABLE_DIRECT_URL_INSTALLS: bool = False
     # ZIP uploads (install and upgrade): on by default, the standard path for private
     # plugins. An uploaded plugin carries no publisher signature, so each install
-    # answers with a warning; false leaves only the signed marketplace (owner,
+    # answers with a warning; false leaves only the signed marketplace (decided
     # 2026-12-17 night).
     PLUGIN_ENABLE_UPLOADS: bool = True
     PLUGIN_ALLOW_RUNTIME_PYTHON_DEPS: bool = False

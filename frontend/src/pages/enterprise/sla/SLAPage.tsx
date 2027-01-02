@@ -54,6 +54,7 @@ import { useModuleOff } from '@/hooks/useModules';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { keyLabel, statusText } from '@/lib/statusText';
 import { ListCapNote } from '@/components/ui/list-cap-note';
+import { DateTimeText } from '@/components/ui/date-time-text';
 import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
 import { severityRank } from '../components/severityRank';
 
@@ -424,6 +425,8 @@ export default function SLAPage() {
 
   const breachName = (b: SLABreach) => `${policyName(b.policy_id)} (${metricLabel(b.violated_metric)})`;
 
+  // The three figures stand closer: at 1440 the pinned button column covered the end of the start time.
+  const figure = { className: 'px-2 text-sm', headerClassName: 'px-2' };
   const breachColumns: DataTableColumn<SLABreach>[] = [
     {
       id: 'severity',
@@ -433,19 +436,19 @@ export default function SLAPage() {
         <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
-    { id: 'policy', header: t('SLAPage.columns.policy'), accessorFn: (row) => policyName(row.policy_id), cell: (row) => policyName(row.policy_id) },
+    { id: 'policy', className: 'text-sm', header: t('SLAPage.columns.policy'), accessorFn: (row) => policyName(row.policy_id), cell: (row) => policyName(row.policy_id) },
     {
-      id: 'violated_metric', header: t('SLAPage.columns.metric'), accessorKey: 'violated_metric',
+      id: 'violated_metric', className: 'text-sm', header: t('SLAPage.columns.metric'), accessorKey: 'violated_metric',
       cell: (b) => <span title={b.violated_metric}>{metricLabel(b.violated_metric)}</span>,
     },
     {
-      id: 'threshold',
+      id: 'threshold', ...figure,
       header: t('SLAPage.columns.threshold'),
       accessorKey: 'threshold_value',
       cell: (row) => <span className="font-mono">{formatDecimal(row.threshold_value, 2)}</span>,
     },
     {
-      id: 'actual',
+      id: 'actual', ...figure,
       header: t('SLAPage.columns.actual'),
       accessorKey: 'actual_value',
       cell: (row) => (
@@ -455,7 +458,7 @@ export default function SLAPage() {
       ),
     },
     {
-      id: 'deviation',
+      id: 'deviation', ...figure,
       header: t('SLAPage.columns.deviation'),
       accessorKey: 'deviation_percent',
       cell: (row) => <span className="font-mono">{formatPercent(row.deviation_percent, 1)}</span>,
@@ -474,7 +477,7 @@ export default function SLAPage() {
       id: 'started_at',
       header: t('SLAPage.columns.started'),
       accessorKey: 'started_at',
-      cell: (row) => formatDateTime(new Date(row.started_at)),
+      cell: (row) => <DateTimeText value={new Date(row.started_at)} className="text-sm" />,
     },
     {
       id: 'actions',
@@ -603,7 +606,7 @@ export default function SLAPage() {
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {activePolicies.slice(0, 6).map(policy => (
-              <Card key={policy.id} className={cn('cursor-pointer hover:border-primary/50 transition-colors', PRESSABLE_FOCUS)} onClick={() => setSelectedPolicy(policy)} {...pressable(() => setSelectedPolicy(policy), { role: null })}>
+              <Card key={policy.id} className={cn('cursor-pointer hover:border-primary/50 transition-colors', PRESSABLE_FOCUS)} onClick={() => setSelectedPolicy(policy)} {...pressable(() => setSelectedPolicy(policy), { role: 'group', label: policy.name })}>
                 <CardContent noOffset>
                   <div className="flex justify-between items-start mb-2">
                     <div>

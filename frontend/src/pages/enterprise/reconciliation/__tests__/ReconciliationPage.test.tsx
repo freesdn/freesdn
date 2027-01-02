@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Drift and remediation are records only (owner decision, 2026-12-10): the page says so and points to the gateway
+ * Drift and remediation are records only (project decision, 2026-12-10): the page says so and points to the gateway
  * pages, and Auto-remediate, which every remediation refuses, cannot be switched on. The run covers what the page
  * shows (the site in the header), the list says when it is cut, and a config read that failed is not "no config".
  */
@@ -89,7 +89,7 @@ describe('ReconciliationPage', () => {
   });
 
   it('says there is no config entry only when the server says so', async () => {
-    vi.mocked(enterpriseApi.getDeviceConfig).mockRejectedValue(notFound('Device config not found — device may not be provisioned yet'));
+    vi.mocked(enterpriseApi.getDeviceConfig).mockRejectedValue(notFound('Device config not found: the device may not be provisioned yet'));
     const { dialog } = await inspect();
     expect(await within(dialog).findByText('No config entry found for this device.')).toBeInTheDocument();
     expect(within(dialog).getByText('No template applies to this device.')).toBeInTheDocument();

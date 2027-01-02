@@ -134,8 +134,6 @@
         "url": {
           "label": "URL del webhook",
           "descN8n": "Copia la \"URL del webhook\" desde el nodo de activación de tu flujo de n8n.",
-          "descSlack": "Crea un webhook entrante en la configuración de tu aplicación de Slack.",
-          "descPagerduty": "Usa la URL de integración de tu Events API v2 de PagerDuty.",
           "descDefault": "La dirección HTTPS que recibe los eventos de FreeSDN."
         },
         "secret": {

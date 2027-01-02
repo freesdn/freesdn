@@ -6,7 +6,7 @@ import { Info } from 'lucide-react';
 
 /**
  * Config templates, drift and bulk config push are records in FreeSDN: no adapter applies a whole configuration, so
- * nothing here changes a device (owner decision, 2026-12-10). The pages say so and point to the gateway pages.
+ * nothing here changes a device (project decision, 2026-12-10). The pages say so and point to the gateway pages.
  */
 export function RecordsOnlyNote({ page }: { page: 'templates' | 'reconciliation' | 'pushConfig' }) {
   const { t } = useTranslation('enterprise');

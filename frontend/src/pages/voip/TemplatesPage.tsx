@@ -14,6 +14,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
+import { useSiteAtOpening } from '@/hooks/useSiteAtOpening';
 import {
   FileText, Plus, Pencil, Trash2, Copy, Settings, AlertTriangle,
   Loader2,
@@ -44,6 +45,7 @@ import { useConfirm } from '@/hooks';
 import { VendorLabel, formatTimeAgo } from './components';
 import type { ConfigTemplate } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { jsonProblem, pasteOverEmpty, readJson } from '@/lib/jsonText';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { everyPhoneTemplate } from './voipQueries';
 
@@ -67,10 +69,6 @@ const emptyForm: TemplateForm = {
   network_settings: '{}',
 };
 
-function tryParseJSON(val: string): object | null {
-  try { return JSON.parse(val); } catch { return null; }
-}
-
 export default function TemplatesPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
@@ -91,6 +89,7 @@ export default function TemplatesPage() {
 
   // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const newTemplateSite = useSiteAtOpening(showDialog);
 
   // ── Queries ──
 
@@ -162,8 +161,8 @@ export default function TemplatesPage() {
       vendor: form.vendor,
       model_pattern: optional(form.model_pattern),
       is_default: form.is_default,
-      sip_settings: tryParseJSON(form.sip_settings) || {},
-      network_settings: tryParseJSON(form.network_settings) || {},
+      sip_settings: readJson(form.sip_settings),
+      network_settings: readJson(form.network_settings),
     };
     if (editingId) {
       updateMutation.mutate({ id: editingId, data: payload });
@@ -177,7 +176,7 @@ export default function TemplatesPage() {
           firmware_version: copyOf.firmware_version ?? undefined,
         }),
         ...payload,
-        site_id: copyOf?.site_id ?? selectedSiteId ?? undefined,
+        site_id: copyOf?.site_id ?? newTemplateSite ?? undefined,
       });
     }
   }
@@ -269,9 +268,9 @@ export default function TemplatesPage() {
     },
   ];
 
-  const sipValid = tryParseJSON(form.sip_settings) !== null;
-  const netValid = tryParseJSON(form.network_settings) !== null;
-  const formValid = form.name.trim() && sipValid && netValid;
+  const sipProblem = jsonProblem(form.sip_settings, 'object');
+  const netProblem = jsonProblem(form.network_settings, 'object');
+  const formValid = form.name.trim() && !sipProblem && !netProblem;
 
   return (
     <div className="space-y-6">
@@ -372,7 +371,6 @@ export default function TemplatesPage() {
             <div className="grid gap-2">
               <div className="flex items-center justify-between">
                 <Label>{t('VoipTemplatesPage.form.sipSettingsLabel')}</Label>
-                {!sipValid && <Badge variant="destructive" className="text-xs">{t('VoipTemplatesPage.form.invalidJson')}</Badge>}
               </div>
               <Textarea spellCheck={false} aria-label={t('VoipTemplatesPage.form.sipSettingsLabel')}
                 rows={6}
@@ -380,14 +378,17 @@ export default function TemplatesPage() {
                 placeholder='{"sip_server": "pbx.example.com", "sip_port": 5060, "transport": "udp"}'
                 value={form.sip_settings}
                 onChange={(e) => setForm({ ...form, sip_settings: e.target.value })}
+                onPaste={pasteOverEmpty}
+                aria-invalid={sipProblem ? true : undefined}
+                aria-describedby={sipProblem ? 'template-sip-problem' : undefined}
               />
+              {sipProblem && <p id="template-sip-problem" className="text-xs text-destructive">{sipProblem}</p>}
             </div>
 
             {/* Network Settings */}
             <div className="grid gap-2">
               <div className="flex items-center justify-between">
                 <Label>{t('VoipTemplatesPage.form.networkSettingsLabel')}</Label>
-                {!netValid && <Badge variant="destructive" className="text-xs">{t('VoipTemplatesPage.form.invalidJson')}</Badge>}
               </div>
               <Textarea spellCheck={false} aria-label={t('VoipTemplatesPage.form.networkSettingsLabel')}
                 rows={4}
@@ -395,7 +396,11 @@ export default function TemplatesPage() {
                 placeholder='{"vlan_id": 100, "dhcp": true, "ntp_server": "pool.ntp.org"}'
                 value={form.network_settings}
                 onChange={(e) => setForm({ ...form, network_settings: e.target.value })}
+                onPaste={pasteOverEmpty}
+                aria-invalid={netProblem ? true : undefined}
+                aria-describedby={netProblem ? 'template-net-problem' : undefined}
               />
+              {netProblem && <p id="template-net-problem" className="text-xs text-destructive">{netProblem}</p>}
             </div>
 
           </div>

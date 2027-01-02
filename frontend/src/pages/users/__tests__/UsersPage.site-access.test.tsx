@@ -16,7 +16,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import { UsersPage } from '../UsersPage';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -98,7 +98,7 @@ describe('site access: what the boxes start from', () => {
     renderWithProviders(<UsersPage />, { queryClient: appClient() });
     const dialog = await openFor(user, 'ana');
     // The sites are cached long before the grants on a slow server.
-    await new Promise((r) => setTimeout(r, 50));
+    await turns();
     expect(saveButton(dialog)).toBeDisabled();
     arrive();
     await waitFor(() => expect(box(dialog, /HQ/)).toBeChecked());

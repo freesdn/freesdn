@@ -519,7 +519,7 @@
       "brain": "brain",
       "descriptionMiddle": " (authoritative L3 gateway) and the rest as",
       "limbs": "limbs",
-      "descriptionAfter": " (L2 switches or secondary devices). The brain's configuration is canonical and will be distributed to limbs.",
+      "descriptionAfter": " (L2 switches or secondary devices). The brain's configuration is canonical and will be distributed to limbs. On an OpenWrt limb this makes the VLAN's interface and its firewall zone, on OPNsense and pfSense the VLAN interface. Which switch ports and Wi-Fi networks carry the VLAN is not set by FreeSDN there.",
       "online": "Online",
       "offline": "Offline",
       "roleBrain": "Brain",

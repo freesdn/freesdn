@@ -844,6 +844,7 @@ class TestCollectOmissionsAreRecorded:
             async def flush(self): pass
             async def commit(self): pass
             async def refresh(self, obj): pass
+            async def execute(self, *_args): return []
 
         svc = _make_service(_Session())
         svc._resolve_storage = lambda *_a, **_kw: _coro((_Backend(), None))
@@ -964,6 +965,7 @@ async def test_the_manifest_and_the_row_name_the_omitted_module(clean_registry):
         async def flush(self): pass
         async def commit(self): pass
         async def refresh(self, obj): pass
+        async def execute(self, *_args): return []
         # Each contributor collects in its own savepoint.
         def begin_nested(self): return contextlib.nullcontext()
 
@@ -1323,6 +1325,7 @@ async def test_a_backup_too_large_to_restore_fails_instead_of_completing(
         async def flush(self): pass
         async def commit(self): pass
         async def refresh(self, obj): pass
+        async def execute(self, *_args): return []
         def begin_nested(self): return contextlib.nullcontext()
 
     monkeypatch.setattr(backup_module, "MAX_BACKUP_IMPORT_BYTES", 3 * 1024)

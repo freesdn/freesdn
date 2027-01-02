@@ -3,12 +3,12 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { useState, useMemo, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PRESSABLE_FOCUS } from '@/lib/pressable';
 import { scrollBehavior } from '@/lib/motion';
-import { STATUS_TONE_DOT, statusText, statusTone } from '@/lib/statusText';
+import { statusText, statusTone } from '@/lib/statusText';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
+import { useSiteAtOpening } from '@/hooks/useSiteAtOpening';
 import {
   Network,
   Settings,
@@ -17,8 +17,6 @@ import {
   Plus,
   Zap,
   Link2,
-  ChevronRight,
-  ChevronDown,
   Activity,
   Layers,
   Copy,
@@ -42,7 +40,6 @@ import { Badge } from '@/components/ui/badge';
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
@@ -72,11 +69,6 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
 import { Textarea } from '@/components/ui/textarea';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
 import { switchesApi, deviceControlApi, configApi } from '@/lib/api';
 import type {
   SwitchPort as ApiSwitchPort,
@@ -88,10 +80,11 @@ import { EmptyState, InlineErrorBanner } from '@/components/ui/empty-state';
 import { useConfirm, useDeviceCapabilities, useToast } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { cn } from '@/lib/utils';
+import { formatCount } from '@/lib/formatLocale';
 import { SwitchClientsTab } from './tabs/SwitchClientsTab';
 import { ProfilesTab, PROFILE_TYPES } from './tabs/ProfilesTab';
 import {
-  MIN_RATE, parseVlanList, portFormFrom, portProblem, portRequests, savePort, switchedOff, vlanFacts, type PortForm,
+  MIN_RATE, parseVlanList, portFormFrom, portProblem, portSave, switchedOff, vlanFacts, type PortForm,
 } from './portForm';
 import { PortFacts } from './PortFacts';
 import { PortToggle } from './PortToggle';
@@ -106,10 +99,11 @@ import { OverviewTab } from './tabs/OverviewTab';
 import { PortsTab } from './tabs/PortsTab';
 import { VlansTab } from './tabs/VlansTab';
 import { ConfigTab } from './tabs/ConfigTab';
-import { formatWatts, poeShare } from './tabs/_formatters';
+import { SwitchList } from './SwitchList';
+import type { SwitchDevice } from './switchDevice';
+import { formatUptime, formatWatts, poeShare } from './tabs/_formatters';
 import { forgetPorts } from '@/lib/api/deviceLists';
-import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatSpan } from '@/lib/duration';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { localDate } from '@/lib/localInput';
@@ -117,40 +111,6 @@ import { readAllPages } from '@/lib/api/readAllPages';
 import { runningFigure } from '@/lib/runningFigure';
 
 // Types
-interface SwitchDevice {
-  id: string;
-  site_id?: string;
-  name: string;
-  model: string;
-  model_version?: string;
-  vendor: string;
-  serial_number?: string;
-  mac_address?: string;
-  ip_address?: string;
-  ipv6_address?: string;
-  controller_connection_ip?: string;
-  site_name: string;
-  total_ports: number;
-  poe_ports: number;
-  sfp_ports: number;
-  status: string;
-  // Null for what the switch did not report.
-  uptime: number | null;
-  cpu_usage: number | null;
-  memory_usage: number | null;
-  temperature?: number;
-  fan_status?: string;
-  ports_up: number;
-  ports_down: number;
-  ports_disabled: number;
-  poe_budget: number | null;
-  poe_used: number | null;
-  firmware_version: string;
-  hardware_version?: string;
-  update_available: boolean;
-  vlans_configured: number;
-  connected_clients: number;
-}
 
 interface Port {
   id: string;
@@ -205,12 +165,6 @@ interface LAG {
 
 // Note: SwitchDevice, Port, PortProfile, LAG interfaces retained for component typing
 // API response types are mapped to these internal types
-
-// Helper functions retained for use in summary cards + switch list view
-const formatUptime = (seconds?: number | null) => {
-  if (seconds == null) return '-';
-  return formatSpan(seconds);
-};
 
 
 /** A tab whose rows are known keeps them, and what is being edited in it, when they could not be read again. */
@@ -318,6 +272,7 @@ export default function SwitchesPage() {
 
   // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const newProfileSite = useSiteAtOpening(profileDialogOpen);
 
   // Fetch switches from API
   const {
@@ -639,25 +594,23 @@ export default function SwitchesPage() {
     },
   });
 
-  // Port bounce mutation (disable → wait → re-enable with recovery)
+  // The server switches the port off and on again: a page closed between two requests left it off.
   const portBounceMutation = useMutation({
-    mutationFn: async ({ switchId, portIndex }: { switchId: string; portIndex: number }) => {
-      await switchesApi.togglePort(switchId, portIndex, false);
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      try {
-        await switchesApi.togglePort(switchId, portIndex, true);
-      } catch (_reEnableError) {
-        // Port is disabled · attempt one retry before giving up
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        await switchesApi.togglePort(switchId, portIndex, true);
-      }
-    },
+    mutationFn: ({ switchId, portIndex }: { switchId: string; portIndex: number }) =>
+      switchesApi.bouncePort(switchId, portIndex),
     onSuccess: () => {
       toast({ title: t('SwitchesPage.toast.portBounced') });
       forgetPorts(queryClient);
     },
     onError: (err) => {
-      toast({ title: t('SwitchesPage.toast.portBounceFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
+      const { kind, status, message } = parseApiError(err);
+      // Else the server says how the port is. Without its answer nobody knows.
+      const noAnswer = kind === 'network' || kind === 'timeout' || status === 504;
+      toast({
+        title: t('SwitchesPage.toast.portBounceFailed'),
+        description: noAnswer ? t('SwitchesPage.toast.portBounceNoAnswer') : message,
+        variant: 'destructive',
+      });
       forgetPorts(queryClient);
     },
   });
@@ -726,7 +679,7 @@ export default function SwitchesPage() {
   const profileCreateMutation = useMutation({
     // The site only when it is created: sent with an edit it would move the profile to the selected site.
     mutationFn: (form: ProfileForm) =>
-      switchesApi.createProfile({ ...profileFormToPayload(form), ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
+      switchesApi.createProfile({ ...profileFormToPayload(form), ...(newProfileSite ? { site_id: newProfileSite } : {}) }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['port-profiles'] });
       setProfileDialogOpen(false);
@@ -964,13 +917,13 @@ export default function SwitchesPage() {
     downloadCsv(`switches-${localDate()}.csv`, csv);
   };
 
-  const toggleSwitchExpand = (switchId: string) => {
+  const toggleSwitchExpand = useCallback((switchId: string) => {
     setExpandedSwitches(prev =>
       prev.includes(switchId)
         ? prev.filter(id => id !== switchId)
         : [...prev, switchId]
     );
-  };
+  }, []);
 
   const handlePortEdit = (port: Port) => {
     const served = portsData?.find((p) => p.id === port.id);
@@ -983,39 +936,37 @@ export default function SwitchesPage() {
 
   const portForm = portEdit?.form;
   const portIssue = portEdit && portProblem(portEdit.form, portEdit.was);
-  const portCanSave = !!portEdit && !portIssue && !portSaving && portRequests(portEdit.form, portEdit.was).length > 0;
+  const portToSave = portEdit && !portIssue && !portSaving ? portSave(portEdit.form, portEdit.was) : null;
+  const portCanSave = !!portToSave;
   const badTaggedVlan = portForm && portForm.vlan_mode !== 'access' ? parseVlanList(portForm.tagged_vlans).bad : undefined;
 
   // What is only shown: the dialog cannot change it.
   const servedPort = portsData?.find((p) => p.id === selectedPort?.id);
 
   const handlePortSave = async () => {
-    if (!selectedSwitch || !selectedPort || !portEdit || !portCanSave) return;
+    if (!selectedSwitch || !selectedPort || !portEdit || !portToSave) return;
     const off = switchedOff(portEdit.form, portEdit.was);
     if (off.length > 0 && !(await askSwitchOff(
       t('SwitchesPage.portDialog.offTitle', { name: selectedPort.port_name }),
       off.map((l) => t(`SwitchesPage.portDialog.${l}`)), off.includes('tabs.poe'),
     ))) return;
     setPortSaving(true);
-    const result = await savePort(
-      selectedSwitch.id, selectedPort.port_index, portEdit.form, portEdit.was, t('SwitchesPage.portDialog.refused'),
-    );
-    setPortSaving(false);
-    queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
-    if (result.failed.length === 0) {
+    try {
+      await switchesApi.updatePort(selectedSwitch.id, selectedPort.port_index, portToSave.update);
       toast({ title: t('SwitchesPage.toast.portConfigSaved') });
       setPortDialogOpen(false);
-      return;
+    } catch (err) {
+      // The dialog stays open with what was not saved.
+      const what = portToSave.labels.map((l) => t(`SwitchesPage.portDialog.${l}`)).join(', ');
+      toast({
+        title: t('SwitchesPage.toast.portConfigSaveFailed'),
+        description: `${what}: ${getApiErrorMessage(err, t('SwitchesPage.portDialog.refused'))}`,
+        variant: 'destructive',
+      });
+    } finally {
+      setPortSaving(false);
+      queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
     }
-    // The dialog stays open with what was not saved, so Save sends only that again.
-    setPortEdit({ form: portEdit.form, was: result.was });
-    toast({
-      title: t(result.saved ? 'SwitchesPage.toast.portConfigPartlySaved' : 'SwitchesPage.toast.portConfigSaveFailed'),
-      description: result.failed
-        .map((f) => `${f.labels.map((l) => t(`SwitchesPage.portDialog.${l}`)).join(', ')}: ${f.reason}`)
-        .join('; '),
-      variant: 'destructive',
-    });
   };
 
   // Switch detail view
@@ -1174,7 +1125,7 @@ export default function SwitchesPage() {
         </div>
 
         {/* Tabs */}
-        <Tabs ref={tabsRef} className="scroll-mt-20" value={activeTab === 'lags' && !readsLags(selectedSwitch.vendor) ? 'overview' : activeTab} onValueChange={switchTab}>
+        <Tabs ref={tabsRef} value={activeTab === 'lags' && !readsLags(selectedSwitch.vendor) ? 'overview' : activeTab} onValueChange={switchTab}>
           <TabsList>
             <TabsTrigger value="overview">
               <Eye className="mr-2 h-4 w-4" />
@@ -1816,7 +1767,7 @@ export default function SwitchesPage() {
           icon={Network}
           onRefresh={() => { void _refetchSwitches(); void refetchProfiles(); }}
           refreshing={switchesLoading}
-          secondaryActions={[{ label: t('SwitchesPage.actions.export'), icon: Download, onClick: handleExportSwitches }]}
+          secondaryActions={[{ label: t('SwitchesPage.actions.export'), icon: Download, onClick: handleExportSwitches, disabled: !switches?.length }]}
           primaryAction={mayDiscover ? {
             label: t('SwitchesPage.actions.addSwitch'),
             icon: Plus,
@@ -1848,7 +1799,7 @@ export default function SwitchesPage() {
             },
             {
               title: t('SwitchesPage.stats.activePorts'),
-              value: `${switches.reduce((sum, s) => sum + s.ports_up, 0)} / ${switches.reduce((sum, s) => sum + s.total_ports, 0)}`,
+              value: `${formatCount(switches.reduce((sum, s) => sum + s.ports_up, 0))} / ${formatCount(switches.reduce((sum, s) => sum + s.total_ports, 0))}`,
               icon: Activity,
               variant: 'info',
               description: t('SwitchesPage.stats.portsUpTotal'),
@@ -1859,7 +1810,7 @@ export default function SwitchesPage() {
               icon: Zap,
               variant: 'warning',
               description: [
-                poeTotal.budget !== null && t('SwitchesPage.stats.ofBudget', { budget: poeTotal.budget }),
+                poeTotal.budget !== null && t('SwitchesPage.stats.ofBudget', { budget: formatCount(poeTotal.budget) }),
                 poeTotal.answered < poeTotal.asked && t('SwitchesPage.stats.poeAnswered', { count: poeTotal.asked, answered: poeTotal.answered, total: poeTotal.asked }),
               ].filter(Boolean).join(' · '),
             },
@@ -1888,136 +1839,7 @@ export default function SwitchesPage() {
 
       {/* Switch List */}
       {switches && switches.length > 0 && (
-      <div className="space-y-4">
-        {switches.map((sw) => (
-          <Card key={sw.id} className="overflow-hidden">
-            <Collapsible
-              open={expandedSwitches.includes(sw.id)}
-              onOpenChange={() => toggleSwitchExpand(sw.id)}
-            >
-                {/* A click anywhere on the header opens the row: the arrow button reaches over all of it (its `after`
-                    box), so it also carries the tooltip of the cut name and model. */}
-                <CardHeader className="relative hover:bg-muted/50">
-                  {/* At phone width the name and model take the full row and
-                      the status and Manage go below; side by side, the name
-                      wrapped one word per line and the card clipped Manage. */}
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" data-testid="switch-row-header">
-                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                      <CollapsibleTrigger
-                        aria-label={t('SwitchesPage.list.detailsOf', { name: sw.name })}
-                        title={[sw.name, [[vendorLabel(sw.vendor), sw.model].filter(Boolean).join(' '), sw.site_name].filter(Boolean).join(' • ')].filter(Boolean).join('\n')}
-                        className={`shrink-0 cursor-pointer rounded-sm p-0.5 after:absolute after:inset-0 after:content-[''] ${PRESSABLE_FOCUS}`}
-                      >
-                        {expandedSwitches.includes(sw.id) ? (
-                          <ChevronDown className="h-5 w-5" />
-                        ) : (
-                          <ChevronRight className="h-5 w-5" />
-                        )}
-                      </CollapsibleTrigger>
-                      <Network className="hidden sm:block h-8 w-8 shrink-0 text-muted-foreground" />
-                      <div className="min-w-0">
-                        <CardTitle className="text-base sm:text-xl break-words sm:truncate" title={sw.name}>{sw.name}</CardTitle>
-                        <CardDescription className="break-words sm:truncate" title={[[vendorLabel(sw.vendor), sw.model].filter(Boolean).join(' '), sw.site_name].filter(Boolean).join(' • ')}>
-                          {[[vendorLabel(sw.vendor), sw.model].filter(Boolean).join(' '), sw.site_name].filter(Boolean).join(' • ')}
-                        </CardDescription>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-4 pl-8 sm:pl-0 shrink-0">
-                      <div className="sm:text-right">
-                        <div className="flex items-center gap-2 sm:justify-end">
-                          <div className={`h-2 w-2 rounded-full ${STATUS_TONE_DOT[statusTone(sw.status)]}`} />
-                          <span>{statusText(t, sw.status)}</span>
-                        </div>
-                        <div className="text-sm text-muted-foreground whitespace-nowrap">
-                          {t('SwitchesPage.list.portsUp', { count: sw.total_ports, up: sw.ports_up, total: sw.total_ports })}
-                        </div>
-                      </div>
-                      <Button
-                        variant="outline"
-                        className="relative"
-                        aria-label={t('SwitchesPage.actions.manageNamed', { name: sw.name })}
-                        onClick={() => selectSwitch(sw)}
-                      >
-                        {t('SwitchesPage.actions.manage')}
-                      </Button>
-                    </div>
-                  </div>
-                </CardHeader>
-
-              <CollapsibleContent>
-                <CardContent className="pt-0">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 py-4 border-t">
-                    <div>
-                      <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.uptime')}</span>
-                      <div className="font-medium">{formatUptime(runningFigure(sw, sw.uptime))}</div>
-                    </div>
-                    <div>
-                      <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.cpu')}</span>
-                      <div className="font-medium">{formatPercent(runningFigure(sw, sw.cpu_usage))}</div>
-                    </div>
-                    <div>
-                      <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.memory')}</span>
-                      <div className="font-medium">{formatPercent(runningFigure(sw, sw.memory_usage))}</div>
-                    </div>
-                    <div>
-                      <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.poe')}</span>
-                      <div className="font-medium">
-                        {sw.poe_used == null && sw.poe_budget == null
-                          ? '-'
-                          : `${formatWatts(sw.poe_used)} / ${sw.poe_budget == null ? '-' : `${sw.poe_budget} W`}`}
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.firmware')}</span>
-                      <div className="flex items-center gap-1">
-                        <span className="font-medium">{sw.firmware_version}</span>
-                        {sw.update_available && (
-                          <Badge variant="secondary" className="text-xs">{t('SwitchesPage.list.update')}</Badge>
-                        )}
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-sm text-muted-foreground">{t('SwitchesPage.list.vlans')}</span>
-                      <div className="font-medium">{sw.vlans_configured}</div>
-                    </div>
-                  </div>
-
-                  {/* Mini port visualization */}
-                  <div className="pt-4 border-t">
-                    <div className="text-sm text-muted-foreground mb-2">{t('SwitchesPage.list.portStatus')}</div>
-                    <div className="flex gap-1 flex-wrap">
-                      {/* Up ports (green) */}
-                      {Array.from({ length: sw.ports_up }, (_, i) => (
-                        <div
-                          key={`up-${i}`}
-                          className="h-4 w-4 rounded bg-success"
-                          title={t('SwitchesPage.list.portUp')}
-                        />
-                      ))}
-                      {/* Down ports (yellow) */}
-                      {Array.from({ length: sw.ports_down }, (_, i) => (
-                        <div
-                          key={`down-${i}`}
-                          className="h-4 w-4 rounded bg-warning"
-                          title={t('SwitchesPage.list.portDown')}
-                        />
-                      ))}
-                      {/* Disabled ports (gray) */}
-                      {Array.from({ length: sw.ports_disabled }, (_, i) => (
-                        <div
-                          key={`disabled-${i}`}
-                          className="h-4 w-4 rounded bg-muted-foreground"
-                          title={t('SwitchesPage.list.portDisabled')}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                </CardContent>
-              </CollapsibleContent>
-            </Collapsible>
-          </Card>
-        ))}
-      </div>
+        <SwitchList key={selectedSiteId ?? 'all'} switches={switches} open={expandedSwitches} onToggle={toggleSwitchExpand} onManage={selectSwitch} />
       )}
     </div>
   );

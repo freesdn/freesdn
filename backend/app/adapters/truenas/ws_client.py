@@ -58,7 +58,7 @@ from app.adapters.exceptions import (
     AdapterTimeoutError,
 )
 from app.adapters.http_utils import CircuitBreaker
-from app.adapters.truenas.client import TrueNASAPIError
+from app.adapters.truenas.client import TrueNASAPIError, TrueNASLoginLimitError
 from app.adapters.truenas.constants import (
     BREAKER_FAILURE_THRESHOLD,
     BREAKER_RESET_TIMEOUT_SEC,
@@ -193,7 +193,7 @@ class TrueNASWSClient:
     # ------------------------------------------------------------------
 
     def _ssl_context(self) -> ssl.SSLContext:
-        return appliance_tls_context(self.verify_ssl, adapter_id="truenas")
+        return appliance_tls_context(self.verify_ssl, adapter_id="truenas", host=self.host)
 
     async def connect(self) -> None:
         """Open the WebSocket and authenticate.
@@ -318,7 +318,13 @@ class TrueNASWSClient:
                 "username": self.username,
                 field: secret,
             }
-            result = await self._call("auth.login_ex", [login])
+            try:
+                result = await self._call("auth.login_ex", [login])
+            except TrueNASAPIError as exc:
+                # The same name also means a login in several steps that went out of step.
+                if exc.errname != "EBUSY" or "rate limit" not in str(exc).lower():
+                    raise
+                raise TrueNASLoginLimitError from exc
             response_type = (result or {}).get("response_type")
             if response_type == "SUCCESS":
                 if mechanism == "API_KEY_PLAIN":
@@ -421,6 +427,7 @@ class TrueNASWSClient:
                 status_code=int(err.get("code") or 0),
                 body=str(data)[:512],
                 errname=str(errname or ""),
+                reason=str(data.get("reason") or err.get("message") or errname or "").strip(),
             )
         return msg.get("result")
 
@@ -868,7 +875,8 @@ class TrueNASWSClient:
         if str(job.get("state") or "").upper() != "SUCCESS":
             answered_as_refused()
             raise TrueNASAPIError(
-                f"TrueNAS did not scrub {pool_name}: {job.get('error') or job.get('state')}"
+                f"TrueNAS did not scrub {pool_name}: {job.get('error') or job.get('state')}",
+                reason=str(job.get("error") or "the scrub did not start"),
             )
         return job_id
 

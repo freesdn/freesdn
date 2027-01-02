@@ -48,6 +48,13 @@ from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.owned_child import owned_child_command
 from app.core.url_host import url_host
 from app.modules.cameras.host_guard import CameraHostRefused, refuse_a_public_camera_host
+from app.modules.cameras.ptz import (
+    PTZ_TYPE,
+    keep_ptz_controls,
+    set_by_hand,
+    use_ptz_controls,
+)
+from app.modules.cameras.ptz_limit import after_ptz_command, before_ptz_command
 from app.services.site_contents import hold_live_site
 
 logger = logging.getLogger(__name__)
@@ -449,6 +456,11 @@ class CameraService:
         from app.modules.cameras.models import Camera
 
         await hold_live_site(self.db, data.get("site_id"))
+        if data.get("has_ptz") is not None:
+            data = {**data, "settings": set_by_hand(data.get("settings"))}
+        elif data.get("camera_type") == PTZ_TYPE:
+            # The add dialog's "PTZ camera" is all it says about it (E1811).
+            data = {**data, "has_ptz": True}
         camera = Camera(**data)
         _default_device_type(camera)
         self.db.add(camera)
@@ -476,6 +488,15 @@ class CameraService:
                 "request; a stored password is never sent to a new address."
             )
         old_host, old_web_port = camera.ip_address or "", camera_web_port(camera, None)
+        if data.get("has_ptz") is not None:
+            # As they are stored now: the settings are written back whole (E396), and a value
+            # that is the one read before is not written at all.
+            await self.db.refresh(
+                camera, ["settings", "has_ptz"], with_for_update={"key_share": True}
+            )
+            data = {**data, "settings": set_by_hand(data.get("settings", camera.settings))}
+        elif data.get("camera_type") == PTZ_TYPE != camera.camera_type:
+            data = {**data, "has_ptz": True}
 
         # Allowlist of fields that may be updated
         _ALLOWED = {
@@ -1962,7 +1983,7 @@ class PTZService:
         if action not in self._VALID_PTZ_ACTIONS:
             raise CameraError(f"Invalid PTZ action: {action}")
         # Read-only mode stops live device actions too, before the camera is reached;
-        # a stop alone goes through (owner, 2026-12-17 night).
+        # a stop alone goes through (decided 2026-12-17 night).
         if not is_ptz_stop(action):
             await refuse_live_action_now("PTZ goto preset" if action == "preset" else "PTZ move")
         speed = max(1, min(100, speed))
@@ -1982,11 +2003,14 @@ class PTZService:
         if not camera:
             raise CameraNotFoundError(camera_id)
 
-        if not camera.has_ptz:
+        # A rule moves a camera that is not marked as movable too: its stop goes through
+        # (E1863).
+        if not camera.has_ptz and not is_ptz_stop(action):
             raise CameraError(f"Camera does not support PTZ: {camera_id}")
 
         target = await _connect_ptz_target(self.db, camera)
         adapter = target.adapter
+        mark = await before_ptz_command(adapter, camera.id, action)
 
         # WP-18: PTZ move / preset-goto are OPERATIONAL direct-actions — they
         # intentionally do NOT ride the staging pipeline and are not config
@@ -2016,12 +2040,10 @@ class PTZService:
             if hasattr(adapter, "disconnect"):
                 await adapter.disconnect()
 
-        return {
-            "action": action,
-            "speed": speed,
-            "preset": preset,
-            "success": ptz_result.success if hasattr(ptz_result, "success") else True,
-        }
+        success = ptz_result.success if hasattr(ptz_result, "success") else True
+        if success:
+            await after_ptz_command(camera.id, action, mark)
+        return {"action": action, "speed": speed, "preset": preset, "success": success}
 
     async def get_presets(
         self,
@@ -3070,6 +3092,7 @@ class NVRDiscoveryService:
         """
         from app.core.crypto import encrypt_credential
         from app.modules.cameras.models import Camera
+        from app.services.device_writes import adapter_has
 
         # 1. Test connection + get device info
         result = await self.test_connection(host, port, username, password)
@@ -3101,10 +3124,10 @@ class NVRDiscoveryService:
 
         # 3. Determine camera type
         is_ptz = "ptz" in device_type_raw
-        cam_type = "ptz_camera" if is_ptz else "ip_camera"
 
         # 4. Build RTSP URLs (autodetect adapter: Hikvision ISAPI first, then ONVIF)
         adapter = None
+        controls: dict[str, bool] | None = None
         # Only a Hikvision camera has Hikvision's addresses (E525).
         fixed: dict[str, Any] = (
             _hikvision_addresses(host, port, 1) if result.get("adapter_type") == "hikvision" else {}
@@ -3128,6 +3151,12 @@ class NVRDiscoveryService:
                     snapshot_url = (await adapter.reported_addresses(1, ["snapshot_url"]))[
                         "snapshot_url"
                     ]
+            # Its type says nothing of PTZ: the camera is asked, over ONVIF by its profiles
+            # (E1811). A Hikvision camera that does not answer is asked again by the poll.
+            is_ptz = is_ptz or getattr(adapter, "offers_ptz", False) is True
+            if adapter_has(adapter, "get_ptz_controls"):
+                with contextlib.suppress(Exception):
+                    controls = await adapter.get_ptz_controls(result.get("model"))
         except Exception:
             rtsp_main = fixed.get("rtsp_main_stream")
             rtsp_sub = fixed.get("rtsp_sub_stream")
@@ -3171,10 +3200,15 @@ class NVRDiscoveryService:
             snapshot_url=_storable(snapshot_url),
             has_ptz=is_ptz,
             has_audio=False,
-            camera_type=cam_type,
+            camera_type=PTZ_TYPE if is_ptz else "ip_camera",
             status="online",
             last_seen=datetime.now(UTC),
         )
+        if isinstance(controls, dict):
+            keep_ptz_controls(camera, controls, (result.get("firmware_version") or "").strip())
+            use_ptz_controls(camera)
+            if controls.get("pan_tilt") is True:
+                camera.camera_type = PTZ_TYPE
         self.db.add(camera)
         await self.db.commit()
         await self.db.refresh(camera)
@@ -5325,6 +5359,7 @@ class LPRService:
             sanitized.pop("api_key", None)
 
         # Merge with existing config
+        await self.db.refresh(camera, ["settings"], with_for_update={"key_share": True})  # E1825
         if camera.settings is None:
             camera.settings = {}
         existing_lpr: dict[str, Any] = camera.settings.get("lpr_config", {})

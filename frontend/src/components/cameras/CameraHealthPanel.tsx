@@ -86,6 +86,8 @@ function BitrateSparkline({ snapshots }: { snapshots: CameraHealthSnapshot[] }) 
 
   return (
     <svg
+      role="img"
+      aria-label={`${t("CameraHealthPanel.cards.bitrateHistory")}: ${formatBitrate(min)} – ${formatBitrate(max)}`}
       viewBox={`0 0 ${width} ${height}`}
       className="w-full h-[120px]"
       preserveAspectRatio="none"

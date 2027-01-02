@@ -10,10 +10,11 @@ Matches the frontend firmwareApi client at /api/v1/firmware/*.
 """
 
 import logging
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
@@ -21,7 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
 from app.core.dependencies import changes_nothing, require_permissions
+from app.core.security_utils import MAX_FIRMWARE_UPLOAD_BYTES
 from app.core.site_access import assert_can_access_site, site_ids_for_request
+from app.core.upload_form import NoFields, file_and_fields, form_schema, read_upload_form
 from app.core.url_secrets import reply_text
 from app.models import UserRole
 from app.models.core import Site
@@ -269,9 +272,11 @@ async def delete_firmware(
     await session.commit()
 
 
-@router.post("/upload", response_model=FirmwareResponse, status_code=201)
+@router.post(
+    "/upload", response_model=FirmwareResponse, status_code=201, openapi_extra=form_schema()
+)
 async def upload_firmware(
-    file: UploadFile = File(...),
+    request: Request,
     vendor: str = Query(...),
     model: str = Query(...),
     version: str = Query(...),
@@ -281,7 +286,6 @@ async def upload_firmware(
 ) -> dict[str, Any]:
     require_admin(user)
 
-    from app.core.security_utils import MAX_FIRMWARE_UPLOAD_BYTES
     from app.services.firmware import PersistentFirmwareService as svc
 
     try:
@@ -292,45 +296,41 @@ async def upload_firmware(
             [{**error, "loc": ("query", *error["loc"])} for error in exc.errors()]
         ) from None
     await _refuse_a_second_entry(session, user, new)
-
-    # Enforce file size limit — read in chunks to avoid unbounded memory
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)  # 1 MB at a time
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > MAX_FIRMWARE_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File too large. Maximum size is {MAX_FIRMWARE_UPLOAD_BYTES // (1024 * 1024)} MB",
-            )
-        chunks.append(chunk)
-    content = b"".join(chunks)
-    if not content:
-        raise HTTPException(status_code=422, detail="This file is empty. Choose another one.")
-
     organization_id = _org_id(user)
-    try:
-        fw = await svc.upload_firmware(
-            session,
-            file_content=content,
-            filename=file.filename or "firmware.bin",
-            vendor=new.vendor,
-            model=new.model,
-            version=new.version,
-            release_type=new.release_type,
-            organization_id=organization_id,
-        )
-    except ValueError as exc:
-        # They name the stored file: one of dots or slashes alone leaves nothing of it.
-        raise HTTPException(
-            status_code=422,
-            detail="The vendor, the model, the version and the file name need a letter or a digit.",
-        ) from exc
+
+    # The caller may do this: only now is the file read, to the volume it stays on (E1911).
+    # In memory a large one ran the API out of it. A slow upload holds no transaction.
     await session.commit()
-    return fw
+    form = await read_upload_form(
+        request, str(await svc.receiving_folder()), limit=MAX_FIRMWARE_UPLOAD_BYTES
+    )
+    try:
+        file, _ = file_and_fields(form, NoFields)
+        if not file.size:
+            raise HTTPException(status_code=422, detail="This file is empty. Choose another one.")
+        # Once more: another one can have come in while this one was on its way.
+        await _refuse_a_second_entry(session, user, new)
+        try:
+            fw = await svc.upload_firmware(
+                session,
+                received=Path(file.file.name),
+                filename=file.filename or "firmware.bin",
+                vendor=new.vendor,
+                model=new.model,
+                version=new.version,
+                release_type=new.release_type,
+                organization_id=organization_id,
+            )
+        except ValueError as exc:
+            # They name the stored file: one of dots or slashes alone leaves nothing of it.
+            raise HTTPException(
+                status_code=422,
+                detail="The vendor, the model, the version and the file name need a letter or a "
+                "digit.",
+            ) from exc
+        return fw
+    finally:
+        await form.close()
 
 
 @router.post("/{firmware_id}/cache", status_code=200)

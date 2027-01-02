@@ -2921,6 +2921,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path.startsWith('/fabric')) return unmatched(path);
 
   // The setup wizard's first screen: the requirements the backend checks (setup/service.py), all met.
+  if (path === '/setup/status') return { is_complete: false, current_step: 'welcome', steps_completed: [] };
   if (path === '/setup/welcome') return {
     app_name: 'FreeSDN', app_version: APP_VERSION, environment: 'production', all_requirements_met: true, can_proceed: true,
     requirements: [
@@ -3067,7 +3068,7 @@ function unmatched(path: string) {
 }
 
 /**
- * What the Omada controllers 5.15, 6.2 and 6.3 refuse (measured by the main agent, 2026-12-29). They get the same 501
+ * What the Omada controllers 5.15, 6.2 and 6.3 refuse (measured 2026-12-29). They get the same 501
  * here: an empty list would say "No anomalies" about something that nobody looked at.
  */
 const OMADA_NOT_OFFERED = new RegExp(`^/gateway-(?:${[
@@ -3081,9 +3082,9 @@ const OMADA_NOT_OFFERED = new RegExp(`^/gateway-(?:${[
 
 /**
  * Gateway live reads a real pfSense cannot answer: they get a 501 (13ae890a). Measured on the lab pfSense CE 2.8.1
- * by the main agent as of af8862e6 (57 of 86 GET routes; 53 since 96608d9a added the certificate reads, 50 since a2109420/474223f6 added disk usage, pf-info and connections, 51 with the firmware upgrade status of 8e7b0bf6, 46 since 541aefc5 added OpenVPN, IPsec and 1:1 NAT, 44 since c1847e055 added WireGuard; paths after /firewall/gateways/{id}). The demo pfSense
+ * as of af8862e6 (57 of 86 GET routes; 53 since 96608d9a added the certificate reads, 50 since a2109420/474223f6 added disk usage, pf-info and connections, 51 with the firmware upgrade status of 8e7b0bf6, 46 since 541aefc5 added OpenVPN, IPsec and 1:1 NAT, 44 since c1847e055 added WireGuard; paths after /firewall/gateways/{id}). The demo pfSense
  * answers these the same way, so it never shows pfSense reading what it cannot. Shrink it as pfSense reads
- * become real; the main agent reports each change.
+ * become real; the maintainer reports each change.
  */
 export const PFSENSE_UNSUPPORTED_READS: ReadonlySet<string> = new Set([
   '/acme', '/acme/certificates', '/backups', '/captive-portal', '/captive-portal/sessions',

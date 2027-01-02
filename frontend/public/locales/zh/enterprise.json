@@ -123,7 +123,7 @@
       "notConfigured": "未配置",
       "activeCount": "{{enabled}}/{{count}} 已启用",
       "noProvidersTitle": "没有通知提供商",
-      "noProvidersDescription": "配置通知提供商以通过电子邮件、Slack、SMS、Webhook 等启用告警通知。提供商在“通知提供商”页面中管理。",
+      "noProvidersDescription": "配置通知提供商后，即可通过电子邮件、Slack、短信、Webhook 等接收告警通知。提供商在“通知提供商”页面中管理。",
       "configureProviders": "配置提供商",
       "providerCount": "{{count}} 个提供商",
       "default": "默认",
@@ -225,7 +225,8 @@
         "conditions_unreadable": "其条件无法读取，因此不会产生告警。阈值或异常规则需要一个指标：请输入指标并保存规则",
         "comparison_unreadable": "其比较条件无法读取，因此不会产生告警。请选择 >、>=、<、<=、== 或 != 以及一个数字，然后保存规则",
         "targets_gone": "其指定的站点、设备或组均已删除，因此不会产生告警。请选择其他对象并保存规则，或删除该规则",
-        "event_never_recorded": "其统计的事件 FreeSDN 从不记录，因此不会产生告警。请选择其他事件并保存规则，或删除该规则"
+        "event_never_recorded": "其统计的事件 FreeSDN 从不记录，因此不会产生告警。请选择其他事件并保存规则，或删除该规则",
+        "pattern_unreadable": "其最小次数或时间窗口无法读取，因此不会产生告警。请在这两项中都填写整数，时间窗口至少为 1 秒，然后保存规则"
       },
       "banner": "已暂停：{{reason}}。在规则重新运行之前，其告警保持打开状态。保存规则即可使其重新运行。"
     },
@@ -359,7 +360,6 @@
     "toasts": {
       "unknownError": "未知错误",
       "error": "错误",
-      "invalidJson": "JSON 无效",
       "createFailed": "创建批量操作失败",
       "cancelFailed": "取消批量操作失败",
       "cancelRequested": "已请求取消",
@@ -512,7 +512,7 @@
     "columns": {
       "site": "站点",
       "healthScore": "健康评分",
-      "uptimePercent": "正常运行时间 %",
+      "uptimePercent": "可用率 %",
       "devices": "设备",
       "trend": "趋势"
     }
@@ -570,7 +570,7 @@
     },
     "siteCard": {
       "deviceCount": "{{count}} 台设备",
-      "uptime": "{{percent}}% 正常运行时间"
+      "uptime": "可用率 {{percent}}%"
     },
     "orgHealth": {
       "heading": "组织健康状况",
@@ -750,7 +750,6 @@
     "validation": {
       "nameRequired": "名称为必填项",
       "patternsRequired": "事件模式为必填项",
-      "invalidJson": "JSON 无效",
       "windowRange": "请输入 30 至 86400 秒"
     },
     "errors": {
@@ -951,7 +950,7 @@
     },
     "header": {
       "title": "通知提供商",
-      "subtitle": "将警报发送到 FreeSDN 之外的服务：电子邮件、聊天、推送、短信和 Webhook。在此设置并测试它们。",
+      "subtitle": "将告警发送到 FreeSDN 之外的服务：电子邮件、聊天、推送、短信和 Webhook。在此设置并测试它们。",
       "loadError": "无法加载通知提供商，请重试。"
     },
     "stats": {
@@ -1338,7 +1337,6 @@
     },
     "validation": {
       "nameRequired": "名称为必填项",
-      "invalidJson": "JSON 无效",
       "siteRequired": "请选择站点"
     },
     "errors": {
@@ -1469,7 +1467,7 @@
     "form": {
       "nameRequired": "名称为必填项",
       "name": "名称",
-      "namePlaceholder": "例如：总部正常运行时间 SLA",
+      "namePlaceholder": "例如：总部可用率 SLA",
       "scope": "范围",
       "scopeOptions": {
         "organization": "组织",
@@ -1482,15 +1480,15 @@
       },
       "evalWindow": "时间窗口（分钟）",
       "healthScoreMin": "最低健康评分",
-      "uptimePercentMin": "最低正常运行率 %",
+      "uptimePercentMin": "最低可用率 %",
       "targetRequired": "请选择策略适用的对象",
       "thresholdRequired": "请输入阈值",
       "measuredHealth": "组织和站点策略衡量其设备的健康评分。",
-      "measuredUptime": "摄像头和录像机策略衡量正常运行时间。",
+      "measuredUptime": "摄像头和录像机策略衡量可用率。",
       "scopeNotMeasured": "FreeSDN 尚不衡量{{scope}}策略。您仍可以重命名此策略；其阈值保持不变。",
       "thresholdsNotMeasured": "FreeSDN 不为此范围衡量：{{metrics}}。保存阈值后会将其移除。"
     },
-    "measurementScope": "合规率需要策略中每个目标的数据。站点和组织策略目前衡量设备健康状况；摄像头和 NVR 策略还可以衡量采样的在线时间。缺少数据时，页面显示“暂无”，不计为达标。过去时段的报告不构成合同意义上的可用性保证。",
+    "measurementScope": "合规率需要策略中每个目标的数据。站点和组织策略目前衡量设备健康状况；摄像头和 NVR 策略还可以衡量采样的可用率。缺少数据时，页面显示“暂无”，不计为达标。过去时段的报告不构成合同意义上的可用性保证。",
     "confirm": {
       "deleteOne": {
         "title": "删除 SLA 策略“{{name}}”？",
@@ -1616,7 +1614,6 @@
     },
     "validation": {
       "nameRequired": "名称为必填项",
-      "invalidJson": "无效的 JSON",
       "targetRequired": "请选择模板的适用对象"
     },
     "errors": {
@@ -1719,6 +1716,8 @@
         "description": "保存布局前，请在站点选择器中选择一个站点。"
       },
       "layoutSaved": "布局已保存",
+      "pictureOfView": "图片仅包含拓扑图当前可见的部分",
+      "pictureOfViewHint": "此拓扑图过大，无法放入一张图片。请放大并移动拓扑图以导出其余部分。",
       "exportFailed": "无法生成图片"
     },
     "deviceTypes": {

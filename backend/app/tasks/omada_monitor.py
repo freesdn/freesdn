@@ -538,7 +538,7 @@ async def _deliver(cid: str, snapshot: dict[str, Any], events: list[Any]) -> int
 
 async def _poll_omada_health() -> dict[str, Any]:
     from app.core.device_breaker import controller_breaker, controller_key
-    from app.core.device_poll import device_poll
+    from app.core.device_poll import CONTROLLER_TURN_WAIT_S, device_poll, found_silent
     from app.core.device_slot import controller_slot_key
     from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
 
@@ -616,6 +616,8 @@ async def _poll_omada_health() -> dict[str, Any]:
                 breaker=controller_breaker,
                 breaker_key=controller_key(ctrl.id),
                 holder="Omada monitor",
+                wait=CONTROLLER_TURN_WAIT_S,
+                may_probe=False,
             ) as turn:
                 if turn.skipped:
                     skipped += 1
@@ -623,7 +625,14 @@ async def _poll_omada_health() -> dict[str, Any]:
                     # Its queued events need no device: they go out all the same
                     # (OM-4), and those past _RESEND_FOR are dropped
                     # from the state, not read again on every skipped poll.
-                    if prev.get("event_pending"):
+                    if found_silent(turn, ctrl.status) and prev.get("reachable", True):
+                        gone = _omada_transitions(prev, None, False, ctrl, org_id)
+                        await _settle(
+                            str(ctrl.id),
+                            _omada_snapshot(False, None, prev),
+                            [*_queued_events(prev), *gone],
+                        )
+                    elif prev.get("event_pending"):
                         await _settle(str(ctrl.id), prev, _queued_events(prev))
                     continue
                 polled += 1

@@ -1261,6 +1261,44 @@ class DriftService:
         except DistributionError as exc:
             raise ValueError(f"{str(exc).rstrip('.')}. The event stays open.") from None
 
+    async def reopen_event(self, event_id: UUID) -> bool:
+        """Open an event again whose "reapply" put nothing back: the run failed or was
+        refused in the background, and the event said "fixed" until the next check found the
+        same thing, up to 15 minutes later (E1806). False where it was answered in another
+        way, or where a check has found it again already, answered since or not."""
+        # Locked by its id alone: a run that ends before the request that asked for it has
+        # committed waits for that answer. Asked for "fixed" here, it found no row (E1808).
+        event = (
+            await self.db.execute(
+                select(DriftEvent)
+                .where(DriftEvent.id == event_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if event is None or event.resolution != DriftResolution.MANUALLY_FIXED:
+            return False
+        found_again = await self.db.scalar(
+            select(DriftEvent.id)
+            .where(
+                DriftEvent.device_id == event.device_id,
+                DriftEvent.drift_type == event.drift_type,
+                DriftEvent.resource_type == event.resource_type,
+                DriftEvent.resource_id == event.resource_id,
+                DriftEvent.resolution.in_(
+                    (DriftResolution.PENDING, DriftResolution.IGNORED, DriftResolution.ACCEPTED)
+                ),
+            )
+            .limit(1)
+        )
+        if found_again is not None:
+            return False
+        event.resolution = DriftResolution.PENDING
+        event.resolved_at = None
+        event.resolved_by = None
+        await self.db.flush()
+        return True
+
     async def resolve_event(
         self,
         event_id: UUID,
@@ -1330,6 +1368,7 @@ class DriftService:
                     str(cv.id),
                     str(cv.site_id),
                     triggered_by=str(user_id) if user_id else None,
+                    drift_event_id=str(event.id),
                     **({"confirmed": True} if confirmed else {}),
                 )
             except Exception as exc:

@@ -229,7 +229,8 @@ async def verify_public_plugin_request(
         timestamp=timestamp,
         nonce=nonce,
         method=request.method,
-        path=request.url.path,
+        # As it was sent: the slash at its end may have been changed to the route's (E1944).
+        path=request.scope.get("freesdn.path_sent") or request.url.path,
         query=request.url.query,
         organization_id=organization_id,
         body=body,

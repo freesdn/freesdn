@@ -67,6 +67,7 @@ from app.adapters.apply_context import (
     count_device_write,
     read_only_refuses_write,
 )
+from app.adapters.base import kept_kind_reason
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
@@ -111,7 +112,8 @@ def _validate_path(path: str) -> None:
             f"unsafe pfSense API path: {path!r}",
             adapter_id="pfsense",
         )
-    if ".." in path:
+    # A lone "." is taken out by the HTTP client: the path then names the collection (E1916).
+    if ".." in path or "." in path.split("/"):
         raise AdapterError(
             f"path traversal segment in pfSense API path: {path!r}",
             adapter_id="pfsense",
@@ -670,6 +672,128 @@ def _v2_rule_payload(rule: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(payload.get("protocol"), str) and payload["protocol"].lower() == "any":
         payload["protocol"] = None
     return payload
+
+
+def _refuse_mixed_versions(rule: Mapping[str, Any]) -> None:
+    """Refuse a rule, or a port forward, with an address of another IP version than its own.
+
+    pfSense stores it and says "applied", but then loads no change of its rules: those of before
+    stay in force and no later change takes effect until the row is gone (lab pfSense 2.8.1,
+    E2000). A row that is switched off is not loaded. An alias says no version here. A forward
+    for both versions is loaded as an IPv4 one, but a firewall rule of its own is not: that one
+    gets the source and the target of the forward.
+    """
+    if rule.get("disabled") is True:
+        return
+    version = str(rule.get("ipprotocol") or "inet")
+    own_rule = rule.get("associated_rule_id") not in (None, "", "pass")
+    for side in ("source", "destination", "target"):
+        said = str(rule.get(side) or "").strip().removeprefix("!").strip()
+        address = as_address(said.split("/", 1)[0])
+        if address is not None and family_of(address) != version:
+            if version == "inet46" and address.version == 4 and rule.get("target"):
+                if side == "destination" or not own_rule:
+                    continue
+            what = "port forward" if rule.get("target") else "rule"
+            only = {"inet": "IPv4 only", "inet6": "IPv6 only"}.get(version, "IPv4 and IPv6")
+            raise PfSenseRefusedError(
+                f"{said} is an IPv{address.version} address and this {what} is for {only}. "
+                "pfSense would store it and then load no change of its rules. Nothing was "
+                f"written: this address needs a {what} of its own",
+                status_code=409,
+            )
+
+
+def _refuse_last_backslash(rule: Mapping[str, Any]) -> None:
+    """Refuse a firewall rule whose description ends in a backslash: pfSense writes it into its
+    rules as it is, where it hides the quote after it, and then loads no change of them (lab
+    pfSense 2.8.1). One inside the text does no harm, and the text of a port forward is not in
+    the rules."""
+    if rule.get("disabled") is True or not str(rule.get("descr") or "").rstrip().endswith("\\"):
+        return
+    raise PfSenseRefusedError(
+        "The description ends in a backslash. pfSense would store it and then load no change of "
+        "its rules. Nothing was written: leave the last backslash out",
+        status_code=409,
+    )
+
+
+#: ICMP types that pfSense offers for every rule and pf knows for IPv4 only (lab 2.8.1).
+_ICMP_IPV4_ONLY_TEXT = (
+    "althost dataconv inforep inforeq ipv6-here ipv6-where maskrep maskreq mobredir "
+    "mobregrep mobregreq photuris squench timerep timereq trace"
+)
+_ICMP_IPV4_ONLY = frozenset(_ICMP_IPV4_ONLY_TEXT.split())
+
+
+def _refuse_icmp_type(rule: Mapping[str, Any]) -> None:
+    """Refuse a rule for IPv6 with an ICMP type of IPv4: pfSense stores it, and then loads no
+    change of its rules until it is gone (lab pfSense 2.8.1). One switched off is not loaded."""
+    if rule.get("disabled") is True or str(rule.get("protocol") or "").lower() != "icmp":
+        return
+    said = rule.get("icmptype")
+    types = said if isinstance(said, list) else str(said or "").split(",")
+    wrong = sorted({str(t).strip() for t in types} & _ICMP_IPV4_ONLY)
+    if wrong and str(rule.get("ipprotocol") or "inet") != "inet":
+        raise PfSenseRefusedError(
+            f"The ICMP type {', '.join(wrong)} is for IPv4 only, and this rule is for IPv6 too. "
+            "pfSense would store it and then load no change of its rules. Nothing was written: "
+            "such a type needs a rule for IPv4 only",
+            status_code=409,
+        )
+
+
+def _holds_no_port(alias: Mapping[str, Any]) -> bool:
+    """Whether this is a port alias without a port. pfSense stores one. A port forward that
+    names it keeps every change of its rules from being loaded, and a rule that names it is
+    left out of them (lab 2.8.1)."""
+    said = alias.get("address")
+    ports = said if isinstance(said, list) else str(said or "").split()
+    return alias.get("type") == "port" and not any(str(port).strip() for port in ports)
+
+
+def _ports_of(
+    name: str, aliases: Mapping[str, Mapping[str, Any]], seen: frozenset[str] = frozenset()
+) -> list[str]:
+    """The ports of an alias, with those of the aliases it holds."""
+    said, seen = aliases[name].get("address"), seen | {name}
+    found: list[str] = []
+    for port in said if isinstance(said, list) else str(said or "").split():
+        entry = str(port).strip()
+        if entry in aliases:
+            found += [] if entry in seen else _ports_of(entry, aliases, seen)
+        elif entry:
+            found.append(entry)
+    return found
+
+
+def _refuse_ports_past_the_end(forward: Mapping[str, Any]) -> None:
+    """Refuse a port forward of a range whose last port at the target would be above 65535:
+    pfSense stores it, and then loads no change of its rules until it is gone (lab 2.8.1)."""
+    first, _, last = str(forward.get("destination_port") or "").replace("-", ":").partition(":")
+    start = str(forward.get("local_port") or "")
+    # Left empty, the target has the ports of the outside; the ports of an alias are not added.
+    if forward.get("disabled") is True or not all(p.isdecimal() for p in (first, last, start)):
+        return
+    end = int(start) + int(last) - int(first)
+    if end > 65535:
+        raise PfSenseRefusedError(
+            f"The range {first} to {last} from port {start} on would end at port {end}, above "
+            "65535. pfSense would store this forward and then load no change of its rules. Nothing "
+            "was written",
+            status_code=409,
+        )
+
+
+def _refuse_empty_ports(alias: Mapping[str, Any]) -> None:
+    """Refuse to take the last port out of a port alias, which may be in use. A new one without
+    a port harms nothing: a rule or port forward that names it is refused."""
+    if _holds_no_port(alias):
+        raise PfSenseRefusedError(
+            "A port alias needs at least one port. With an empty one in a port forward, pfSense "
+            "loads no change of its rules, and a rule with it is left out. Nothing was written",
+            status_code=409,
+        )
 
 
 def _usable_id(row_id: Any) -> bool:
@@ -1438,7 +1562,13 @@ class PfSenseClient:
         if rule is None:
             raise AdapterError("add_firewall_rule requires rule payload", adapter_id="pfsense")
         self._gate_write("POST", "/firewall/rule", force=force)
-        result = await self.post("/firewall/rule", data=_v2_rule_payload(rule), force=force)
+        payload = _v2_rule_payload(rule)
+        _refuse_mixed_versions(payload)
+        _refuse_last_backslash(payload)
+        _refuse_icmp_type(payload)
+        await self._refuse_gateway_version(payload)
+        await self._refuse_port_alias(payload)
+        result = await self.post("/firewall/rule", data=payload, force=force)
         if apply:
             await self.apply_firewall_changes(force=force)
         return result
@@ -1476,6 +1606,11 @@ class PfSenseClient:
         self._gate_write("PATCH", "/firewall/rule", force=force)
         what = _rule_what(key)
         target = await self.get_firewall_rule(key)
+        _refuse_mixed_versions({**target, **payload})
+        _refuse_last_backslash({**target, **payload})
+        _refuse_icmp_type({**target, **payload})
+        await self._refuse_gateway_version({**target, **payload})
+        await self._refuse_port_alias({**target, **payload})
         result = await self.patch(
             "/firewall/rule", data={**payload, "id": target["id"]}, force=force
         )
@@ -1519,6 +1654,120 @@ class PfSenseClient:
             "/firewall/aliases", lambda a: a.get("name") == name, f"firewall alias {name!r}"
         )
 
+    async def _refuse_gateway_version(self, rule: Mapping[str, Any]) -> None:
+        """Refuse a rule whose gateway, or group of gateways, is of another IP version than the
+        rule: pfSense stores it, and then loads no change of its rules until it is gone (lab
+        pfSense 2.8.1). A gateway that came by DHCP stands only in the status, with its
+        address. What cannot be read is not checked."""
+        name = str(rule.get("gateway") or "")
+        if rule.get("disabled") is True or not name:
+            return
+        its = ""
+        for path in ("/routing/gateways", "/routing/gateway/groups", "/status/gateways"):
+            try:
+                rows = await self._list(path)
+            except PfSenseAPIError as exc:
+                logger.info("pfSense: its gateways could not be read (%s)", exc.status_code)
+                continue
+            for row in rows:
+                if row.get("name") == name and not its:
+                    address = as_address(row.get("srcip"))
+                    its = str(row.get("ipprotocol") or (family_of(address) if address else ""))
+            if its:
+                break
+        words = {"inet": "IPv4", "inet6": "IPv6"}
+        version = str(rule.get("ipprotocol") or "inet")
+        if its in words and its != version:
+            raise PfSenseRefusedError(
+                f"The gateway {name} is for {words[its]}, and this rule is for "
+                f"{words.get(version, 'IPv4 and IPv6')}. pfSense would store it and then load no "
+                "change of its rules. Nothing was written: a rule needs the IP version of its "
+                "gateway",
+                status_code=409,
+            )
+
+    async def _refuse_port_alias(self, rule: Mapping[str, Any]) -> None:
+        """Refuse a rule or port forward that names a port alias pfSense cannot load there: one
+        without a port, also in the aliases it holds, and one that begins with the name of a
+        service as the target port of a forward with NAT reflection in proxy mode (lab 2.8.1).
+        What cannot be read is not checked."""
+        said = {str(rule.get(k) or "") for k in ("source_port", "destination_port", "local_port")}
+        names = sorted(port for port in said if port and not port.replace(":", "").isdigit())
+        if rule.get("disabled") is True or not names:
+            return
+        try:
+            aliases = {str(row.get("name")): row for row in await self.get_aliases()}
+        except PfSenseAPIError as exc:
+            logger.info("pfSense: its aliases could not be read (%s)", exc.status_code)
+            return
+        why = ""
+        for name in names:
+            if name not in aliases or aliases[name].get("type") != "port":
+                continue
+            ports = _ports_of(name, aliases)
+            if not ports and name in (rule.get("source_port"), rule.get("destination_port")):
+                why = f"The port alias {name} holds no port"
+            elif (
+                ports
+                and name == rule.get("local_port")
+                and rule.get("natreflection") == "enable"
+                and not ports[0].replace(":", "").isdigit()
+            ):
+                why = (
+                    f"The port alias {name} begins with the name of a service ({ports[0]}), and "
+                    "NAT reflection in proxy mode needs a number there"
+                )
+        if why:
+            then = "load no change of" if rule.get("target") else "leave this rule out of"
+            raise PfSenseRefusedError(
+                f"{why}. pfSense would store this and then {then} its rules. Nothing was "
+                "written: change the alias first",
+                status_code=409,
+            )
+
+    async def _refuse_own_name(self, name: str) -> None:
+        """Refuse an alias with a name that pfSense gives to something of its own in its rules:
+        ``loopback``, an interface by its description in capitals, and ``GW`` with the name of
+        a gateway. It stores such an alias, and then loads no change of its rules (lab pfSense
+        2.8.1). Other names it keeps, such as ``pass`` or ``WAN``, it refuses itself. What
+        cannot be read is not checked."""
+        whose = "itself" if name == "loopback" else ""
+        try:
+            if not whose and name == name.upper():
+                for row in await self.get_interfaces():
+                    if str(row.get("descr") or "").upper() == name:
+                        whose = f"its interface {row.get('descr')}"
+            if not whose and name.startswith("GW"):
+                for row in await self.get_gateways():
+                    if f"GW{row.get('name')}" == name:
+                        whose = f"its gateway {row.get('name')}"
+        except PfSenseAPIError as exc:
+            logger.info("pfSense: the names it uses could not be read (%s)", exc.status_code)
+        if whose:
+            raise PfSenseRefusedError(
+                f"pfSense uses the name {name} in its rules for {whose}. It would store the alias "
+                "and then load no change of its rules. Nothing was written: choose another name",
+                status_code=409,
+            )
+
+    async def refuse_name_of_an_alias(self, descr: str) -> None:
+        """Refuse a name for an interface that an alias has: pfSense writes an interface into its
+        rules by its name in capitals. It refuses only the same letters itself, and with
+        ``guests`` beside an alias ``GUESTS`` it loads no change of its rules (lab pfSense
+        2.8.1). What cannot be read is not checked."""
+        try:
+            names = {str(row.get("name") or "") for row in await self.get_aliases()}
+        except PfSenseAPIError as exc:
+            logger.info("pfSense: its aliases could not be read (%s)", exc.status_code)
+            return
+        if taken := next((n for n in (descr, descr.upper()) if n and n in names), ""):
+            raise PfSenseRefusedError(
+                f"This pfSense has an alias named {taken}, and an interface named {descr} would "
+                "have the same name in its rules. pfSense would then load no change of them. "
+                "Nothing was written: choose another name",
+                status_code=409,
+            )
+
     async def add_alias(
         self, alias: dict[str, Any], *, force: bool = False, apply: bool = False
     ) -> Any:
@@ -1527,6 +1776,7 @@ class PfSenseClient:
             raise AdapterError("add_alias requires alias payload", adapter_id="pfsense")
         self._gate_write("POST", "/firewall/alias", force=force)
         payload = {k: v for k, v in alias.items() if k != "id"}
+        await self._refuse_own_name(str(payload.get("name") or ""))
         result = await self.post("/firewall/alias", data=payload, force=force)
         if apply:
             await self.apply_firewall_changes(force=force)
@@ -1558,6 +1808,14 @@ class PfSenseClient:
         self._gate_write("PATCH", "/firewall/alias", force=force)
         what = f"firewall alias {name!r}"
         target = await self.get_alias(name)
+        # "port", "url_ports" and "urltable_ports" hold ports. pfSense takes the change, and
+        # a rule that names the alias where the other kind belongs is none pf can read.
+        was, wanted = (str(each.get("type") or "") for each in (target, payload))
+        ports = "port" in was
+        if was and wanted and ports != ("port" in wanted):
+            raise PfSenseRefusedError(kept_kind_reason("pfSense", ports), status_code=409)
+        if not _holds_no_port(target):
+            _refuse_empty_ports({**target, **payload})
         result = await self.patch(
             "/firewall/alias", data={**payload, "id": target["id"]}, force=force
         )
@@ -1617,6 +1875,9 @@ class PfSenseClient:
         self._gate_write("POST", "/firewall/nat/port_forward", force=force)
         payload = _renamed(rule, _V1_PORT_FORWARD_KEYS)
         payload.pop("id", None)
+        _refuse_mixed_versions(payload)
+        _refuse_ports_past_the_end(payload)
+        await self._refuse_port_alias(payload)
         await self._refuse_a_twin(
             "port_forwards", "/firewall/nat/port_forward", {"ipprotocol": "inet", **payload}
         )
@@ -1668,6 +1929,9 @@ class PfSenseClient:
             what,
             several=_several_alike,
         )
+        _refuse_mixed_versions({**target, **payload})
+        _refuse_ports_past_the_end({**target, **payload})
+        await self._refuse_port_alias({**target, **payload})
         await self._refuse_a_twin(
             "port_forwards", "/firewall/nat/port_forward", {**target, **payload}, was=target
         )

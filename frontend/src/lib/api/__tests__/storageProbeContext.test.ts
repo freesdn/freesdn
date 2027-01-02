@@ -7,7 +7,7 @@ import { api } from '../client';
 import { storageLocationsApi } from '../system';
 
 vi.mock('@/demo/mode', () => ({ isDemoMode: false }));
-vi.mock('@/lib/queryClient', () => ({ queryClient: { clear: vi.fn() } }));
+vi.mock('@/lib/queryClient', () => ({ forgetPerson: vi.fn() }));
 vi.mock('@/stores/authStore', async () => {
   const { createStore } = await import('zustand/vanilla');
   return { useAuthStore: createStore(() => ({ user: null, isAuthenticated: false, _isHydrated: true,
@@ -70,6 +70,7 @@ it('does not join an existing ordinary refresh queue', async () => {
   const waiting = gate(), release = gate(); let ordinaryCalls = 0, probeCalls = 0;
   const refresh = vi.spyOn(axios, 'post').mockImplementation(async () => { waiting.release(); await release.promise; return { data: {} }; });
   api.defaults.adapter = async config => {
+    if (config.url === '/auth/me') return answer(config);
     if (config.url === '/ordinary') { ordinaryCalls += 1; return ordinaryCalls === 1 ? refusal(config) : answer(config); }
     probeCalls += 1; return probeCalls === 1 ? refusal(config) : answer(config);
   };
@@ -87,7 +88,7 @@ it('does not join an existing ordinary refresh queue', async () => {
 
 it('preserves an ordinary request refresh control', async () => {
   let calls = 0;
-  api.defaults.adapter = async config => { calls += 1; return calls === 1 ? refusal(config) : answer(config); };
+  api.defaults.adapter = async config => { if (config.url === '/auth/me') return answer(config); calls += 1; return calls === 1 ? refusal(config) : answer(config); };
   const refresh = vi.spyOn(axios, 'post').mockResolvedValue({ data: {} });
   expect((await settle(api.get('/ordinary'))).accepted).toBe(true);
   expect(calls).toBe(2); expect(refresh).toHaveBeenCalledTimes(1);

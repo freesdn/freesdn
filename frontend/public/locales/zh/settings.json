@@ -248,7 +248,7 @@
         "descError": "服务器未返回当前模式，因此此处不显示。在能够读取之前，开关保持禁用。",
         "descLoading": "正在从服务器读取当前模式。",
         "retry": "重试",
-        "descEnvEnforced": "只读模式由服务器环境中的 ADAPTER_READ_ONLY=true 设置，因此无法在此关闭。请在服务器的 .env 文件中设置 ADAPTER_READ_ONLY=false 并重启 FreeSDN，以允许写入设备。",
+        "descEnvEnforced": "只读模式由服务器环境中的 ADAPTER_READ_ONLY=true 设置，因此无法在此关闭。如需允许写入设备，请在服务器的环境文件中设置 ADAPTER_READ_ONLY=false 并重新创建容器。仅重启不会读取该文件。",
         "descUnverified": "无法读取已保存的开关，因此在能够读取之前将拒绝所有设备写入。请稍后重试。"
       },
       "status": {
@@ -681,7 +681,8 @@
       },
       "startTime": "开始时间（UTC）",
       "endTime": "结束时间（UTC）",
-      "sameHour": "开始和结束为同一时间，因此没有免打扰时段。"
+      "sameHour": "开始和结束为同一时间，因此没有免打扰时段。",
+      "yours": "按您的时区 {{zone}}，今天是 {{start}} 至 {{end}}。"
     },
     "providers": {
       "title": "投递服务商",

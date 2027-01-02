@@ -172,6 +172,100 @@ async def test_an_event_is_resolved_once(
     assert len(started) == 1
 
 
+@pytest.mark.parametrize(
+    "meanwhile", ["nothing", "found again", "found again and accepted", "ignored"]
+)
+async def test_an_event_whose_run_put_nothing_back_is_open_again(
+    page: SimpleNamespace, router: _Box, db_session: Any, monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    """E1806: "reapply" closed the event when the run was queued, and it stayed closed when
+    the run failed, until the next check."""
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        distribution_tasks.execute_distribution, "delay", lambda *_a, **kw: asked.append(kw)
+    )
+
+    def missing(resolution: str = "pending") -> DriftEvent:
+        return DriftEvent(
+            organization_id=page.org.id,
+            site_id=page.site.id,
+            device_id=page.gw.id,
+            drift_type="resource_missing",
+            resource_type="vlan",
+            resource_id=page.vlan.id,
+            severity="high",
+            message="VLAN 40 is gone",
+            resolution=resolution,
+        )
+
+    event = missing()
+    db_session.add(event)
+    await db_session.commit()
+    answer = {"resolution": "ignore" if meanwhile == "ignored" else "reapply"}
+    reply = await page.client.post(f"/drift/events/{event.id}/resolve", json=answer)
+    assert reply.status_code == 200, reply.text
+    if meanwhile != "ignored":
+        assert [kw["drift_event_id"] for kw in asked] == [str(event.id)]
+    if meanwhile.startswith("found again"):
+        db_session.add(missing("accepted" if "accepted" in meanwhile else "pending"))
+        await db_session.commit()
+
+    @asynccontextmanager
+    async def _session() -> Any:
+        yield db_session
+
+    monkeypatch.setattr(distribution_tasks, "AsyncSessionLocal", _session)
+    await distribution_tasks._reopen_drift_event(str(event.id))
+
+    rows = (await db_session.scalars(select(DriftEvent))).all()
+    await db_session.refresh(event)
+    if meanwhile == "nothing":
+        assert (event.resolution, event.resolved_at, event.resolved_by) == ("pending", None, None)
+    else:
+        assert event.resolution != "pending" and event.resolved_at is not None
+    still_open = sum(row.resolution == "pending" for row in rows)
+    assert still_open == (meanwhile in ("nothing", "found again"))
+
+
+@pytest.mark.parametrize(
+    ("ended", "opened"),
+    [
+        ({"status": "completed"}, 0),
+        ({"status": "already_ran", "phase": "finished", "all_applied": True}, 0),
+        ({"status": "already_ran"}, 0),
+        ({"status": "already_ran", "phase": "finished", "all_applied": False}, 1),
+        ({"status": "already_ran", "phase": "applying", "all_applied": False}, 1),
+        ({"status": "failed"}, 1),
+        ({"status": "rolled_back"}, 1),
+        ({"status": "error", "message": "No role map"}, 1),
+        (RuntimeError("lost"), 1),
+    ],
+)
+def test_the_run_opens_the_event_again_unless_it_ended_well(
+    monkeypatch: pytest.MonkeyPatch, ended: Any, opened: int
+) -> None:
+    async def run(*_args: Any) -> dict[str, Any]:
+        if isinstance(ended, Exception):
+            raise ended
+        return dict(ended)
+
+    again: list[str] = []
+
+    async def reopen(event_id: str) -> None:
+        again.append(event_id)
+        raise ConnectionError("and what goes wrong here is not the run's fault")
+
+    monkeypatch.setattr(distribution_tasks, "_execute_distribution", run)
+    monkeypatch.setattr(distribution_tasks, "_reopen_drift_event", reopen)
+    for event_id in ("e1", None):
+        out = distribution_tasks.execute_distribution.apply(
+            args=("v", "s", "t"), kwargs={"drift_event_id": event_id}
+        )
+        assert out.successful() is not isinstance(ended, Exception)
+    assert again == ["e1"] * opened
+
+
 def test_an_empty_list_of_vlans_is_not_every_vlan() -> None:
     with pytest.raises(ValidationError):
         DistributeRequest(vlan_ids=[])

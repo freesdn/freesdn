@@ -29,6 +29,7 @@ import { CopyButton } from '@/components/ui/copy-button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { humanizeValue } from '@/lib/statusText';
 import { scrollBehavior } from '@/lib/motion';
+import { useInlineFormFocus } from '@/hooks/useInlineFormFocus';
 
 /**
  * The user record has ONE name column, `full_name`; `first_name`/`last_name`
@@ -159,6 +160,13 @@ export function UserProfile() {
     }
   };
   
+  // Each of these opens in the page and takes its button away; without this the keyboard focus went with it.
+  const mfaButtonRef = useRef<HTMLButtonElement>(null);
+  const enableFormRef = useInlineFormFocus<HTMLFormElement>(enableMfaPassword !== null, mfaButtonRef);
+  const disableFormRef = useInlineFormFocus<HTMLFormElement>(showDisableMfa, mfaButtonRef);
+  // Here the key comes first, before the field for the code.
+  const mfaSetupRef = useInlineFormFocus<HTMLParagraphElement>(mfaSetup !== null, mfaButtonRef);
+
   const handleEnableMfa = async (password?: string) => {
     setError(null);
     setIsLoading(true);
@@ -419,7 +427,7 @@ export function UserProfile() {
             {mfaSetup ? (
               <div className="space-y-4">
                 {/* /auth/mfa/setup sends the key, no QR picture. */}
-                <p className="text-sm text-muted-foreground">
+                <p ref={mfaSetupRef} tabIndex={-1} className="text-sm text-muted-foreground focus:outline-none">
                   {t('UserProfile.mfa.manualInstructions')}
                 </p>
                 
@@ -492,6 +500,7 @@ export function UserProfile() {
 
                   {user.mfa_enabled ? (
                     <Button
+                      ref={mfaButtonRef}
                       type="button"
                       variant="destructive"
                       onClick={() => setShowDisableMfa(true)}
@@ -501,6 +510,7 @@ export function UserProfile() {
                     </Button>
                   ) : (
                     <Button
+                      ref={mfaButtonRef}
                       type="button"
                       onClick={() => (user.has_local_password === false ? handleEnableMfa() : setEnableMfaPassword(''))}
                       disabled={isLoading || enableMfaPassword !== null}
@@ -512,7 +522,7 @@ export function UserProfile() {
                 </div>
 
                 {!user.mfa_enabled && enableMfaPassword !== null && (
-                  <form onSubmit={(e) => { e.preventDefault(); void handleEnableMfa(enableMfaPassword); }} className="space-y-2 max-w-md">
+                  <form ref={enableFormRef} onSubmit={(e) => { e.preventDefault(); void handleEnableMfa(enableMfaPassword); }} className="space-y-2 max-w-md">
                     <Label htmlFor="enable_mfa_password">{t('UserProfile.password.current')}</Label>
                     <div className="flex gap-2">
                       <Input
@@ -536,7 +546,7 @@ export function UserProfile() {
                 {/* Step-up re-auth: /auth/mfa/disable requires the account
                     password, so there has to be somewhere to type it. */}
                 {user.mfa_enabled && showDisableMfa && (
-                  <form onSubmit={handleDisableMfa} className="space-y-2 max-w-md">
+                  <form ref={disableFormRef} onSubmit={handleDisableMfa} className="space-y-2 max-w-md">
                     <Label htmlFor={byCode ? 'disable_mfa_code' : 'disable_mfa_password'}>
                       {t(byCode ? 'UserProfile.mfa.codeOrBackup' : 'UserProfile.password.current')}
                     </Label>

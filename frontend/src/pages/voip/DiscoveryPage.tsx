@@ -60,6 +60,7 @@ import {
 import { useToastHelpers } from '@/components/ui/toast';
 import { ErrorState, InlineErrorBanner, FailedRead } from '@/components/ui/empty-state';
 import { useSiteStore } from '@/stores/siteStore';
+import { useSiteAtOpening } from '@/hooks/useSiteAtOpening';
 import { voipApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { ScanStatusBadge, VendorLabel, formatTimeAgo } from './components';
@@ -160,13 +161,16 @@ export default function DiscoveryPage() {
   const toast = useToastHelpers();
 
   // The phones found are added to this site; with "All sites" the backend takes the oldest one the user may use.
-  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── State ──
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [showResultsDialog, setShowResultsDialog] = useState(false);
   const [selectedScan, setSelectedScan] = useState<DiscoveryScan | null>(null);
   const [showScanForm, setShowScanForm] = useState(false);
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const scanSite = useSiteAtOpening(showScanForm);
+  // The site the form was opened for was removed: a search started now would add the phones it finds to another one.
+  if (showScanForm && scanSite && !selectedSiteId) setShowScanForm(false);
   const [subnetError, setSubnetError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DiscoveryScan | null>(null);
 
@@ -305,14 +309,14 @@ export default function DiscoveryPage() {
   const handleStartScan = useCallback(() => {
     // Blank with a site selected: the backend scans the network declared on that site.
     const subnet = scanForm.subnet.trim();
-    const error = !subnet && selectedSiteId ? null : validateSubnet(subnet, t);
+    const error = !subnet && scanSite ? null : validateSubnet(subnet, t);
     if (error) {
       setSubnetError(error);
       return;
     }
     setSubnetError(null);
     const payload: any = {
-      site_id: selectedSiteId ?? undefined,
+      site_id: scanSite ?? undefined,
       subnet: subnet || undefined,
       scan_type: scanForm.scan_type,
       auto_onboard: scanForm.auto_onboard,
@@ -328,7 +332,7 @@ export default function DiscoveryPage() {
       };
     }
     triggerScanMutation.mutate(payload);
-  }, [scanForm, selectedSiteId, triggerScanMutation, t]);
+  }, [scanForm, scanSite, triggerScanMutation, t]);
 
   // ── Derived state ──
 
@@ -355,7 +359,7 @@ export default function DiscoveryPage() {
         <div className="space-y-1">
           <ScanStatusBadge status={row.status} />
           {row.error_message && (
-            <p title={row.error_message} className={cn('min-w-40 max-w-[220px] line-clamp-3 break-words text-xs', row.status === 'failed' ? 'text-destructive' : 'text-warning')}>{row.error_message}</p>
+            <p title={row.error_message} className={cn('max-w-[220px] sm:min-w-40 line-clamp-3 break-words text-xs', row.status === 'failed' ? 'text-destructive' : 'text-warning')}>{row.error_message}</p>
           )}
         </div>
       ),
@@ -363,7 +367,7 @@ export default function DiscoveryPage() {
     {
       id: 'subnet',
       header: t('VoipDiscoveryPage.columns.subnet'),
-      cell: (row) => <span className="font-mono text-sm">{row.subnet}</span>,
+      cell: (row) => <span className="font-mono text-sm max-sm:text-xs">{row.subnet}</span>,
     },
     {
       id: 'scan_type',
@@ -804,9 +808,9 @@ export default function DiscoveryPage() {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-2">
-                <Label>{t('VoipDiscoveryPage.scanForm.subnetLabel')}{!selectedSiteId && <RequiredMark />}</Label>
+                <Label>{t('VoipDiscoveryPage.scanForm.subnetLabel')}{!scanSite && <RequiredMark />}</Label>
                 <div className="flex gap-1">
-                  <Input required={!selectedSiteId} verbatim aria-label={t('VoipDiscoveryPage.scanForm.subnetLabel')}
+                  <Input required={!scanSite} verbatim aria-label={t('VoipDiscoveryPage.scanForm.subnetLabel')}
                     placeholder="192.168.1.0/24"
                     value={scanForm.subnet}
                     onChange={(e) => handleSubnetChange(e.target.value)}
@@ -839,7 +843,7 @@ export default function DiscoveryPage() {
                   <p id="voip-scan-subnet-error" role="alert" className="text-xs text-destructive">{subnetError}</p>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  {selectedSiteId ? t('VoipDiscoveryPage.scanForm.siteSubnetHint') : t('VoipDiscoveryPage.scanForm.allSitesHint')}
+                  {scanSite ? t('VoipDiscoveryPage.scanForm.siteSubnetHint') : t('VoipDiscoveryPage.scanForm.allSitesHint')}
                 </p>
               </div>
               <div className="space-y-2">
@@ -953,7 +957,7 @@ export default function DiscoveryPage() {
                 disabled={
                   !mayWrite
                   || triggerScanMutation.isPending
-                  || (!selectedSiteId && !scanForm.subnet.trim())
+                  || (!scanSite && !scanForm.subnet.trim())
                   || (scanForm.auto_onboard && !scanForm.default_template_id)
                 }
               >

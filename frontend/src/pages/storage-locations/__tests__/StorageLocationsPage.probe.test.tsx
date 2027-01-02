@@ -42,6 +42,8 @@ beforeEach(() => {
     isLoading: false, mfaPending: false, mfaToken: null, error: null });
   document.cookie = 'freesdn_csrf=owned-probe-page-csrf; path=/';
   api.defaults.adapter = async config => {
+    // Before the first request the page asks whose cookies these are.
+    if (config.url === '/auth/me') return { config, data: useAuthStore.getState().user, status: 200, statusText: 'OK', headers: {} } as AxiosResponse;
     requests.push(config); await wait?.(config);
     let data: unknown;
     if (isProbe(config)) data = { success, message: marker, latency_ms: 1, details: { marker } };

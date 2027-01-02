@@ -48,6 +48,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: A browser names itself in 100 to 300 characters. Somebody who is not signed in writes these
+#: records too, and may send up to 64 KB of it (E1947).
+_MOST_OF_A_USER_AGENT = 500
+
 
 def block_in_force() -> ColumnElement[bool]:
     """A block that refuses its address now. One that ran out stays marked active until the
@@ -422,7 +426,7 @@ class PersistentSecurityAuditService:
             user_id=user_id,
             user_email=user_email,
             ip_address=ip_address,
-            user_agent=user_agent,
+            user_agent=user_agent and user_agent[:_MOST_OF_A_USER_AGENT],
             success=success,
             outcome=outcome,
             risk_score=risk_score,
@@ -815,7 +819,7 @@ class PersistentSecurityAuditService:
             timestamp=datetime.now(UTC),
             username=username,
             ip_address=ip_address,
-            user_agent=user_agent,
+            user_agent=user_agent and user_agent[:_MOST_OF_A_USER_AGENT],
             reason=reason,
             geo_location=geo_location,
             request_metadata=request_metadata,

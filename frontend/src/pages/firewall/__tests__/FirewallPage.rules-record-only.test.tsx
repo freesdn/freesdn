@@ -3,7 +3,7 @@
 /**
  * The Firewall page's Rules tab lists FreeSDN's own records of rules: nothing syncs them from a device or pushes them
  * to one. The tab says so, and points to the gateways, whose own rules are changed from their detail page (2026-12-08,
- * main agent's answer to the rule edit question). Since the owner's decision of 2026-12-08 the rule book is being
+ * our answer to the rule edit question). Since the project's decision of 2026-12-08 the rule book is being
  * retired: in 27.01 its rows are read-only (no create, edit or delete here), and a later release removes the tab.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';

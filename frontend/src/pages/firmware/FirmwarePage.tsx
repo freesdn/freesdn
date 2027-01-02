@@ -1,10 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getDeviceTypeLabel } from '@/components/ui/device-type-icon';
-import { statusText, humanizeValue } from '@/lib/statusText';
+import { statusText } from '@/lib/statusText';
+import { cronText } from '@/pages/backups/cronText';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -47,6 +48,8 @@ import { useConfirm } from '@/hooks';
 import { useFirstPageOf, useStepBack } from '@/hooks/useStepBack';
 import { useWhenFinished } from '@/hooks/useWhenFinished';
 import { Button } from '@/components/ui/button';
+import { TimeZoneSelect } from '@/components/ui/time-zone-select';
+import { browserZone } from '@/lib/timezones';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
@@ -102,11 +105,14 @@ import { AssigneeName } from '@/pages/enterprise/components/AssigneeName';
 import { useSiteStore } from '@/stores/siteStore';
 import { BatchProgressDialog, BatchDeviceStatus } from '@/components/ui/batch-progress-dialog';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { fileProblem, FIRMWARE_MAX, isDocument, uploadFailure } from '@/lib/intake';
 import { readAllPages } from '@/lib/api/readAllPages';
 import { formatDateTime } from '@/lib/formatLocale';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -188,6 +194,7 @@ function DeviceTypeIcon({ type, className }: { type: string | null | undefined; 
 
 export default function FirmwarePage() {
   const { t } = useTranslation('firmware');
+  const { t: backupWords } = useTranslation('backup');
   // The server's own rules (firmware.py): what starts, plans, repeats or stops an upgrade asks for a permission, a file
   // in the catalog for the role of an organization admin. Checking for updates only needs firmware:read.
   const mayUpgrade = useMayWrite('firmware:upgrade');
@@ -240,11 +247,13 @@ export default function FirmwarePage() {
     staleTime: 30000,
   });
 
-  const { data: deviceStatusResp, isLoading: devicesLoading, isError: devicesError } = useQuery({
-    queryKey: [
-      'firmware', 'devices', 'status',
-      selectedSiteId, filterType, filterVendor, showUpdatesOnly, searchQuery, devicesPage,
-    ],
+  const devicesKey = [
+    'firmware', 'devices', 'status',
+    selectedSiteId, filterType, filterVendor, showUpdatesOnly, searchQuery, devicesPage,
+  ];
+  const { data: deviceStatusResp, isLoading: devicesLoading, isError: devicesError, isPlaceholderData: devicesWait } = useQuery({
+    queryKey: devicesKey,
+    placeholderData: keepWhilePaging(devicesKey, devicesKey.length - 1),
     queryFn: () =>
       firmwareApi
         .listDeviceStatus({
@@ -260,6 +269,7 @@ export default function FirmwarePage() {
     staleTime: 30000,
   });
   const deviceStatus = deviceStatusResp?.items ?? [];
+  const [shownPage, devicesList] = usePageTurn(devicesPage, devicesWait);
   const devicesTotal = deviceStatusResp?.total ?? 0;
   const devicesTotalPages = Math.max(1, Math.ceil(devicesTotal / DEVICES_PAGE_SIZE));
   useFirstPageOf(selectedSiteId ?? '', () => setDevicesPage(1));
@@ -317,6 +327,7 @@ export default function FirmwarePage() {
     frequency: 'weekly',
     day_of_week: 6,
     time_of_day: '02:00',
+    timezone: browserZone(),
     backup_before: true,
     rollback_on_failure: true,
     notify_before: true,
@@ -370,6 +381,8 @@ export default function FirmwarePage() {
         release_type: 'stable',
         frequency: scheduleForm.frequency,
         time_of_day: scheduleForm.time_of_day,
+        // Without a zone the server reads the time as UTC: Sunday 02:00 was Saturday 18:00 in Los Angeles.
+        timezone: scheduleForm.timezone,
         day_of_week: scheduleForm.frequency === 'weekly' ? scheduleForm.day_of_week : undefined,
         backup_before: scheduleForm.backup_before,
         rollback_on_failure: scheduleForm.rollback_on_failure,
@@ -388,7 +401,7 @@ export default function FirmwarePage() {
       setEditingScheduleId(null);
       setScheduleForm({
         name: '', description: '', device_type: '', vendor: '', auto_latest: true,
-        frequency: 'weekly', day_of_week: 6, time_of_day: '02:00', backup_before: true,
+        frequency: 'weekly', day_of_week: 6, time_of_day: '02:00', timezone: browserZone(), backup_before: true,
         rollback_on_failure: true, notify_before: true, is_enabled: true,
       });
     },
@@ -410,6 +423,8 @@ export default function FirmwarePage() {
         auto_latest: scheduleForm.auto_latest,
         frequency: scheduleForm.frequency,
         time_of_day: scheduleForm.time_of_day,
+        // Without a zone the server reads the time as UTC: Sunday 02:00 was Saturday 18:00 in Los Angeles.
+        timezone: scheduleForm.timezone,
         day_of_week: scheduleForm.frequency === 'weekly' ? scheduleForm.day_of_week : undefined,
         backup_before: scheduleForm.backup_before,
         rollback_on_failure: scheduleForm.rollback_on_failure,
@@ -422,7 +437,7 @@ export default function FirmwarePage() {
       setEditingScheduleId(null);
       setScheduleForm({
         name: '', description: '', device_type: '', vendor: '', auto_latest: true,
-        frequency: 'weekly', day_of_week: 6, time_of_day: '02:00', backup_before: true,
+        frequency: 'weekly', day_of_week: 6, time_of_day: '02:00', timezone: browserZone(), backup_before: true,
         rollback_on_failure: true, notify_before: true, is_enabled: true,
       });
     },
@@ -489,37 +504,75 @@ export default function FirmwarePage() {
   const resetUploadForm = () =>
     setUploadForm({ file: null, vendor: '', model: '', version: '', release_type: 'stable' });
 
+  const uploading = useRef<AbortController | null>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const uploadProblem = uploadForm.file
+    ? isDocument(uploadForm.file)
+      ? t('common:intake.file.type', { name: uploadForm.file.name, takes: t('common:intake.firmware') })
+      : fileProblem(uploadForm.file, { max: FIRMWARE_MAX })
+    : undefined;
   const uploadFirmwareMut = useMutation({
-    mutationFn: (data: { file: File; vendor: string; model: string; version: string; release_type: string }) =>
+    mutationFn: (data: { file: File; vendor: string; model: string; version: string; release_type: string; signal: AbortSignal }) =>
       firmwareApi.uploadFirmware(data.file, {
         vendor: data.vendor,
         model: data.model,
         version: data.version,
         release_type: data.release_type,
-      }),
+      }, data.signal),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['firmware', 'repository'] });
       toast({ title: t('FirmwarePage.toasts.imageUploaded') });
       setUploadDialogOpen(false);
       resetUploadForm();
     },
-    onError: (err: any) => {
-      toast({ title: t('FirmwarePage.toasts.operationFailed'), description: errDetail(err), variant: 'destructive' });
+    onError: async (err: any, sent) => {
+      // Stopped, or no answer: the file may be there all the same.
+      queryClient.invalidateQueries({ queryKey: ['firmware', 'repository'] });
+      if (sent.signal.aborted) {
+        toast({ title: t('common:intake.stopped'), description: t('common:intake.stoppedHint') });
+        return;
+      }
+      const { text, chooseAgain } = await uploadFailure(err, sent.file, t('common:intake.lost'), t('FirmwarePage.toasts.unknownError'));
+      if (chooseAgain) {
+        setUploadForm((prev) => (prev.file === sent.file ? { ...prev, file: null } : prev));
+        if (uploadInput.current) uploadInput.current.value = '';
+      }
+      toast({ title: t('FirmwarePage.toasts.operationFailed'), description: text, variant: 'destructive' });
     },
   });
+  /** Cancel, Escape or the cross: an upload on its way is stopped. */
+  const closeUpload = () => {
+    if (uploadFirmwareMut.isPending) uploading.current?.abort();
+    setUploadDialogOpen(false);
+    resetUploadForm();
+  };
 
   const handleSubmitUpload = () => {
     if (!uploadForm.file || !uploadForm.vendor.trim() || !uploadForm.model.trim() || !uploadForm.version.trim()) {
       toast({ title: t('FirmwarePage.toasts.validationError'), variant: 'destructive' });
       return;
     }
+    if (uploadProblem) return;
+    uploading.current = new AbortController();
     uploadFirmwareMut.mutate({
+      signal: uploading.current.signal,
       file: uploadForm.file,
       vendor: uploadForm.vendor.trim(),
       model: uploadForm.model.trim(),
       version: uploadForm.version.trim(),
       release_type: uploadForm.release_type,
     });
+  };
+
+  /** When the server runs a schedule: without a weekday on Sunday, without a day on the first, and on the last day of a month that has no 29th to 31st. */
+  const runsAt = (schedule: Pick<FirmwareSchedule, 'frequency' | 'time_of_day' | 'day_of_week' | 'day_of_month'>) => {
+    const [hour, minute] = (schedule.time_of_day || '02:00').split(':').map(Number);
+    const day = schedule.day_of_month || 1;
+    if (schedule.frequency === 'monthly' && day > 28) {
+      return backupWords('BackupsPage.cron.monthLastDayAt', { day, time: [hour, minute].map((n) => String(n).padStart(2, '0')).join(':') });
+    }
+    const days = schedule.frequency === 'monthly' ? `${day} * *` : `* * ${((schedule.day_of_week ?? 6) + 1) % 7}`;
+    return cronText(backupWords, `${minute} ${hour} ${days}`);
   };
 
   const handleEditSchedule = (schedule: FirmwareSchedule) => {
@@ -533,6 +586,7 @@ export default function FirmwarePage() {
       frequency: schedule.frequency,
       day_of_week: schedule.day_of_week ?? 6,
       time_of_day: schedule.time_of_day || '02:00',
+      timezone: schedule.timezone || 'UTC',
       backup_before: schedule.backup_before,
       rollback_on_failure: schedule.rollback_on_failure,
       notify_before: schedule.notify_before,
@@ -859,8 +913,8 @@ export default function FirmwarePage() {
 
           {/* Devices Table View */}
           {viewMode === 'table' && (
-          <Card>
-            <Table>
+          <Card ref={devicesList}>
+            <Table className={cn(devicesWait && WAITING_ROWS)} aria-busy={devicesWait || undefined}>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12">
@@ -1006,7 +1060,7 @@ export default function FirmwarePage() {
 
           {/* Grouped by Version View */}
           {viewMode === 'grouped' && (
-          <div className="space-y-4">
+          <div ref={devicesList} className={cn('space-y-4', devicesWait && WAITING_ROWS)} aria-busy={devicesWait || undefined}>
             {filteredDevices.length === 0 && (
               <Card>
                 <CardContent
@@ -1096,22 +1150,24 @@ export default function FirmwarePage() {
           {devicesTotalPages > 1 && (
             <div className="flex items-center justify-between rounded-lg border bg-muted/50 px-4 py-3">
               <p className="text-xs text-muted-foreground">
-                {t('common:pagination.page', { current: devicesPage, total: devicesTotalPages })}
+                {t('common:pagination.page', { current: shownPage, total: devicesTotalPages })}
               </p>
               <div className="flex gap-2">
-                <Button
+                <Button turnsPage
                   variant="outline"
                   size="sm"
                   onClick={() => setDevicesPage((p) => Math.max(1, p - 1))}
-                  disabled={devicesPage === 1 || devicesLoading}
+                  disabled={shownPage === 1}
+                  busy={devicesWait}
                 >
                   {t('common:previous')}
                 </Button>
-                <Button
+                <Button turnsPage
                   variant="outline"
                   size="sm"
                   onClick={() => setDevicesPage((p) => Math.min(devicesTotalPages, p + 1))}
-                  disabled={devicesPage >= devicesTotalPages || devicesLoading}
+                  disabled={shownPage >= devicesTotalPages}
+                  busy={devicesWait}
                 >
                   {t('common:next')}
                 </Button>
@@ -1252,7 +1308,7 @@ export default function FirmwarePage() {
                     <TableRow
                       className={cn('cursor-pointer hover:bg-muted/50', PRESSABLE_ROW_FOCUS)}
                       onClick={() => setExpandedJob(expandedJob === job.id ? null : job.id)}
-                      {...pressable(() => setExpandedJob(expandedJob === job.id ? null : job.id), { role: null })}
+                      {...pressable(() => setExpandedJob(expandedJob === job.id ? null : job.id), { role: null, label: `${job.firmware_version}, ${statusText(t, job.status)}` })}
                       aria-expanded={expandedJob === job.id}
                     >
                       <TableCell>
@@ -1498,13 +1554,10 @@ export default function FirmwarePage() {
                     </div>
                     <div>
                       <span className="text-muted-foreground">{t('FirmwarePage.schedules.schedule')}</span>
-                      <div className="font-medium">
-                        {t('FirmwarePage.schedules.frequencyAt', {
-                          frequency: t(`FirmwarePage.scheduleDialog.frequency.${schedule.frequency === 'on_release' ? 'onRelease' : schedule.frequency}`, {
-                            defaultValue: humanizeValue(String(schedule.frequency)),
-                          }),
-                          time: schedule.time_of_day,
-                        })}
+                      <div className="font-medium first-letter:uppercase">
+                        {schedule.frequency === 'on_release'
+                          ? t('FirmwarePage.scheduleDialog.frequency.onRelease')
+                          : t('FirmwarePage.schedules.runsAt', { when: runsAt(schedule), zone: schedule.timezone || 'UTC' })}
                       </div>
                     </div>
                     <div>
@@ -1612,10 +1665,7 @@ export default function FirmwarePage() {
       {/* Upload Firmware Dialog */}
       <Dialog
         open={uploadDialogOpen}
-        onOpenChange={(open) => {
-          setUploadDialogOpen(open);
-          if (!open) resetUploadForm();
-        }}
+        onOpenChange={(open) => { if (open) setUploadDialogOpen(true); else closeUpload(); }}
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -1637,11 +1687,15 @@ export default function FirmwarePage() {
                   setUploadForm((prev) => ({
                     ...prev,
                     file,
-                    // Pre-fill version from the filename if the user hasn't typed one yet
-                    version: prev.version || (file ? file.name : ''),
+                    // The version starts as the file's name, until somebody types one. Another file brings its own.
+                    version: prev.version && prev.version !== prev.file?.name ? prev.version : (file?.name ?? ''),
                   }));
                 }}
+                ref={uploadInput}
+                aria-invalid={uploadProblem ? true : undefined}
+                aria-describedby={uploadProblem ? 'firmware-upload-problem' : undefined}
               />
+              {uploadProblem && <p id="firmware-upload-problem" role="alert" className="text-xs text-destructive wrap-anywhere">{uploadProblem}</p>}
               {uploadForm.file && (
                 <p className="text-xs text-muted-foreground">
                   {uploadForm.file.name} · {formatBytes(uploadForm.file.size)}
@@ -1696,7 +1750,7 @@ export default function FirmwarePage() {
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setUploadDialogOpen(false)}>
+            <Button type="button" variant="outline" onClick={closeUpload}>
               {t('FirmwarePage.actions.cancel')}
             </Button>
             <Button
@@ -1704,6 +1758,7 @@ export default function FirmwarePage() {
               disabled={
                 uploadFirmwareMut.isPending ||
                 !uploadForm.file ||
+                !!uploadProblem ||
                 !uploadForm.vendor.trim() ||
                 !uploadForm.model.trim() ||
                 !uploadForm.version.trim()
@@ -1819,16 +1874,29 @@ export default function FirmwarePage() {
                   </Select>
                 </div>
               )}
+              {scheduleForm.frequency === 'monthly' && (
+                <p className="self-end text-sm text-muted-foreground">
+                  {runsAt({ ...scheduleForm, day_of_month: schedules?.find((s) => s.id === editingScheduleId)?.day_of_month })}
+                </p>
+              )}
             </div>
 
-            <div className="space-y-2">
-              <Label>{t('FirmwarePage.scheduleDialog.time')}</Label>
-              <Input aria-label={t('FirmwarePage.scheduleDialog.time')}
-                type="time"
-                value={scheduleForm.time_of_day}
-                onChange={(e) => setScheduleForm({ ...scheduleForm, time_of_day: e.target.value })}
-              />
-            </div>
+            {scheduleForm.frequency !== 'on_release' && (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label>{t('FirmwarePage.scheduleDialog.time')}</Label>
+                  <Input aria-label={t('FirmwarePage.scheduleDialog.time')}
+                    type="time"
+                    value={scheduleForm.time_of_day}
+                    onChange={(e) => setScheduleForm({ ...scheduleForm, time_of_day: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>{t('common:timeZone')}</Label>
+                  <TimeZoneSelect label={t('common:timeZone')} value={scheduleForm.timezone} onChange={(timezone) => setScheduleForm({ ...scheduleForm, timezone })} />
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-between">
               <div>

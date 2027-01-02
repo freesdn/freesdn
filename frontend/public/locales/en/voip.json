@@ -835,7 +835,7 @@
       },
       "tls": {
         "label": "Allow self-signed / expired TLS certificate",
-        "help": "Check this only if your PBX uses a self-signed or expired cert. Default is strict verification. The override is per-PBX and audit-logged."
+        "help": "Check this only if your PBX uses a self-signed or expired cert. Without the check FreeSDN cannot tell whether it really talks to your PBX. By default it checks. The override is per-PBX and audit-logged."
       }
     },
     "confirm": {
@@ -1730,8 +1730,7 @@
       "descriptionPlaceholder": "Optional description",
       "sipSettingsLabel": "SIP settings (JSON)",
       "networkSettingsLabel": "Network settings (JSON)",
-      "customSettingsLabel": "Custom settings (JSON)",
-      "invalidJson": "Invalid JSON"
+      "customSettingsLabel": "Custom settings (JSON)"
     },
     "toast": {
       "errorTitle": "Error",

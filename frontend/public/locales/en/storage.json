@@ -208,7 +208,7 @@
     "hideKey": "Hide API key",
     "apiKeyHelp": "The connection always uses TLS: TrueNAS revokes any key it sees over plaintext. A read-only key is enough to monitor the appliance; applying staged changes needs a key that can write.",
     "verifyTls": "Verify TLS certificate",
-    "verifyTlsHelp": "Turn off for the appliance's default self-signed certificate.",
+    "verifyTlsHelp": "Turn off only for the appliance's own self-signed certificate. FreeSDN then cannot tell whether it really talks to that appliance.",
     "test": "Test connection",
     "testing": "Testing…",
     "testOk": "Connection OK",

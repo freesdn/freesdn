@@ -327,11 +327,15 @@ async def test_per_org_timeout_emits_failure_and_continues(
 async def test_per_org_timeout_constant_matches_production_default() -> None:
     """Guard against accidentally committing a too-short timeout.
 
-    60s is the documented production default — generous enough for a
-    dry-run restore of large backups, tight enough that one hung org
-    costs at most 1 minute of the 30-minute Celery soft_time_limit.
+    Generous enough for a dry-run restore of large backups, tight enough that one hung org
+    costs a small part of the 30-minute Celery soft_time_limit. And longer than the wait
+    for a TrueNAS that takes no more logins this minute: cut off in it, a good backup was
+    reported as one that cannot be restored (E1877).
     """
-    assert backup_tasks._PER_ORG_VALIDATE_TIMEOUT_SECONDS == 60.0
+    from app.adapters.truenas.constants import LOGIN_WINDOW_WAIT_SEC
+
+    assert backup_tasks._PER_ORG_VALIDATE_TIMEOUT_SECONDS == 150.0
+    assert backup_tasks._PER_ORG_VALIDATE_TIMEOUT_SECONDS >= LOGIN_WINDOW_WAIT_SEC + 60
 
 
 # ── alerts.yml integration (readiness) ─────────────────

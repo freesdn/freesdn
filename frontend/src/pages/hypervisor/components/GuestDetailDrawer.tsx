@@ -6,7 +6,7 @@
  * Includes overview, firewall rules, and config sections.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -53,6 +53,7 @@ import {
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { WindowScopeLine } from '@/components/ui/window-scope';
 import { hypervisorApi } from '@/lib/api';
 import type { HypervisorVM } from '@/lib/api';
 import { FirewallPanel } from './FirewallPanel';
@@ -61,6 +62,7 @@ import { statusText } from '@/lib/statusText';
 import { statusBadge } from './StatusBadge';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDecimal } from '@/lib/number';
+import { pemProblem } from '@/lib/pemText';
 
 interface GuestDetailDrawerProps {
   vm: HypervisorVM;
@@ -150,9 +152,18 @@ export function GuestDetailDrawer({
   // operator would think their password literally became "***" or
   // would submit "***" as the new value. Empty fields communicate
   // the actual contract: "leave blank to keep, type new to change".
+  //
+  // A later reading (the server was away, a colleague saved) goes only into the fields nobody has changed here.
+  const ciFilled = useRef<{ user: string; nameserver: string; searchDomain: string } | null>(null);
   useEffect(() => {
     if (ciData && activeSection === 'cloudinit') {
-      setCiUser(ciData.ciuser || '');
+      const filled = ciFilled.current;
+      const read = { user: ciData.ciuser || '', nameserver: ciData.nameserver || '', searchDomain: ciData.searchdomain || '' };
+      ciFilled.current = read;
+      setCiUser((typed) => (filled && typed !== filled.user ? typed : read.user));
+      setCiNameserver((typed) => (filled && typed !== filled.nameserver ? typed : read.nameserver));
+      setCiSearchDomain((typed) => (filled && typed !== filled.searchDomain ? typed : read.searchDomain));
+      if (filled) return;
       // INTENTIONALLY blank, see comment above.
       setCiPassword('');
       setCiSshKeys('');
@@ -160,12 +171,11 @@ export function GuestDetailDrawer({
       // also blank by default. Operator can read the redacted server
       // value from the (Show current) hint instead.
       setCiIpConfig('');
-      setCiNameserver(ciData.nameserver || '');
-      setCiSearchDomain(ciData.searchdomain || '');
     }
   }, [ciData, activeSection]);
 
   // Nothing typed differs from what Proxmox holds (the secret fields start blank): Save has nothing to stage.
+  const ciKeysProblem = pemProblem(ciSshKeys, 'publicKeys');
   const ciUnchanged = !ciPassword && !ciSshKeys && !ciIpConfig
     && ciUser.trim() === (ciData?.ciuser || '')
     && ciNameserver.trim() === (ciData?.nameserver || '')
@@ -181,7 +191,10 @@ export function GuestDetailDrawer({
         nameserver: clearableCloudInit(ciNameserver, ciData.nameserver),
         searchdomain: clearableCloudInit(ciSearchDomain, ciData.searchdomain),
       }),
-    onSuccess: () => {
+    onMutate: () => ({ user: ciUser, nameserver: ciNameserver, searchDomain: ciSearchDomain }),
+    onSuccess: (_answer, _none, sent) => {
+      // Saved: from here on the fields follow Proxmox again.
+      ciFilled.current = sent;
       toast({ title: t('GuestDetailDrawer.toasts.cloudInitSaved') });
       // These three are never read back. Left in the form, the password stayed on screen and was sent again.
       setCiPassword('');
@@ -216,6 +229,7 @@ export function GuestDetailDrawer({
     setCiIpConfig('');
     setCiNameserver('');
     setCiSearchDomain('');
+    ciFilled.current = null;
   }, [vm?.vmid]);
 
   const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
@@ -254,6 +268,7 @@ export function GuestDetailDrawer({
           <SheetDescription>
             {t('GuestDetailDrawer.header.nodeUptime', { node: vm.node, uptime: formatUptime(vm.uptime) })}
             {vm.ip_address ? t('GuestDetailDrawer.header.ipSuffix', { ip: vm.ip_address }) : ''}
+            <WindowScopeLine />
           </SheetDescription>
         </SheetHeader>
 
@@ -494,7 +509,10 @@ export function GuestDetailDrawer({
                     value={ciSshKeys}
                     onChange={(e) => setCiSshKeys(e.target.value)}
                     placeholder={t('GuestDetailDrawer.cloudInit.sshKeysPlaceholder')}
+                    aria-invalid={ciKeysProblem ? true : undefined}
+                    aria-describedby={ciKeysProblem ? 'cloud-init-keys-problem' : undefined}
                   />
+                  {ciKeysProblem && <p id="cloud-init-keys-problem" role="alert" className="mt-1 text-xs text-destructive">{ciKeysProblem}</p>}
                 </div>
                 <div>
                   <Label className="text-xs">{t('GuestDetailDrawer.cloudInit.ipConfig')}</Label>
@@ -528,7 +546,7 @@ export function GuestDetailDrawer({
                   <Button
                     size="sm"
                     onClick={() => updateCiMutation.mutate()}
-                    disabled={!mayOperate || readOnly || updateCiMutation.isPending || ciUnchanged || netProblem('addressList', ciNameserver)}
+                    disabled={!mayOperate || readOnly || updateCiMutation.isPending || ciUnchanged || !!ciKeysProblem || netProblem('addressList', ciNameserver)}
                   >
                     {updateCiMutation.isPending ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />

@@ -105,6 +105,26 @@ def test_every_pre_session_setup_route_is_reachable(client: TestClient, path: st
 # ── The protection that must remain ──────────────────────────────
 
 
+@pytest.mark.parametrize("path", ["/api/v1/ws-tools/run", "/api/v1/wsus/run", "/api/v1/healthy"])
+def test_a_path_that_only_begins_like_an_exempt_one_is_checked(
+    client: TestClient, path: str
+) -> None:
+    """E1919: a plugin named "wsus" had none of its changes checked."""
+    assert client.post(path).status_code == 403
+
+
+@pytest.mark.parametrize("path", ["/api/v1/ws", "/api/v1/ws/1", "/health", "/api/v1/health/ready"])
+def test_what_is_below_an_exempt_path_stays_exempt(client: TestClient, path: str) -> None:
+    assert client.post(path).status_code == 200
+
+
+def test_no_plugin_takes_the_address_of_the_live_events() -> None:
+    from app.plugins.schema import PluginManifest
+
+    assert {"ws", "health"} <= PluginManifest._RESERVED_IDS
+
+
+
 @pytest.mark.parametrize(
     "path",
     [

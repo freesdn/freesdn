@@ -51,7 +51,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
-  TooltipTrigger,
+  TooltipStop, TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import {
@@ -210,7 +210,7 @@ export const WallToolbar = memo(function WallToolbar({
       {nvrLoadStats && state.streamMode === 'live' && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Badge tabIndex={0}
+            <TooltipStop className="inline-flex"><Badge
               variant="outline"
               className={cn(
                 'text-[10px] px-1.5 gap-1 cursor-default',
@@ -230,7 +230,7 @@ export const WallToolbar = memo(function WallToolbar({
                     : t('WallToolbar.nvrLoad.overloaded_other', { count: nvrLoadStats.overloaded_nvrs.length })}
                 </span>
               )}
-            </Badge>
+            </Badge></TooltipStop>
           </TooltipTrigger>
           <TooltipContent className="max-w-xs">
             <div className="text-xs space-y-1">
@@ -257,7 +257,7 @@ export const WallToolbar = memo(function WallToolbar({
       {/* Page navigation */}
       {pageCount > 1 && (
         <div className="flex items-center gap-1">
-          <Button
+          <Button turnsPage
             variant="outline"
             size="icon"
             className="h-7 w-7"
@@ -270,7 +270,7 @@ export const WallToolbar = memo(function WallToolbar({
           <span className="text-xs text-muted-foreground min-w-[48px] text-center">
             {state.page + 1} / {pageCount}
           </span>
-          <Button
+          <Button turnsPage
             variant="outline"
             size="icon"
             className="h-7 w-7"

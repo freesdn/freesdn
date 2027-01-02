@@ -45,6 +45,7 @@ from itertools import product
 from typing import Any, ClassVar, cast
 
 from app.adapters import dhcp_scope_notes
+from app.adapters.apply_context import putting_back, writes_taken
 from app.adapters.base import (
     OUTCOME_UNKNOWN,
     AdapterManifest,
@@ -61,7 +62,7 @@ from app.adapters.exceptions import (
     AdapterConnectionError,
     connection_test_code,
 )
-from app.adapters.openwrt import dhcp_hosts, dhcp_scopes, live_reads
+from app.adapters.openwrt import dhcp_hosts, dhcp_scopes, live_reads, nft_limits
 from app.adapters.openwrt.client import (
     OpenWRTAPIError,
     OpenWRTBatchRefusedError,
@@ -525,7 +526,7 @@ def _uci_options(section: dict[str, Any]) -> dict[str, Any]:
     without the section's own ``.name``, ``.type``, ``.index`` and ``.anonymous``.
 
     A firewall rule or NAT row carries them as ``uci_options``: the gateway page sends
-    the row it opened back with an edit, and the stale-edit check (owner decision D5)
+    the row it opened back with an edit, and the stale-edit check (project decision D5)
     compares it with the row read again, so a change to an option the row's own
     fields leave out (the destination zone, ``src_mac``, ``reflection``, ``icmp_type``)
     is seen too (D5-M1). An anonymous section's id is made from its options and moves
@@ -767,6 +768,32 @@ def _snat_refusal(values: dict[str, Any], *, create: bool) -> AdapterResult | No
                 f"source NAT on OpenWrt needs the {what}", error_code="INVALID_CONFIG"
             )
     return None
+
+
+def _breaks_the_firewall(kind: str, section: dict[str, Any]) -> AdapterResult | None:
+    """The refusal of a section with a value that fw4 hands on unread and nft does not take,
+    None for one without. nft then loads none of the rules, whichever section it is in."""
+    why = nft_limits.why_nft_refuses(kind, section)
+    if not why:
+        return None
+    return AdapterResult.fail(
+        f"The router's firewall would refuse this: {why}. Nothing was written",
+        error_code="INVALID_CONFIG",
+    )
+
+
+def _edit_fw4_cannot_take(kind: str, section: dict[str, Any]) -> AdapterResult | None:
+    """The refusal of an edit that leaves fw4 with a ``section`` that nft refuses, None for one
+    it loads. One that is off is left out, so it may hold anything."""
+    if kind not in nft_limits.KINDS or _uci_bool(section.get("enabled") or "1") != "1":
+        return None
+    return _breaks_the_firewall(kind, section)
+
+
+def _as_held(value: Any) -> list[str]:
+    """An option as UCI keeps it: texts, "1" or "0" for a switch, and none when it is empty."""
+    items = value if isinstance(value, list) else [value]
+    return [str(int(x)) if isinstance(x, bool) else str(x) for x in items if x not in (None, "")]
 
 
 _KBIT_PER = {"Kbit": 1, "Mbit": 1000, "Gbit": 1_000_000}
@@ -1067,18 +1094,28 @@ class OpenWRTAdapter(BaseAdapter):
         where N updates would otherwise mean 2N fetches (1 for the
         IDOR guard, 1 here).
         """
+        raw: dict[str, Any] = {}
+        held: dict[str, Any] = {}
         try:
-            if uci_name is None:
+            if uci_name is None or config == "firewall":
                 raw = await self._api.uci_get_all(config)
+            if uci_name is None:
                 uci_name = self._find_uci_section(raw, section_type, stable_id, id_type=id_type)
             if not uci_name:
                 return _row_changed(what or _ROW_NAMES.get(section_type, section_type))
+            if config == "firewall":
+                held = dict(self._uci_sections(raw, section_type)).get(uci_name, {})
+                if refusal := _edit_fw4_cannot_take(section_type, {**held, **values}):
+                    return refusal
+            taken = writes_taken()
             await self._api.uci_set(config, uci_name, values)
             await self._api.uci_commit(config)
             if service == "network":
                 await self._reload("network")
             elif service == "firewall":
-                refused = await self._restart_firewall()
+                refused = await self._load_firewall(
+                    section_type, {**held, **values}, held, taken=taken
+                )
                 if refused:
                     return refused
             else:
@@ -1559,9 +1596,12 @@ class OpenWRTAdapter(BaseAdapter):
             return _refuse_unknown("firewall rule", unknown)
         try:
             values = _rule_values(rule)
+            if refusal := _breaks_the_firewall("rule", values):
+                return refusal
+            taken = writes_taken()
             result = await self._api.uci_add("firewall", "rule", values=values)
             await self._api.uci_commit("firewall")
-            refused = await self._restart_firewall()
+            refused = await self._load_firewall("rule", values, taken=taken)
             if refused:
                 return refused
             return AdapterResult.ok(data=result, message="Firewall rule created")
@@ -1706,9 +1746,12 @@ class OpenWRTAdapter(BaseAdapter):
                     "a port forward needs the outside port and the inside host",
                     error_code="INVALID_CONFIG",
                 )
+            if refusal := _breaks_the_firewall("redirect", values):
+                return refusal
+            taken = writes_taken()
             result = await self._api.uci_add("firewall", "redirect", values=values)
             await self._api.uci_commit("firewall")
-            refused = await self._restart_firewall()
+            refused = await self._load_firewall("redirect", values, taken=taken)
             if refused:
                 return refused
             return AdapterResult.ok(data=result, message="Port forward created")
@@ -1804,9 +1847,12 @@ class OpenWRTAdapter(BaseAdapter):
             values = _snat_values(rule, create=True)
             if refusal := _snat_refusal(values, create=True):
                 return refusal
+            if refusal := _breaks_the_firewall("redirect", values):
+                return refusal
+            taken = writes_taken()
             result = await self._api.uci_add("firewall", "redirect", values=values)
             await self._api.uci_commit("firewall")
-            refused = await self._restart_firewall()
+            refused = await self._load_firewall("redirect", values, taken=taken)
             if refused:
                 return refused
             return AdapterResult.ok(data=result, message="Source NAT rule created")
@@ -1882,7 +1928,7 @@ class OpenWRTAdapter(BaseAdapter):
                         "dest": section.get("dest", ""),
                         # The source match (a port forward limited to some
                         # sources, an SNAT rule's inside hosts); the source NAT
-                        # list had it, this one did not (UI agent, 2026-12-07).
+                        # list had it, this one did not (seen 2026-12-07).
                         "src_ip": section.get("src_ip", ""),
                         "src_port": section.get("src_port", ""),
                         "src_dip": section.get("src_dip", ""),
@@ -2383,7 +2429,7 @@ class OpenWRTAdapter(BaseAdapter):
             if route.get("description") or route.get("comment"):
                 values["comment"] = route.get("description", route.get("comment", ""))
             # netifd's option is ``disabled``: ``enabled`` was dropped, so a route
-            # created off was installed (UI agent, 2026-12-07).
+            # created off was installed (seen 2026-12-07).
             if "enabled" in route and _uci_bool(route["enabled"]) == "0":
                 values["disabled"] = "1"
 
@@ -2444,6 +2490,83 @@ class OpenWRTAdapter(BaseAdapter):
             "the new configuration: the previous firewall rules are still running",
             error_code="FIREWALL_NOT_LOADED",
         )
+
+    async def _load_firewall(
+        self,
+        kind: str,
+        section: dict[str, Any],
+        before: dict[str, Any] | None = None,
+        *,
+        taken: int,
+    ) -> AdapterResult | None:
+        """Load the committed change of one section, and take it back when fw4 refuses it: a
+        configuration that the router cannot load must not stay on it. ``section`` is what it
+        holds since the change, ``before`` what it held (None: the change added it), ``taken``
+        the writes of the apply before it: one that is taken back is a refusal
+        (``putting_back``)."""
+        refused = await self._restart_firewall()
+        if refused is None:
+            return None
+        said = f"{refused.error}. FreeSDN could not take the change back: correct or delete it"
+        try:
+            with putting_back(taken):
+                back = await self._put_back(kind, section, before)
+                loaded = back and await self._restart_firewall() is None
+            if back:
+                if loaded:
+                    return AdapterResult.fail(
+                        "The router's firewall (fw4) refused to load this change, so FreeSDN took "
+                        "it back: the router has the settings and rules it had before. Check the "
+                        "values of the change",
+                        error_code="INVALID_CONFIG",
+                    )
+                if before is None:
+                    return AdapterResult.fail(
+                        "The router's firewall (fw4) does not load its configuration, also without "
+                        "this change, so FreeSDN took the change back. Something that was there "
+                        "before is the reason: fw4 check on the router names it. Correct or delete "
+                        "that first",
+                        error_code="CONFLICT",
+                    )
+                # An edit may be the repair of one of several: it stays.
+                if await self._put_back(kind, before, section):
+                    said = (
+                        f"{refused.error}. Something else on the router is refused too: fw4 check "
+                        "there names it"
+                    )
+        except Exception as exc:  # noqa: BLE001 - the answer is the refusal, with what is left
+            logger.warning("OpenWrt: a refused firewall change stays: %s", exception_text(exc))
+            with contextlib.suppress(Exception):
+                await self._api.uci_revert("firewall")
+        return AdapterResult.fail(said, error_code=refused.error_code)
+
+    async def _put_back(
+        self, kind: str, section: dict[str, Any], wanted: dict[str, Any] | None
+    ) -> bool:
+        """Make the firewall section that holds ``section`` hold ``wanted``, or delete it when
+        that is None; False when there is none. Found by what it holds: the name of an
+        anonymous section is its position."""
+        raw = await self._api.uci_get_all("firewall")
+        options = {k: v for k, v in section.items() if not k.startswith(".")}
+        found = [
+            name
+            for name, held in self._uci_sections(raw, kind)
+            if all(_as_held(held.get(k)) == _as_held(v) for k, v in options.items())
+        ]
+        if not found:
+            return False
+        if wanted is None:
+            await self._api.uci_delete("firewall", found[-1])
+        else:
+            keys = {*options, *(k for k in wanted if not k.startswith("."))}
+            values = {
+                k: wanted.get(k, "")
+                for k in sorted(keys)
+                if _as_held(wanted.get(k)) != _as_held(options.get(k))
+            }
+            await self._api.uci_set("firewall", found[-1], values)
+        await self._api.uci_commit("firewall")
+        return True
 
     def _network_interface_known(self, raw: dict[str, Any], name: str) -> bool:
         return name in dict(self._uci_sections(raw, "interface"))
@@ -3667,10 +3790,13 @@ class OpenWRTAdapter(BaseAdapter):
                 values["entry"] = entries
             if description:
                 values["comment"] = description
+            if refusal := _breaks_the_firewall("ipset", values):
+                return refusal
 
+            taken = writes_taken()
             result = await self._api.uci_add("firewall", "ipset", values=values)
             await self._api.uci_commit("firewall")
-            refused = await self._restart_firewall()
+            refused = await self._load_firewall("ipset", values, taken=taken)
             if refused:
                 return refused
             return AdapterResult.ok(data=result, message=f"ipset '{alias_name}' created")

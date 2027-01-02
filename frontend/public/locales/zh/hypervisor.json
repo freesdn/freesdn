@@ -25,7 +25,7 @@
       "name": "名称",
       "node": "节点",
       "lastBackup": "上次备份",
-      "age": "时长",
+      "age": "距今时间",
       "status": "状态"
     },
     "status": {
@@ -35,14 +35,14 @@
       "unknown": "未知"
     },
     "empty": {
-      "noVMs": "备份时长报告中未找到客户机。",
+      "noVMs": "备份时效报告中未找到客户机。",
       "noBackups": "未找到符合所选条件的备份。"
     },
     "errors": {
       "notRead": "无法读取：{{places}}",
       "storageOnNode": "{{node}} 上的 {{storage}}",
       "nodeList": "节点列表",
-      "loadReport": "无法加载备份时长报告",
+      "loadReport": "无法加载备份时效报告",
       "selectNodeStorage": "请选择节点和存储",
       "incomplete": "部分备份存储无法读取。在所有存储恢复可访问之前，无法确认备份是否缺失或过期。已观察到的近期备份仍会显示。",
       "loadStorage": "无法读取存储。"
@@ -268,7 +268,7 @@
       "useSsl": "使用 SSL/TLS",
       "useSslHint": "使用 HTTPS 连接",
       "verifySsl": "验证 SSL 证书",
-      "verifySslHint": "对于自签名证书请禁用（Proxmox 常见）"
+      "verifySslHint": "仅当证书为自签名时才关闭（Proxmox 常见）。关闭后，FreeSDN 无法确认连接的确实是该服务器。"
     },
     "placeholders": {
       "name": "例如：生产 Proxmox 集群",
@@ -1033,6 +1033,7 @@
       "subtitle": "Proxmox VE 集群管理"
     },
     "selectCluster": "选择集群",
+    "windowCluster": "集群：{{name}}",
     "noController": {
       "title": "未找到 Proxmox 虚拟化平台",
       "description": "添加 Proxmox VE 虚拟化平台以管理虚拟机和容器。"
@@ -1494,6 +1495,7 @@
       "powerTracked": "操作 {{id}} 已保存。请在待处理更改中查看完成状态。",
       "powerResponseLost": "再次提交电源操作前，请检查待处理更改。先前的请求可能已到达 Proxmox。",
       "operationAccepted": "请求已接受",
+      "aboutCluster": "这是关于集群 {{name}} 的，当前未显示该集群。",
       "operationTracked": "操作 {{id}} 已在待处理更改中跟踪。接受请求不代表操作已完成。",
       "operationResponseLost": "结果需要检查。发起另一项操作前，请检查待处理更改。重新提交未修改的此对话框会复用相同的请求 ID。",
       "recoveryResponseLost": "结果需要检查。发起另一项恢复操作前，请检查待处理更改。新的请求 ID 可能会提交另一项操作。",
@@ -1622,7 +1624,7 @@
       "none": "无",
       "emptyForNoGroup": "留空表示无组",
       "adding": "正在添加…",
-      "rulesPlacement": "Proxmox VE 9 通过 HA 规则（而非 HA 组）放置 HA 资源。如需为此资源指定首选或固定节点，请在 Proxmox VE 中将其加入规则。"
+      "rulesPlacement": "Proxmox VE 9 通过 HA 规则（而非 HA 组）放置 HA 资源。如需为此资源指定首选或固定节点，请在本页的“HA 规则”中将其加入规则。"
     },
     "haGroupDialog": {
       "title": "创建 HA 组",
@@ -1713,6 +1715,7 @@
     "confirm": "输入准确的目标以确认：{{target}}",
     "submit": "提交已审核操作",
     "changed": "所选控制器或操作已更改。请关闭并重新审核。",
+    "reviewChanged": "影响已重新读取且发生了变化。请检查并再次输入目标。",
     "receipt": "请求已记录。这并不表示已完成：请在待处理更改中跟踪。",
     "guests": "可见客户机（整个集群）",
     "nodes": "集群成员",
@@ -1766,10 +1769,13 @@
     "receipt": "请求已记录。接受请求不代表证书已生效。请在待处理更改中跟踪操作，并独立核实不确定的结果。",
     "submit": "提交已审核的证书更改",
     "remove": "移除自定义证书",
-    "offEndpoint": "{{node}} 不是 FreeSDN 连接的节点（{{endpoint}}），因此 FreeSDN 无法自行检查结果。该更改将以“结果尚未验证”结束，之后的 Proxmox 写入会等待，直到您检查 {{node}} 并在待处理更改中将其标记为已解决。",
+    "offEndpoint": "{{node}} 不是 FreeSDN 连接的节点（{{endpoint}}），因此 FreeSDN 无法自行检查结果。该更改将以“结果未知”结束，之后的 Proxmox 写入会等待，直到您检查 {{node}}，并在“待处理更改”中将该更改标记为已解决。",
     "afterOffEndpoint": "更改后最多一分钟内，Proxmox 在获取新证书期间可能拒绝读取 {{node}}。请检查 {{node}}，然后在待处理更改中将该更改标记为已解决。"
   },
   "StorageOperationDialog": {
+    "badName": "请先重命名“{{name}}”：只能使用字母 A 到 Z、数字、点、连字符和下划线，扩展名须为小写。",
+    "iso": "ISO 映像 (.iso)",
+    "template": "容器模板 (.tar.gz、.tar.xz 或 .tar.zst)",
     "upload": "审核存储上传",
     "delete": "审核卷删除",
     "warning": "删除不可撤销。上传必须使用新文件名。请求已记录不代表操作完成。",
@@ -1800,7 +1806,7 @@
     "review": "审核备份计划",
     "submit": "提交已审核的计划",
     "inherited": "继承设置",
-    "nativeSelection": "在 Proxmox 中设置",
+    "nativeSelection": "由 Proxmox 中的设置决定",
     "deleteWarning": "删除计划不会删除其备份，也不会停止正在进行的运行。它所涵盖的客户机将不再由该计划定期备份。"
   },
   "TaskStop": {
@@ -1922,8 +1928,8 @@
       "subnets": "按 VNet 划分的子网",
       "ipams": "IPAM 提供方",
       "dns": "DNS 提供方",
-      "fabrics": "网络架构",
-      "fabric-nodes": "网络架构节点",
+      "fabrics": "Fabric",
+      "fabric-nodes": "Fabric 节点",
       "prefix-lists": "前缀列表",
       "route-maps": "路由映射",
       "prefix-list-entries": "前缀列表规则",
@@ -1945,17 +1951,17 @@
       "host_network_interfaces": "主机网络接口",
       "route_map_entries": "路由映射条目",
       "prefix_list_entries": "前缀列表条目",
-      "fabric_interface_and_peer_details": "网络架构接口和对等端详情",
+      "fabric_interface_and_peer_details": "Fabric 接口和对等端详情",
       "provider_version_and_plugin_support": "Proxmox 的版本及其插件支持的功能",
       "withheld_or_unobserved_policy_fields": "已隐藏或未读取的策略字段",
       "policy_evaluation_and_enforcement": "策略在实际运行的网络中的效果",
-      "fabric_runtime_and_withheld_fields": "fabric 的运行状态和已隐藏的字段"
+      "fabric_runtime_and_withheld_fields": "Fabric 的运行状态和已隐藏的字段"
     },
     "unobservedFallback": "可能还有其他依赖项。未读取的具体内容不详。",
-    "policyBoundary": "此处是已保存的策略，而非路由器 (FRR) 实际执行的效果。待应用的行和标记为删除的行按 Proxmox 的列表显示，不会合并到结果中。FreeSDN 不认识的字段会被省略。列表及其条目的权限可能不同，因此其中一个可能显示更多内容。",
+    "policyBoundary": "此处是已保存的策略，而非路由器（FRR）实际执行的效果。待应用的行和标记为删除的行按 Proxmox 的列表显示，不会合并到结果中。FreeSDN 不认识的字段会被省略。列表及其条目的权限可能不同，因此其中一个可能显示更多内容。",
     "nestedDisplayLimit": "{{field}}：显示返回的 {{total}} 项中的前 {{limit}} 项。",
-    "fabricBoundary": "此处是已保存的 fabric 配置。一个节点可以属于多个 fabric。接口和对等节点仅在同一视图和同一 fabric 内进行匹配。匹配并不证明主机上存在该接口、会话或 WireGuard 隧道已建立，或路由正常工作。密钥、端点、地址和未知字段会被省略，也不跟踪待应用的更改。",
-    "unsupportedFabricProtocol": "FreeSDN 不认识此 fabric 协议。会显示名称，但不显示协议详细信息。"
+    "fabricBoundary": "此处是已保存的 Fabric 配置。一个节点可以属于多个 Fabric。接口和对等端仅在同一视图和同一 Fabric 内进行匹配。匹配并不证明主机上存在该接口，也不证明会话或 WireGuard 隧道已建立，或路由正常工作。密钥、端点、地址和未知字段会被省略，也不跟踪待应用的更改。",
+    "unsupportedFabricProtocol": "FreeSDN 不认识此 Fabric 协议。会显示名称，但不显示协议详细信息。"
   },
   "SdnAttachments": {
     "title": "客户机和主机的网络接口",
@@ -1980,7 +1986,7 @@
     "noBridge": "未设置网桥",
     "tag": "VLAN 标签：{{tag}}",
     "trunks": "VLAN 中继：{{trunks}}",
-    "link_down": "配置中断开链路：{{value}}",
+    "link_down": "链路在配置中设为断开：{{value}}",
     "firewall": "已启用防火墙：{{value}}",
     "yes": "是",
     "no": "否",

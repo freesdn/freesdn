@@ -21,7 +21,7 @@ import {
   ShaperRuleFormDialog,
   WireGuardServerFormDialog,
 } from '../GatewayResourceDialogs';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 
 const api = vi.hoisted(() => ({
   createAlias: vi.fn(),
@@ -64,7 +64,7 @@ async function cannotSave(fn: ReturnType<typeof vi.fn>) {
   expect(update()).toBeDisabled();
   fireEvent.click(update());
   fireEvent.submit(update().closest('form')!);
-  await new Promise((r) => setTimeout(r, 20));
+  await turns();
   expect(fn).not.toHaveBeenCalled();
 }
 

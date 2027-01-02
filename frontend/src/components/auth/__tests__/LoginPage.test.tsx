@@ -168,3 +168,13 @@ it('announces a refused sign-in, and leaves its message behind when the page is 
   view.unmount();
   expect(useAuthStore.getState().error).toBeNull();
 });
+
+it('goes from the name to the password with one Tab', async () => {
+  // "Forgot password?" came between them: name, Tab, password, Enter opened the reset page.
+  const user = userEvent.setup();
+  renderWithProviders(<LoginPage />);
+  const name = await screen.findByLabelText(/email or username/i);
+  await user.click(name);
+  await user.tab();
+  expect(screen.getByLabelText('Password')).toHaveFocus();
+});

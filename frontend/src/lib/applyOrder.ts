@@ -31,6 +31,7 @@ const TARGET_WITHIN: Record<string, string> = {
   'proxmox.snapshot.create': 'vmid',
   'proxmox.snapshot.delete': 'vmid',
   'proxmox.snapshot.rollback': 'vmid',
+  'switch.port.bounce': 'port_index',
   'switch.port.enabled': 'port_index',
   'switch.port.poe': 'port_index',
   'unifi.clients.block': 'site',

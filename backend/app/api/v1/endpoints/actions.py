@@ -5,7 +5,7 @@
 The area repeated routes that work elsewhere, built clients only for Omada and
 Hikvision (every other controller got 400 "No adapter for controller type"), and
 looked for camera device rows the cameras module never writes, so no camera added
-in FreeSDN was reachable through it. No page used it. Retired in 27.01 (owner
+in FreeSDN was reachable through it. No page used it. Retired in 27.01 (project
 decision D2, 2026-12-11); the routes are removed in 27.02.
 """
 

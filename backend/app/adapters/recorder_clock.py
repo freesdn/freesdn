@@ -5,7 +5,7 @@
 A recorder labels its footage with its own clock. The office NVR (27.01, read-only) ran
 809 s slow with its time set by hand: what it recorded at 10:00 carries 09:46:31, so
 asking it for 10:00 returned 10:13:29, and the last 13 minutes of real time could not
-be asked for at all. Owner decision (2026-12-07): measure the error when a recorded
+be asked for at all. Project decision (2026-12-07): measure the error when a recorded
 window is asked for, move the window by it, and never silently: the player shows it,
 and an export records the requested window, the window on the recorder's clock, the
 error and when it was measured. A clock that cannot be read is not allowed for, and

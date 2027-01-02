@@ -97,13 +97,15 @@ interface SidebarProps {
 }
 
 export function Sidebar({
-  collapsed,
+  collapsed: narrow,
   onCollapsedChange,
   drawer = false,
   mobileOpen = false,
   onMobileOpenChange,
 }: SidebarProps) {
   const { t } = useTranslation('common');
+  // The drawer lies over the page, so narrowing it wins nothing; its button took a row from the menu on a low screen.
+  const collapsed = narrow && !drawer;
   const [searchQuery, setSearchQuery] = useState('');
   const location = useLocation();
   const { isAuthenticated, user, hasPermission } = useAuthStore();
@@ -143,7 +145,8 @@ export function Sidebar({
   });
 
   const { data: ruleStatsData } = useQuery({
-    queryKey: ['alert-rules-stats'],
+    // The key of the alert pages without a site, so both share one read.
+    queryKey: ['alert-rules-stats', { siteId: null }],
     queryFn: async () => {
       const response = await api.get('/alert-rules/stats');
       return response.data;
@@ -459,7 +462,7 @@ export function Sidebar({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full h-9 pl-9 pr-3 rounded-lg bg-secondary border border-border text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 transition-all"
               />
-              <svg className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
               </svg>
             </form>
@@ -614,17 +617,19 @@ export function Sidebar({
             onNavigate={closeMobile}
           />
 
-          <button
-            onClick={() => onCollapsedChange(!collapsed)}
-            aria-label={collapsed ? t('Sidebar.expand') : t('Sidebar.collapse')}
-            className="w-full flex items-center justify-center h-9 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
-          >
-            {collapsed ? (
-              <ChevronRight className="h-4 w-4" />
-            ) : (
-              <ChevronLeft className="h-4 w-4" />
-            )}
-          </button>
+          {!drawer && (
+            <button
+              onClick={() => onCollapsedChange(!collapsed)}
+              aria-label={collapsed ? t('Sidebar.expand') : t('Sidebar.collapse')}
+              className="w-full flex items-center justify-center h-9 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
+            >
+              {collapsed ? (
+                <ChevronRight className="h-4 w-4" />
+              ) : (
+                <ChevronLeft className="h-4 w-4" />
+              )}
+            </button>
+          )}
         </div>
       </motion.aside>
     </TooltipProvider>

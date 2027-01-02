@@ -203,12 +203,12 @@ def test_openvpn_validator_is_inline_block_aware():
 
 
 def test_brain_vpn_shares_the_single_allowlist_check():
-    # the two ingest paths must not drift — brain_vpn calls the canonical check
+    # the two ingest paths must not drift: brain_vpn calls the check of the schemas
     # (26.12.0: an allowlist) instead of keeping its own directive list
-    from app.schemas.vpn import _assert_openvpn_config_safe
-    from app.services.brain_vpn import _assert_openvpn_config_safe as brain_check
+    from app.schemas.vpn import openvpn_config_to_keep
+    from app.services.brain_vpn import openvpn_config_to_keep as brain_check
 
-    assert brain_check is _assert_openvpn_config_safe
+    assert brain_check is openvpn_config_to_keep
 
 
 def test_site_vpn_config_create_rejects_dangerous_directive():

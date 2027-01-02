@@ -50,9 +50,11 @@ import { agentSchedulesApi, type AgentSchedule, type AgentScheduleRun } from '@/
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { UtcNote } from '@/components/ui/time-zone-note';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { FailedRead, ReadProblem } from '@/components/ui/empty-state';
+import { splitList, splitMails } from '@/lib/listText';
 
 interface Props {
   siteId?: string;
@@ -236,10 +238,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
     mutationFn: async (data: FormState) => {
       if (!siteId) throw new Error(t('AgentSchedulesPanel.errors.siteRequired'));
       const channels: Record<string, unknown> = {};
-      const emails = data.email_to
-        .split(/[,;]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const emails = splitMails(data.email_to);
       if (emails.length > 0) channels.email = { to: emails };
       if (data.slack_channel.trim()) {
         channels.slack = { channel: data.slack_channel.trim() };
@@ -248,10 +247,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
         name: data.name,
         scan_type: data.scan_type,
         cron: data.cron,
-        targets: data.targets
-          .split(/[,\n]/)
-          .map((t) => t.trim())
-          .filter(Boolean),
+        targets: splitList(data.targets),
         enabled: true,
         notification_channels: channels,
         notify_on_failure: data.notify_on_failure,
@@ -398,6 +394,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                       value={form.cron}
                       onChange={(e) => setForm({ ...form, cron: e.target.value })}
                     />
+                    <UtcNote hour={2} className="mt-1" />
                   </div>
                   <div>
                     <Label>{t('AgentSchedulesPanel.fields.targets')}</Label>
@@ -468,7 +465,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                   </Button>
                   <Button
                     type="submit"
-                    disabled={!form.name.trim() || netProblem('addressList', form.targets) || createMutation.isPending}
+                    disabled={!form.name.trim() || netProblem('addressList', splitList(form.targets).join(',')) || createMutation.isPending}
                   >
                     {t('AgentSchedulesPanel.actions.create')}
                   </Button>

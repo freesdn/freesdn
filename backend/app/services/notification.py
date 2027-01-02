@@ -2660,7 +2660,7 @@ def provider_order(
 ) -> list[NotificationProviderRecord]:
     """The enabled providers of a channel as a message tries them: the first one sends, and
     the next ones only when those before them failed or are at their own limit (E547,
-    owner 2026-12-22). The default first, then the newest to the oldest. With no default
+    decided 2026-12-22). The default first, then the newest to the oldest. With no default
     set, which is how a provider is saved unless someone marks it, the newest sends, as it
     did when a channel had only one: after an upgrade the oldest, a mail server replaced
     long ago, would have sent the alerts and the password resets."""

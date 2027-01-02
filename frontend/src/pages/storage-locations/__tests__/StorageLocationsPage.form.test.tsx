@@ -46,6 +46,9 @@ const types = [
     { name: 'host', type: 'text', label: 'Host', required: true },
     { name: 'use_tls', type: 'boolean', label: 'TLS required', required: true, default: 'true' },
   ] },
+  { id: 'google_drive', name: 'Google Drive', description: '', icon: '', fields: [
+    { name: 'credentials_json', type: 'textarea', label: 'Service Account JSON', required: false },
+  ] },
 ];
 const user = (over: Partial<User> = {}) => ({ id: 'u', organization_id: 'o', role: 'org_admin', is_active: true, is_superuser: false,
   is_org_admin: true, mfa_enabled: false, permissions: [], roles: ['org_admin'], username: 'owned', ...over }) as unknown as User;
@@ -130,6 +133,28 @@ it('does not send an optional field that was typed and emptied', async () => {
   await waitFor(() => expect(created()).toHaveLength(1));
   expect(created()[0].config).toEqual({ host: 'backup.example.test' });
   expect(created()[0]).not.toHaveProperty('credentials');
+});
+
+it('names the line of a damaged Google key file, repeats nothing of it and sends nothing', async () => {
+  const u = userEvent.setup();
+  mount();
+  await u.click(await screen.findByRole('button', { name: 'Add storage location' }));
+  const dialog = await screen.findByRole('dialog');
+  await u.type(within(dialog).getByLabelText(/^Name/), 'Drive');
+  await u.click(within(dialog).getByRole('combobox', { name: /Storage type/ }));
+  await u.click(await screen.findByRole('option', { name: /Google Drive/ }));
+  const box = dialog.querySelector('textarea')!;
+  const whole = '{\n  "type": "service_account",\n  "private_key": "not-a-real-key",\n  "client_email": "backup@example.test"\n}';
+  fireEvent.change(box, { target: { value: whole.slice(0, -4) } });
+  await u.click(within(dialog).getByRole('button', { name: 'Create' }));
+  const message = await within(dialog).findByText(/^Line 4, character \d+: /);
+  expect(message).not.toHaveTextContent('not-a-real-key');
+  expect(created()).toEqual([]);
+
+  fireEvent.change(box, { target: { value: whole } });
+  await u.click(within(dialog).getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(created()).toHaveLength(1));
+  expect(created()[0]).toMatchObject({ storage_type: 'google_drive', config: { credentials_json: whole } });
 });
 
 it('saves an edit that leaves the connection settings alone', async () => {

@@ -6,8 +6,11 @@ import { api } from '@/lib/api';
 import { parseApiError } from '@/lib/api/errors';
 import { useAuthStore } from '@/stores/authStore';
 
-/** What the server has ended every session of the account for, this one included. */
-const NOTICES = ['passwordChanged', 'mfaEnabled', 'mfaDisabled', 'tooManyWrong'] as const;
+/**
+ * What the server has ended every session of the account for, this one included. Or this sign-in ran out, or the server
+ * did not answer when the person signed out.
+ */
+const NOTICES = ['passwordChanged', 'mfaEnabled', 'mfaDisabled', 'tooManyWrong', 'sessionEnded', 'serverNotTold'] as const;
 export type SignInNotice = (typeof NOTICES)[number];
 
 /** The notice the sign-in page was opened with, from its router state. */

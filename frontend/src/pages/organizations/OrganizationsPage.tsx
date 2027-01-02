@@ -63,6 +63,7 @@ import { useBulkRun } from '@/hooks/useBulkRun';
 import { useConfirm } from '@/hooks';
 import { useAuthStore } from '@/stores/authStore';
 import { api } from '@/lib/api';
+import { wholeList } from '@/lib/api/readAllPages';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -362,10 +363,10 @@ export function OrganizationsPage() {
     setIsLoading(true);
     setError(null);
     try {
-      const response = await api.get('/organizations', { params: { page: 1, per_page: 200 } });
-      const items = Array.isArray(response.data.items) ? response.data.items : [];
-      setOrgs(items.map(mapOrganization));
-      setTotal(response.data.total ?? items.length);
+      const { data } = await wholeList<Parameters<typeof mapOrganization>[0]>(200, (_offset, page) =>
+        api.get('/organizations', { params: { page, per_page: 200 } }));
+      setOrgs(data.items.map(mapOrganization));
+      setTotal(data.total);
       setLoadedAt(Date.now());
     } catch (err) {
       setError(getApiErrorMessage(err, t('organizations.errors.loadGeneric')));

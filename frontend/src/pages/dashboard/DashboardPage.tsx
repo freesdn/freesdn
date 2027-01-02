@@ -69,6 +69,7 @@ import {
 import { PageHeader } from '@/components/layout';
 import { DemoStartCard } from '@/demo/DemoStartCard';
 import { cn } from '@/lib/utils';
+import { formatCount } from '@/lib/formatLocale';
 import { deviceCounts } from '@/lib/deviceCounts';
 import { useSiteStore } from '@/stores/siteStore';
 import { useDashboardLayoutStore } from '@/stores/dashboardLayoutStore';
@@ -216,7 +217,7 @@ function buildServicesFromHealth(health: HealthCheck, t: TFunction) {
 const rounded = (value: number | null | undefined) => (value == null ? null : Math.round(value));
 
 /** The first two keys of every query on this page, joined; Refresh reloads them all. */
-const DASHBOARD_QUERIES = /^(dashboard-|system-health$|system-info$|(cameras|sites)\/dashboard)/;
+const DASHBOARD_QUERIES = /^(dashboard-|system-health$|system-info$|cameras\/dashboard|sites\/selector)/;
 
 /** Current cumulative traffic counters, shown as totals rather than a chart. */
 function TrafficSnapshot({ download, upload }: { download: number; upload: number }) {
@@ -369,7 +370,7 @@ export default function DashboardPage() {
 
   // ── Sites list (for global view site health grid) ────────────────
   const { data: allSitesData, error: sitesFailure } = useQuery({
-    queryKey: ['sites', 'dashboard'],
+    queryKey: ['sites', 'selector'],
     queryFn: everySite,
     enabled: isGlobal,
     staleTime: 30_000,
@@ -813,7 +814,7 @@ export default function DashboardPage() {
             )}
             <StatCard
               title={t('DashboardPage.stats.devices.title')}
-              value={summary ? `${summary.devices_online ?? 0}/${summary.total_devices ?? 0}` : '-'}
+              value={summary ? `${formatCount(summary.devices_online ?? 0)}/${formatCount(summary.total_devices ?? 0)}` : '-'}
               subtitle={t('DashboardPage.stats.devices.subtitle')}
               icon={Wifi}
               color="green"

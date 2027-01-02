@@ -247,13 +247,16 @@ def test_a_monthly_schedule_lands_on_its_day() -> None:
     assert nxt > after
 
 
-def test_a_monthly_day_is_clamped_to_a_day_every_month_has() -> None:
-    """Day 31 would be invalid in February and raise on the replace()."""
-    after = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
-    nxt = PersistentFirmwareService.compute_next_run(
-        _schedule(frequency="monthly", day_of_month=31), after=after
-    )
-    assert nxt is not None and nxt.day <= 28
+def test_a_monthly_day_31_is_the_last_day_of_each_month() -> None:
+    """It ran on the 28th of every month. Day 31 does not exist in February."""
+    nxt = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    days = []
+    for _ in range(5):
+        nxt = PersistentFirmwareService.compute_next_run(
+            _schedule(frequency="monthly", day_of_month=31), after=nxt
+        )
+        days.append((nxt.month, nxt.day))
+    assert days == [(1, 31), (2, 28), (3, 31), (4, 30), (5, 31)]
 
 
 def test_a_monthly_schedule_rolls_over_a_year_boundary() -> None:

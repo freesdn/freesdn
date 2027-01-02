@@ -38,7 +38,7 @@
       "devices": "Dispositivos",
       "online": "En línea",
       "notOnline": "No en línea",
-      "health": "Estado",
+      "health": "Salud",
       "devicesNotOnline_one": "{{count}} dispositivo no está en línea",
       "devicesNotOnline_other": "{{count}} dispositivos no están en línea"
     },
@@ -119,7 +119,7 @@
       "noVpnConfigured": "Sin VPN configurada",
       "agentStatus": "Estado del agente",
       "noAgentsDeployed": "Sin agentes implementados",
-      "deviceHealthSummary": "Resumen del estado de los dispositivos",
+      "deviceHealthSummary": "Resumen de la salud de los dispositivos",
       "devicesOnlineRatio": "{{online}} de {{total}} dispositivos en línea",
       "devicesOnlineRatio_one": "{{online}} de {{total}} dispositivo en línea"
     },

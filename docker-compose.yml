@@ -747,6 +747,12 @@ services:
     # and it equally bounds a dead PgBouncer/Valkey connection in a failover.
     sysctls:
       net.ipv4.tcp_retries2: "8"
+    # Every page, agent and camera picture that is open holds a connection, and Docker's own
+    # default can be 1,024 for each server process. As for the databases above.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     logging: *default-logging
     # api has NO networks/network_mode key -> it joins the project default network
     # (freesdn-network) and is reachable as `api:8000`. The optional VPN overlay

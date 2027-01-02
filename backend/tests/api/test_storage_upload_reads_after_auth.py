@@ -25,6 +25,7 @@ from starlette.requests import ClientDisconnect, Request
 
 from app.core.config import settings
 from app.core.dependencies import CurrentUser, get_current_active_user
+from app.core.upload_form import read_upload_form
 from app.models.core import User
 from app.modules.hypervisor import api
 from app.services.hypervisor_storage_operations import HypervisorStorageOperationService
@@ -361,7 +362,7 @@ async def test_an_upload_cut_off_midway_leaves_no_file_on_the_volume(_upload_dir
         made.append(real(**kwargs))
         return made[-1]
 
-    monkeypatch.setattr(api.tempfile, "NamedTemporaryFile", _record)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _record)
     messages = [
         {"type": "http.request", "body": _PART + b"0" * (2 * 1024**2), "more_body": True},
         {"type": "http.disconnect"},
@@ -378,7 +379,7 @@ async def test_an_upload_cut_off_midway_leaves_no_file_on_the_volume(_upload_dir
         "headers": [(b"content-type", b"multipart/form-data; boundary=x")],
     }
     with pytest.raises(ClientDisconnect):
-        await api._read_upload_form(Request(scope, _receive), str(_upload_dir))
+        await read_upload_form(Request(scope, _receive), str(_upload_dir))
 
     assert len(made) == 1 and made[0].closed
     assert list(_upload_dir.iterdir()) == []
@@ -398,7 +399,7 @@ async def test_a_full_volume_is_insufficient_storage_and_leaves_no_file(_upload_
         def close(self):
             self.inner.close()
 
-    monkeypatch.setattr(api.tempfile, "NamedTemporaryFile", _Full)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _Full)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=_app(_admin)), base_url="http://test"
     ) as client:

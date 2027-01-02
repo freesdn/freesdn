@@ -686,6 +686,7 @@ function EditUserDialog({
   organizationsRead: ReadState;
 }) {
   const { t } = useTranslation('users');
+  const { toast } = useToast();
   const editUserSchema = buildEditUserSchema(t, user);
   // Show the user's current role even if it isn't in the assignable set (so we
   // never silently change it on save), plus the roles the caller may assign.
@@ -717,6 +718,7 @@ function EditUserDialog({
         ) as UserUpdatePayload;
         if (Object.keys(changed).length === 0) {
           onOpenChange(false);
+          toast({ title: t('UsersPage.toast.nothingChanged') });
           return;
         }
         await onSave(user.id, changed);

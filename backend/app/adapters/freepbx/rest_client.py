@@ -585,7 +585,7 @@ EMERGENCY_REFUSED = (
 def names_emergency_setting(data: Any) -> bool:
     """Whether a change names an emergency calling setting, in any spelling, at any depth.
 
-    FreeSDN never touches those settings (owner rule): the staging services and this
+    FreeSDN never touches those settings (project rule): the staging services and this
     client refuse such a change whole, so no part of it reads as applied.
     """
     if isinstance(data, dict):
@@ -876,7 +876,7 @@ class FreePBXRestClient:
                     self.last_connect_error = exc
                     return
                 logger.warning(
-                    "FreePBX OAuth2 reachable but failed (%s); falling back to session auth",
+                    "FreePBX OAuth2 sign-in failed (%s); trying the login of the web pages",
                     exc,
                 )
                 # Fall through to web login as a last resort.
@@ -2447,7 +2447,7 @@ class FreePBXRestClient:
 
     async def delete_extension(self, ext_number: str) -> None:
         """Delete an extension via the FreePBX Admin API (GraphQL deleteExtension). Refused
-        for one with an emergency caller ID, which goes with it (owner rule, E587)."""
+        for one with an emergency caller ID, which goes with it (project rule, E587)."""
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Extension deletion requires the FreePBX Admin API (OAuth2)")
         await self._refuse_with_an_emergency_cid(ext_number, _NOT_DELETED)

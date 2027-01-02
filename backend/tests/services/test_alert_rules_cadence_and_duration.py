@@ -6067,7 +6067,7 @@ async def test_a_check_between_two_edits_holds_the_third_spellings_burst(  # noq
     fleet,  # noqa: F811
     events_table,  # noqa: F811
 ):
-    """G05-14 (owner 2026-12-17: fixed for
+    """G05-14 (decided 2026-12-17: fixed for
     27.01): three spellings of one pattern each had an alert from before 27.01, the
     newest of the third. An edit merged the first two; a check before the next edit read
     their history only, and reported again the burst the third alert had reported. The
@@ -9235,7 +9235,7 @@ async def test_a_bigger_burst_counted_on_the_open_alert_shows_its_peak(
         await _drop_events(fleet)
 
 
-# ── B13: a baseline per device (owner decision 2026-12-19) ───────────────────
+# ── B13: a baseline per device (project decision 2026-12-19) ───────────────────
 
 
 @pytest.mark.parametrize(("quiet_samples", "fired"), [(40, 1), (5, 0)])

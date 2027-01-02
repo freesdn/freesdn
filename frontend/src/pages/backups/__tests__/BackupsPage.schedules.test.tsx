@@ -136,3 +136,18 @@ it('keeps backups for up to ten years and up to 1000 of them, as the server allo
   fireEvent.click(within(dialog).getByRole('button', { name: /save|update/i }));
   await waitFor(() => expect(writes()[0]).toMatchObject({ retention_days: 3650, max_backups: 1000 }));
 });
+
+it("starts a new schedule in the reader's own time zone, as the PoE and report schedules do", async () => {
+  // It started in UTC: "Daily at 02:00" ran at 07:45 in the morning for an office in Kathmandu.
+  const tz = process.env.TZ;
+  process.env.TZ = 'Asia/Kathmandu';
+  try {
+    mount();
+    await card();
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+    const dialog = await screen.findByRole('dialog', { name: /create backup schedule/i });
+    expect(within(dialog).getByRole('combobox', { name: 'Timezone' })).toHaveTextContent('Asia/Kathmandu');
+  } finally {
+    if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
+  }
+});

@@ -79,7 +79,7 @@
       "columns": {
         "name": "Name",
         "type": "Type",
-        "cron": "Cron",
+        "cron": "Cron (UTC)",
         "targets": "Targets",
         "lastFired": "Last fired",
         "status": "Status"

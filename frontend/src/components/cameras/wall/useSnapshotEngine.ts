@@ -22,6 +22,10 @@ interface SnapshotEntry {
   timestamp: number;
   loading: boolean;
   error: boolean;
+  /** When the picture in `url` arrived. */
+  pictureAt?: number;
+  /** The newest try failed: the picture is an older one. */
+  old?: boolean;
 }
 
 /**
@@ -181,12 +185,12 @@ export function useSnapshotEngine(
       if (url && mountedRef.current && cycle === cycleRef.current) {
         setSnapshots((prev) => ({
           ...prev,
-          [id]: { url, timestamp: Date.now(), loading: false, error: false },
+          [id]: { url, timestamp: Date.now(), loading: false, error: false, pictureAt: Date.now() },
         }));
       } else if (!url && mountedRef.current && cycle === cycleRef.current) {
         setSnapshots((prev) => ({
           ...prev,
-          [id]: { ...prev[id], loading: false, error: true, timestamp: Date.now() },
+          [id]: { ...prev[id], loading: false, error: true, old: true, timestamp: Date.now() },
         }));
       }
 
@@ -276,5 +280,14 @@ export function useSnapshotEngine(
     [snapshots],
   );
 
-  return { getSnapshotSrc, isLoading, hasError, forceRefresh, interval };
+  /** When the picture of a camera arrived, and whether every try since then failed. */
+  const pictureAge = useCallback(
+    (cameraId: string | null): { at?: number; old: boolean } => {
+      const entry = cameraId ? snapshots[cameraId] : undefined;
+      return { at: entry?.pictureAt, old: Boolean(entry?.old) };
+    },
+    [snapshots],
+  );
+
+  return { getSnapshotSrc, isLoading, hasError, pictureAge, forceRefresh, interval };
 }

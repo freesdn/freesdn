@@ -75,7 +75,7 @@ async def test_real_controller_lookup_obeys_site_owner_and_availability(
     adapter = object()
     calls = []
 
-    async def owned_build(controller):
+    async def owned_build(controller, **_patience):
         assert isinstance(controller, Controller)
         calls.append(controller.id)
         return adapter
@@ -136,12 +136,38 @@ async def test_real_controller_lookup_obeys_site_owner_and_availability(
         assert calls == []
 
 
+@pytest.mark.parametrize("task", [True, False])
+async def test_only_a_backup_of_a_worker_waits_for_a_login(operations, monkeypatch, task):
+    """TrueNAS takes 20 logins in a minute (E1877): a task waits for the next one, and a
+    page does not hang for that long."""
+    from app.adapters.truenas.constants import LOGIN_WINDOW_WAIT_SEC
+    from app.services import backup as module
+
+    async def owned_build(_controller, *, login_patience=0.0):
+        return login_patience
+
+    monkeypatch.setattr(adapter_truenas_storage, "build_truenas_adapter", owned_build)
+    monkeypatch.setattr(module, "in_a_workers_task", lambda: task)
+    f = operations
+    monkeypatch.setattr(
+        sessions, "CelerySessionLocal", lambda: AsyncSession(f.engine, expire_on_commit=False)
+    )
+    storage = TrueNASStorageBackend(
+        {
+            "controller_id": str(f.controller),
+            "dataset_path": "tank/owned",
+            "_organization_id": str(f.org),
+        }
+    )
+    assert await storage._adapter() == (LOGIN_WINDOW_WAIT_SEC if task else 0.0)
+
+
 async def test_the_next_task_of_a_worker_can_read_the_controller(operations, monkeypatch):
     """E701: each task of a Celery worker has an event loop of its own. The storage took a
     connection from the pool of the web process, so the one after that got a connection of a
     loop that was closed, and the backup did not reach the NAS."""
 
-    async def owned_build(controller):
+    async def owned_build(controller, **_patience):
         return controller.id
 
     monkeypatch.setattr(adapter_truenas_storage, "build_truenas_adapter", owned_build)

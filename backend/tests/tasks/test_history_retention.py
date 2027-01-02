@@ -2,7 +2,7 @@
 # Copyright (C) 2024-2026 FreeSDN
 """E1380: reports, notifications, runs and resolved alerts are kept one year.
 
-Nothing deleted them, so the tables grew for the life of the install. Owner decision
+Nothing deleted them, so the tables grew for the life of the install. Project decision
 2026-12-26: one year, adjustable, never the audit log or evidence; incidents were not named
 and stay. On real PostgreSQL: some of these rows are referred to by others.
 """

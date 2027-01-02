@@ -75,6 +75,15 @@ LOGIN_LIMIT_WORDS = (
     "again. The credentials are not the cause, and nothing that needed this login was sent."
 )
 
+#: What TrueNAS says of its own limit: 20 logins in a minute from one address (E1877).
+TRUENAS_LOGIN_LIMIT_WORDS = (
+    "TrueNAS takes only 20 logins in a minute, and this was one too many. Nothing was "
+    "changed on it; try again in a minute."
+)
+
+#: Every fixed sentence of a device that takes no more logins for now.
+LOGIN_LIMIT_SENTENCES = (LOGIN_LIMIT_WORDS, TRUENAS_LOGIN_LIMIT_WORDS)
+
 _operator_test: ContextVar[bool] = ContextVar("login_backoff_operator_test", default=False)
 
 
@@ -105,9 +114,11 @@ class LoginLimitedError(Exception):
 
 
 def login_limit_words_in(text: object) -> str | None:
-    """The fixed sentence when ``text`` (an error, or its text as stored) holds it, for a
-    reply that shows none of the text itself."""
-    return LOGIN_LIMIT_WORDS if LOGIN_LIMIT_WORDS in str(text or "") else None
+    """The fixed sentence when ``text`` (an error, or its text as stored) holds one, for a
+    reply that shows none of the text itself. It says nothing about the device: whether it
+    answers, and whether the login is right, was not learned."""
+    said = str(text or "")
+    return next((words for words in LOGIN_LIMIT_SENTENCES if words in said), None)
 
 
 def _default_redis() -> Any:
@@ -343,6 +354,19 @@ class LoginBackoff:
             logger.debug("login backoff unavailable; the 429 is not recorded", exc_info=True)
         self.release(key)  # last: who gets the turn next finds the wait
         return wait
+
+    async def aforget_limit(self, key: str) -> None:
+        """Forget the wait after a 429, off the event loop: the console gave no answer at
+        all. The wait outlasted a restart of the console, and each check after it was
+        held back while the page still said "unreachable" (E1885)."""
+
+        def forget() -> None:
+            try:
+                self._redis_factory().delete(_PREFIX + key + ":limit")
+            except Exception:
+                logger.debug("login backoff unavailable; the wait stays", exc_info=True)
+
+        await asyncio.to_thread(forget)
 
     def refused(self, key: str) -> float:
         """Record a refused login; returns the wait it starts."""

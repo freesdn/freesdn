@@ -81,6 +81,12 @@ describe('Cameras Dashboard and List tabs', () => {
     expect(tab(/^Dashboard/)).toHaveAttribute('data-state', 'active');
   }, 20_000);
 
+  it('its two empty tab panels are no stops for the Tab key', async () => {
+    renderAt('/cameras');
+    await screen.findByRole('tab', { selected: true });
+    for (const panel of screen.getAllByRole('tabpanel')) expect(panel).toHaveAttribute('tabindex', '-1');
+  });
+
   it('unticks list rows when the bulk bar clears the selection', async () => {
     renderAt('/cameras/list');
     const table = await screen.findByRole('table');

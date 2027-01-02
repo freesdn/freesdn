@@ -10,19 +10,33 @@ stand-in.
 
 from __future__ import annotations
 
+import ssl
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.adapters.exceptions import AdapterError, AdapterTimeoutError
-from app.adapters.truenas.adapter import TrueNASAdapter
-from app.adapters.truenas.client import TrueNASAPIError
+from app.adapters.exceptions import (
+    AdapterAuthenticationError,
+    AdapterConnectionError,
+    AdapterError,
+    AdapterTimeoutError,
+    AdapterUnreadableWriteError,
+)
+from app.adapters.truenas.adapter import BackupBaseUnreadableError, TrueNASAdapter
+from app.adapters.truenas.client import TrueNASAPIError, TrueNASLoginLimitError
 from app.modules.backup.models import Backup, BackupStatus, StorageLocation
-from app.services.backup import BackupService, TrueNASStorageBackend
+from app.services.backup import (
+    BackupInputError,
+    BackupService,
+    StoredFileMissingError,
+    TrueNASStorageBackend,
+    backup_failure_detail,
+)
 from tests.services import test_backup_empty_database_round_trip as trip
 
 source = trip.source
@@ -39,6 +53,8 @@ class _Appliance:
         self.create: Exception | None = None
         self.makes_it = True
         self.job = "SUCCESS"
+        self.has_it = True
+        self.locked: list[str] = []
 
     async def create_dataset(self, name: str, *, comments: str | None = None) -> dict[str, Any]:
         if self.makes_it:
@@ -57,6 +73,16 @@ class _Appliance:
 
     async def download_blob(self, path: str) -> bytes:
         return self.files[path]
+
+    async def stat_path(self, path: str) -> dict[str, Any] | None:
+        return {"size": len(self.files[path])} if self.has_it else None
+
+    async def list_datasets(self) -> list[dict[str, Any]]:
+        # As the real one lists a locked dataset: with the mountpoint it would have.
+        return [
+            {"id": name, "mountpoint": f"/mnt/{name}", "locked": name in self.locked}
+            for name in (BASE, *self.datasets)
+        ]
 
     async def delete_dataset(self, name: str, *, recursive: bool, force: bool) -> bool:
         self.datasets.remove(name)
@@ -165,3 +191,82 @@ async def test_a_failed_test_of_the_location_names_what_it_left(nas) -> None:
     assert answer["success"] is False
     assert left.rsplit("/", 1)[1] in answer["message"]
     assert answer["details"]["cleanup"] == "unknown"
+
+
+async def test_too_many_logins_say_so_and_keep_the_record(nas, monkeypatch) -> None:
+    """E1877: the answer was "deletion could not be confirmed", and the page then offered to
+    forget the record of a backup that TrueNAS was not even asked for."""
+    done = await _back_up(nas)
+
+    async def _refused(_backend: Any) -> TrueNASAdapter:
+        raise TrueNASLoginLimitError
+
+    monkeypatch.setattr(TrueNASStorageBackend, "_adapter", _refused)
+    with pytest.raises(HTTPException) as answer:
+        await BackupService(nas.db).delete_backup(done.id)
+    assert answer.value.status_code == 423
+    assert "20 logins in a minute" in answer.value.detail
+    assert (await _row(nas)).status == BackupStatus.COMPLETED
+
+    tested = await BackupService(nas.db).test_storage_location(nas.storage_id)
+    assert tested["success"] is False
+    assert "20 logins in a minute" in tested["message"]
+
+
+async def test_a_backup_refused_for_too_many_logins_says_so(nas, monkeypatch) -> None:
+    """E1877: "review storage access" sent the operator to a storage that was fine."""
+
+    async def _refused(_backend: Any) -> TrueNASAdapter:
+        raise TrueNASLoginLimitError
+
+    monkeypatch.setattr(TrueNASStorageBackend, "_adapter", _refused)
+    with pytest.raises(TrueNASLoginLimitError):
+        await _back_up(nas)
+    row = await _row(nas)
+    assert row.status == BackupStatus.FAILED
+    assert "20 logins in a minute" in str(row.error_message)
+
+
+async def test_a_file_that_is_gone_is_not_called_empty(nas) -> None:
+    """E1878: a real TrueNAS sends a file that it does not have as an empty one, and the
+    answer was "Backup archive is empty or exceeds its size limit"."""
+    done = await _back_up(nas)
+    nas.api.files = dict.fromkeys(nas.api.files, b"")
+    nas.api.has_it = False
+    with pytest.raises(StoredFileMissingError) as gone:
+        await BackupService(nas.db).download_backup(done.id)
+    assert backup_failure_detail(gone.value, "other") == (
+        "The storage does not have the file of this backup."
+    )
+    for locked in ([BASE], list(nas.api.datasets)):  # it may well be there
+        nas.api.locked = locked
+        with pytest.raises(BackupBaseUnreadableError) as unread:
+            await BackupService(nas.db).download_backup(done.id)
+        assert "locked or not mounted" in backup_failure_detail(unread.value, "other")
+    nas.api.has_it = True  # there, and really empty
+    with pytest.raises(BackupInputError, match="is empty"):
+        await BackupService(nas.db).download_backup(done.id)
+
+
+@pytest.mark.parametrize(
+    ("error", "named"),
+    [
+        (AdapterConnectionError("TrueNAS WS at 192.0.2.9 failed: x"), True),
+        (AdapterTimeoutError("TrueNAS WS at 192.0.2.9 timed out"), True),
+        (AdapterUnreadableWriteError("sent, no answer"), False),
+        (RuntimeError("x"), False),
+    ],
+)
+def test_a_storage_that_does_not_answer_is_named(error: Exception, named: bool) -> None:
+    """The page said "Backup creation failed" and no more (E1887)."""
+    said = backup_failure_detail(error, "Backup creation failed")
+    assert ("storage of this backup gave no usable answer" in said) is named
+    assert "192.0.2.9" not in said
+
+
+def test_a_storage_whose_certificate_is_not_accepted_says_so() -> None:
+    try:
+        raise AdapterAuthenticationError("x") from ssl.SSLCertVerificationError("self-signed")
+    except AdapterAuthenticationError as exc:
+        said = backup_failure_detail(exc, "Backup creation failed")
+    assert "storage of this backup" in said and "certificate was not accepted" in said

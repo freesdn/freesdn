@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import React from 'react';
-import { AlertTriangle, RotateCcw, Home } from 'lucide-react';
+import { AlertTriangle, RotateCcw, Home, WifiOff } from 'lucide-react';
 import i18n from '@/lib/i18n';
+import { leavePage } from '@/lib/leavePage';
+import { whenServerAnswers } from '@/lib/serverReach';
 
 type ErrorBoundaryLevel = 'root' | 'route' | 'section';
 
@@ -36,6 +38,8 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
+  /** A page file could not be loaded, and it is not known yet whether the server is there. */
+  waiting: boolean;
 }
 
 function arraysEqual(a: ReadonlyArray<unknown> = [], b: ReadonlyArray<unknown> = []) {
@@ -70,7 +74,8 @@ function isStaleChunkError(error: Error): boolean {
     /error loading dynamically imported module/i.test(text) ||
     /Importing a module script failed/i.test(text) ||
     /ChunkLoadError/i.test(text) ||
-    /Loading chunk \d+ failed/i.test(text)
+    /Loading chunk \d+ failed/i.test(text) ||
+    /Unable to preload CSS/i.test(text)
   );
 }
 
@@ -86,8 +91,24 @@ function reloadOnceForStaleChunk(): boolean {
     // Private mode / blocked storage: reloading once is still better than a
     // dead Retry button, and without the stamp we simply cannot rate-limit.
   }
-  window.location.reload();
+  leavePage.reload();
   return true;
+}
+
+/** Shown in place of a page whose file did not arrive, until the server answers and the page is loaded again. */
+function WaitingForServer({ level }: { level: ErrorBoundaryLevel }) {
+  const height = { root: 'min-h-screen bg-background', route: 'min-h-[60vh]', section: 'min-h-32' }[level];
+  return (
+    <div role="status" className={`flex items-center justify-center p-4 ${height}`}>
+      <div className="max-w-xl text-center space-y-3">
+        <WifiOff aria-hidden className="mx-auto h-8 w-8 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">{tr('ErrorBoundary.waiting.title', 'Waiting for the server')}</h2>
+        <p className="text-sm text-muted-foreground">
+          {tr('ErrorBoundary.waiting.description', 'This page could not be loaded. It opens by itself as soon as the server answers.')}
+        </p>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -98,11 +119,11 @@ function reloadOnceForStaleChunk(): boolean {
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, waiting: false };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error };
+    return { hasError: true, error, waiting: isStaleChunkError(error) };
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
@@ -116,9 +137,26 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     // reload can fix it, so do that instead of showing a button that cannot
     // work. Rate-limited, so a genuinely broken deploy falls through to the
     // normal error UI rather than reloading forever.
+    //
+    // While the server is away the same error comes, and a reload then left the
+    // person on the browser's own error page, for good. So the server is asked
+    // first, and the page opens by itself when it answers.
     if (isStaleChunkError(error)) {
-      reloadOnceForStaleChunk();
+      void whenServerAnswers().then(() => {
+        if (this.state.error !== error || this.gone) return;
+        if (!reloadOnceForStaleChunk()) this.setState({ waiting: false });
+      });
     }
+  }
+
+  private gone = false;
+
+  componentDidMount() {
+    this.gone = false;
+  }
+
+  componentWillUnmount() {
+    this.gone = true;
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps) {
@@ -131,7 +169,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   reset = () => {
-    this.setState({ hasError: false, error: null });
+    this.setState({ hasError: false, error: null, waiting: false });
   };
 
   render() {
@@ -144,6 +182,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     }
 
     const level = this.props.level ?? 'section';
+    const missingFile = isStaleChunkError(this.state.error);
+
+    if (this.state.waiting) return <WaitingForServer level={level} />;
 
     if (level === 'root') {
       return (
@@ -194,10 +235,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </div>
             <div className="space-y-1">
               <h2 className="text-lg font-semibold">
-                {tr('ErrorBoundary.route.title', 'This page crashed')}
+                {missingFile
+                  ? tr('ErrorBoundary.missing.title', 'This page could not be loaded')
+                  : tr('ErrorBoundary.route.title', 'This page crashed')}
               </h2>
               <p className="text-sm text-muted-foreground">
-                {tr('ErrorBoundary.route.description', 'Something went wrong while rendering this page. The rest of the app should still work · try navigating somewhere else, or retry below.')}
+                {missingFile
+                  ? tr('ErrorBoundary.missing.description', 'The server did not give a file that this page needs. Refresh the page to try it again.')
+                  : tr('ErrorBoundary.route.description', 'Something went wrong while rendering this page. The rest of the app should still work · try navigating somewhere else, or retry below.')}
               </p>
             </div>
             <pre className="mt-2 p-3 bg-muted/60 rounded-md text-[11px] text-left overflow-auto max-h-32 font-mono">
@@ -205,11 +250,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </pre>
             <div className="flex gap-2 justify-center pt-1">
               <button
-                onClick={this.reset}
+                onClick={missingFile ? leavePage.reload : this.reset}
                 className="inline-flex items-center gap-2 px-3 py-1.5 text-sm bg-primary text-primary-foreground rounded-md hover:bg-primary/90"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                {tr('ErrorBoundary.actions.retry', 'Retry')}
+                {missingFile ? tr('ErrorBoundary.actions.refreshPage', 'Refresh page') : tr('ErrorBoundary.actions.retry', 'Retry')}
               </button>
               <button
                 onClick={() => {

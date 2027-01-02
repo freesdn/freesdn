@@ -1587,7 +1587,7 @@ export default function WifiNetworksPage() {
           description={t('WifiNetworksPage.page.description')}
           onRefresh={() => refetch()}
           refreshing={isLoading}
-          secondaryActions={[{ label: t('WifiNetworksPage.actions.export'), icon: Download, onClick: handleExport }]}
+          secondaryActions={[{ label: t('WifiNetworksPage.actions.export'), icon: Download, onClick: handleExport, disabled: filteredNetworks.length === 0 }]}
           primaryAction={{
             label: t('WifiNetworksPage.actions.addNetwork'),
             icon: Plus,

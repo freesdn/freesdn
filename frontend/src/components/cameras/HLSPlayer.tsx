@@ -276,6 +276,7 @@ export function HLSPlayer({
       {loading && !error && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/50">
           <svg
+            aria-hidden="true"
             className="h-8 w-8 animate-spin text-white"
             xmlns="http://www.w3.org/2000/svg"
             fill="none"

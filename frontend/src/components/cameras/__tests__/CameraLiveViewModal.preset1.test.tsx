@@ -82,3 +82,11 @@ describe('Live view centre PTZ button', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('The camera did not move: The camera refused the PTZ command; it did not move.');
   });
 });
+
+it('offers only what the camera says it can do', async () => {
+  renderWithClient(<CameraLiveViewModal camera={{ ...camera, ptz_controls: { pan_tilt: false, zoom: true, presets: false } }} open onOpenChange={() => {}} />);
+  expect(await screen.findByRole('button', { name: 'Zoom in' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /Pan up|preset 1/ })).toBeNull();
+  expect(screen.queryByText('Presets')).toBeNull();
+});

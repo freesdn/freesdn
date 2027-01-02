@@ -4,8 +4,8 @@
   },
   "AgentDetailPage": {
     "troubles": {
-      "clockAhead": "El reloj de este agente está {{time}} adelantado respecto al del servidor. Los dispositivos que encuentra pueden quedar fuera de línea. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
-      "clockBehind": "El reloj de este agente está {{time}} atrasado respecto al del servidor. Los dispositivos que encuentra pueden quedar fuera de línea. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
+      "clockAhead": "El reloj de este agente está {{time}} adelantado respecto al del servidor. Los dispositivos que encuentra pueden seguir apareciendo sin conexión. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
+      "clockBehind": "El reloj de este agente está {{time}} atrasado respecto al del servidor. Los dispositivos que encuentra pueden seguir apareciendo sin conexión. Ajusta la hora en ambos equipos, preferiblemente con NTP.",
       "listenerDown": "El receptor {{name}} no está en ejecución.",
       "since": "desde {{time}}"
     },
@@ -29,7 +29,7 @@
     },
     "offlineAlert": {
       "title": "Alerta de desconexión enviada",
-      "body": "Notificado el {{when}}. Cuando este agente se reconecte, el indicador de alerta se restablecerá y la próxima transición a desconectado generará una nueva notificación."
+      "body": "Notificado el {{when}}. Cuando este agente se reconecte, el indicador de alerta se restablecerá y la próxima vez que quede sin conexión se generará una nueva notificación."
     },
     "stats": {
       "status": "Estado",
@@ -79,7 +79,7 @@
       "columns": {
         "name": "Nombre",
         "type": "Tipo",
-        "cron": "Cron",
+        "cron": "Cron (UTC)",
         "targets": "Objetivos",
         "lastFired": "Última ejecución",
         "status": "Estado"
@@ -230,7 +230,7 @@
     },
     "statuses": {
       "online": "En línea",
-      "offline": "Fuera de línea",
+      "offline": "Sin conexión",
       "connecting": "Conectando",
       "error": "Error",
       "maintenance": "Mantenimiento"
@@ -263,7 +263,7 @@
         "description": "Conectados ahora"
       },
       "offline": {
-        "title": "Fuera de línea",
+        "title": "Sin conexión",
         "description": "Desconectados"
       },
       "pendingApproval": {

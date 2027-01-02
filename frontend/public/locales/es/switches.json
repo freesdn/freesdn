@@ -190,7 +190,8 @@
       "poeCycleInitiated": "Reinicio de la alimentación PoE iniciado",
       "poeCycleFailed": "Error al reiniciar la alimentación PoE",
       "portBounced": "Puerto reiniciado correctamente",
-      "portBounceFailed": "Error al reiniciar el puerto · el puerto puede haber quedado deshabilitado. Verifica el estado del puerto.",
+      "portBounceFailed": "No se pudo reiniciar el puerto",
+      "portBounceNoAnswer": "No hubo respuesta. El puerto puede estar deshabilitado: míralo en la lista y habilítalo si lo está.",
       "portEnabled": "Puerto habilitado correctamente",
       "portDisabled": "Puerto deshabilitado correctamente",
       "portEnableFailed": "Error al habilitar el puerto",
@@ -207,7 +208,6 @@
       "portConfigSaveFailed": "Error al guardar la configuración del puerto",
       "profileApplied_one": "Perfil registrado en FreeSDN para {{count}} puerto",
       "profileApplied_other": "Perfil registrado en FreeSDN para {{count}} puertos",
-      "portConfigPartlySaved": "Algunos ajustes del puerto no se guardaron",
       "vlanAssignmentsPartlyFailed": "{{count}} puertos no se cambiaron",
       "vlanAssignmentsPartlyFailed_one": "{{count}} puerto no se cambió",
       "profileNotOnSwitch": "El switch no se modificó."
@@ -595,6 +595,9 @@
     "actions": {
       "configure": "Configurar",
       "bouncePort": "Reiniciar puerto",
+      "bounceOff": "El puerto está deshabilitado",
+      "bounceAsk": "¿Reiniciar “{{port}}”?",
+      "bounceAskBody": "El puerto se deshabilita unos dos segundos y luego se vuelve a habilitar. Lo que está conectado a él pierde la conexión durante ese tiempo. No lo hagas en el puerto que lleva al controlador: después ya no se puede pedir al switch que lo habilite, y se queda deshabilitado.",
       "poePowerCycle": "Reiniciar alimentación PoE",
       "disable": "Deshabilitar",
       "enable": "Habilitar",

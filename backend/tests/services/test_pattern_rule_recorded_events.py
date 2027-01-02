@@ -137,3 +137,29 @@ async def test_the_worker_runs_the_rules_that_can_count(fleet, events_table) -> 
         assert [alert.rule_id for alert in await _alerts(fleet)] == [runs.id]
     finally:
         await _drop_events(fleet)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"time_window_seconds": None},
+        {"time_window_seconds": "soon"},
+        {"time_window_seconds": 0.5},
+        {"min_count": None},
+        {"min_count": "many"},
+    ],
+)
+async def test_one_whose_count_or_window_is_no_number_is_shown_as_paused(fleet, broken) -> None:
+    """E1819: the worker left it out with a line in its log, and the page showed it as active."""
+    user = SimpleNamespace(id=None, organization_id=fleet["org"], is_site_limited=False)
+    rule = await _stored(fleet, "device.status.changed")
+    good = dict(rule.conditions)
+    async with CelerySessionLocal() as db:
+        row = await db.get(AlertRule, rule.id)
+        row.conditions = {**good, **broken}
+        await db.commit()
+        shown = await endpoint.get_alert_rule(rule.id, db=db, user=user)
+        assert shown.paused_reason_code == "pattern_unreadable"
+        assert "number of events or its time window" in shown.paused_reason
+    fixed = await _edit(fleet, rule, conditions=good)
+    assert fixed.paused_reason_code is None

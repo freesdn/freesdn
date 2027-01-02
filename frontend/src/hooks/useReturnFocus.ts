@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { useCallback, useRef } from 'react';
+import { FOCUS_PLACE, isFocusable, isShown, type Focusable } from '@/lib/focusPlace';
 
 type CloseFocusEvent = { preventDefault: () => void };
 
@@ -31,7 +32,8 @@ if (typeof document !== 'undefined') {
   document.addEventListener(
     'focusin',
     (event) => {
-      if (!(event.target instanceof Element)) return;
+      // The place that holds the focus while the page is away opened nothing.
+      if (!(event.target instanceof Element) || event.target.hasAttribute(FOCUS_PLACE)) return;
       const menu = event.target.closest('[role="menu"]');
       if (menu) lastMenu = { ...menuTriggerOf(menu, document), at: performance.now() };
       const dialog = event.target.closest('[role="dialog"], [role="alertdialog"]');
@@ -44,10 +46,13 @@ if (typeof document !== 'undefined') {
   );
   // Focus going nowhere fires no focusin: note the body, or the last focused element (a search field long ago)
   // would pass for the opener of a dialog opened by a click on something that takes no focus (review 2026-12-19).
+  // A dialog whose code loads at its first opening hides the page until it is there, and the browser takes the focus
+  // from the button that opens it: that button is still the opener (walk of 2026-12-30, "Adopt device").
   document.addEventListener(
     'focusout',
     (event) => {
-      if ((event as FocusEvent).relatedTarget === null) recent = [...recent.filter((e) => e !== document.body), document.body].slice(-8);
+      const hidden = isFocusable(event.target) && event.target.isConnected && !isShown(event.target);
+      if ((event as FocusEvent).relatedTarget === null && !hidden) recent = [...recent.filter((e) => e !== document.body), document.body].slice(-8);
     },
     true,
   );
@@ -67,6 +72,9 @@ export function focusOrigin(doc: Document = document, content?: Element | null):
   if (content && element && content.contains(element)) {
     element = [...recent].reverse().find((e) => e.isConnected && !content.contains(e)) ?? null;
     if (element === doc.body) element = null;
+  } else if (element?.hasAttribute(FOCUS_PLACE)) {
+    const opener = recent[recent.length - 1];
+    if (opener?.isConnected && opener !== doc.body) element = opener;
   }
   const menu = element?.closest('[role="menu"]');
   if (menu) {
@@ -77,6 +85,11 @@ export function focusOrigin(doc: Document = document, content?: Element | null):
   if ((!element || element === doc.body) && lastMenu && performance.now() - lastMenu.at < 1000) {
     return { element, menuTriggerId: lastMenu.id, menuTriggerLabel: lastMenu.label };
   }
+  // The page is hidden at this moment, and nothing holds the focus yet.
+  if (!element || element === doc.body) {
+    const opener = recent[recent.length - 1];
+    if (isFocusable(opener) && opener.isConnected && !isShown(opener)) element = opener;
+  }
   // Focus may be back on the menu button already: find it again by its name if its row re-renders.
   return { element, menuTriggerId: null, menuTriggerLabel: element?.getAttribute('aria-label') || null };
 }
@@ -86,9 +99,9 @@ export function focusOrigin(doc: Document = document, content?: Element | null):
  * opened, while it is still on the page: Radix itself gives focus back only to a DialogTrigger, and most dialogs
  * here open from state (a toolbar button's onClick, a row menu item), so without this focus fell to the body.
  */
-export function returnTarget(origin: Origin, doc: Document = document): HTMLElement | null {
+export function returnTarget(origin: Origin, doc: Document = document): Focusable | null {
   const { element, menuTriggerId, menuTriggerLabel } = origin;
-  if (element instanceof HTMLElement && element.isConnected && element !== doc.body) return element;
+  if (isFocusable(element) && element.isConnected && element !== doc.body) return element;
   const byId = menuTriggerId ? doc.getElementById(menuTriggerId) : null;
   if (byId instanceof HTMLElement) return byId;
   if (!menuTriggerLabel) return null;

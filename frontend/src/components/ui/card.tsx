@@ -45,7 +45,7 @@ const CardHeader = React.forwardRef<
     ref={ref}
     // Tighter padding on phones; restores p-6 from the sm breakpoint up.
     // A header laid out as a row wraps on phones: beside its button the description stood in a column of a few words.
-    className={cn('flex flex-col space-y-1.5 p-4 max-sm:flex-wrap sm:p-6', className)}
+    className={cn('flex flex-col space-y-1.5 p-4 max-sm:[&.flex-row]:flex-wrap sm:p-6', className)}
     {...props}
   />
 ));

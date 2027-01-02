@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""The Firewall page's rule book is read-only since 27.01 (owner decision, 2026-12-08).
+"""The Firewall page's rule book is read-only since 27.01 (project decision, 2026-12-08).
 
 Its rules are FreeSDN's own records: nothing ever sent them to a gateway. Step one of
 two: creating, changing, reordering and deleting answer 410 with the reason, the reads

@@ -54,7 +54,7 @@ _W_MOCK = WriteMaturity.MOCK_TESTED
 #: Adapters kept in the code but offered nowhere: not among discovery's drivers (listed,
 #: detailed or matched), the setup wizard's controller types or the maturity list. The
 #: registry still loads them. UniFi Protect is off the list for 27.01 until there is
-#: real gear to record it on (owner decision, 2026-12-15).
+#: real gear to record it on (project decision, 2026-12-15).
 HIDDEN_ADAPTERS: frozenset[str] = frozenset({"unifi_protect"})
 _W_DISABLED = WriteMaturity.DISABLED
 _W_EXPERIMENTAL = WriteMaturity.EXPERIMENTAL
@@ -292,8 +292,8 @@ ADAPTER_MATURITY: dict[str, MaturityInfo] = {
         "Read-only monitoring is live-validated on a real cluster.",
         # PARTIAL since 2026-12-08: the VM lifecycles are recorded on the lab cluster
         # (Proxmox VE 9.3.1, tests/adapters/test_proxmox_write_cassette.py) and run end
-        # to end through FreeSDN's staged and reviewed paths there
-        # (docs/agents/tools/proxmox_e2e.py); HA resources and VE 9 HA rules, the
+        # to end through FreeSDN's staged and reviewed paths there;
+        # HA resources and VE 9 HA rules, the
         # firewall and backup jobs since 2026-12-08 (ha_lifecycle, firewall_lifecycle,
         # backup_job_lifecycle), storage upload and deletion and a task stop since
         # 2026-12-08 (storage_upload_lifecycle, task_stop_lifecycle), the backup prune,

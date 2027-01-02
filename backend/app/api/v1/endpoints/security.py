@@ -42,6 +42,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     require_permissions,
 )
+from app.core.file_names import utc_stamp
 from app.core.security_utils import escape_like
 from app.core.site_access import (
     assert_can_access_site,
@@ -576,7 +577,7 @@ async def export_security_data(
         is_super_admin=is_unscoped_superuser(user),
     )
     ext = "csv" if body.format == "csv" else "json"
-    filename = f"security_{body.export_type}_{datetime.now(UTC).strftime('%Y%m%d')}.{ext}"
+    filename = f"security_{body.export_type}_{utc_stamp()}.{ext}"
 
     return Response(
         content=data,

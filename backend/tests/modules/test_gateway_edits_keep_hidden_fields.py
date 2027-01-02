@@ -153,10 +153,12 @@ async def test_saving_the_dialog_unchanged_changes_nothing(monkeypatch) -> None:
 
 
 async def test_switching_a_forward_on_is_still_written(monkeypatch) -> None:
-    """E111: an edit may say ``enabled``, whatever the row says."""
-    held = await _edit_pfsense(monkeypatch, PF_FORWARD, enabled=True)
+    """E111: an edit may say ``enabled``, whatever the row says. (One for both versions with
+    a rule of its own would stay off: test_pfsense_one_ip_version_a_rule.py.)"""
+    ipv4 = {**PF_FORWARD, "ipprotocol": "inet"}
+    held = await _edit_pfsense(monkeypatch, ipv4, enabled=True)
 
-    assert held == {**PF_FORWARD, "disabled": False}
+    assert held == {**ipv4, "disabled": False}
 
 
 async def test_a_forward_with_no_protocol_keeps_it(monkeypatch) -> None:

@@ -37,6 +37,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { cn } from '@/lib/utils';
 import { DisabledReason } from '@/components/ui/disabled-reason';
@@ -52,6 +53,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
@@ -186,8 +188,20 @@ export function PortsTab({
   onRetry,
 }: PortsTabProps) {
   const { t } = useTranslation('switches');
+  const confirm = useConfirm();
   // The server's own rule for every change here (switches.py).
   const mayWrite = useMayWrite('network:write');
+  // Asked each time: nothing here can tell which port leads to the controller.
+  const bounce = async (port: PortsTabPort) => {
+    if (!selectedSwitchId) return;
+    const ok = await confirm({
+      title: t('PortsTab.actions.bounceAsk', { port: port.port_name }),
+      description: t('PortsTab.actions.bounceAskBody'),
+      confirmLabel: t('PortsTab.actions.bouncePort'),
+      destructive: true,
+    });
+    if (ok) portBounceMutation.mutate({ switchId: selectedSwitchId, portIndex: port.port_index });
+  };
   // As the row menu: a port opens only for who may change it, on a switch whose ports can be set.
   const mayConfigure = mayWrite && showPortControls;
   const [searchQuery, setSearchQuery] = useState('');
@@ -214,7 +228,7 @@ export function PortsTab({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <div tabIndex={0} className="ml-auto cursor-default">
+            <TooltipStop as="div" className="ml-auto cursor-default">
               {bytes > 0 ? (
                 <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                   <span className="text-xs tabular-nums">{arrow} {formatBytes(bytes)}</span>
@@ -234,7 +248,7 @@ export function PortsTab({
               ) : (
                 <span className="text-muted-foreground text-xs">{arrow} 0</span>
               )}
-            </div>
+            </TooltipStop>
           </TooltipTrigger>
           <TooltipContent>
             <div className="text-xs space-y-1">
@@ -382,11 +396,20 @@ export function PortsTab({
               {t('PortsTab.actions.configure')}
             </DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => selectedSwitchId && portBounceMutation.mutate({ switchId: selectedSwitchId, portIndex: port.port_index })}
-              disabled={!mayWrite || portBounceMutation.isPending}
+              onClick={() => { if (port.enabled) void bounce(port); }}
+              // Off, wait, on: a port that somebody switched off would be on after it.
+              disabled={!mayWrite || !port.enabled || portBounceMutation.isPending}
             >
               <RefreshCw className="mr-2 h-4 w-4" />
-              {t('PortsTab.actions.bouncePort')}
+              {port.enabled ? (
+                t('PortsTab.actions.bouncePort')
+              ) : (
+                // A disabled menu item shows no hover text: the reason is part of the item.
+                <span className="flex flex-col">
+                  {t('PortsTab.actions.bouncePort')}
+                  <span className="text-xs text-muted-foreground">{t('PortsTab.actions.bounceOff')}</span>
+                </span>
+              )}
             </DropdownMenuItem>
             {!hasNoPoe(port) && showPoeControls && (
               <DropdownMenuItem

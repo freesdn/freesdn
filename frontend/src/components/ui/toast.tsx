@@ -133,7 +133,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
         {toast.description && (
           <p
             className="mt-1 max-h-[50vh] overflow-y-auto whitespace-pre-line break-words text-sm text-muted-foreground"
-            tabIndex={isLong(toast) ? 0 : undefined}
+            {...(isLong(toast) ? { role: 'group', 'aria-label': toast.title, tabIndex: 0 } : {})}
           >
             {toast.description}
           </p>

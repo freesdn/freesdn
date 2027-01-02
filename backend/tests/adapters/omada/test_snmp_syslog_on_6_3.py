@@ -234,6 +234,23 @@ async def test_a_community_is_sent_but_not_compared_after(fake):
     assert body["communityString"] == "c1" and body["snmpV1V2CEnable"] is True
 
 
+async def test_a_refused_community_names_the_rule(fake, monkeypatch):
+    """E1817: the lab answered -30105 "Invalid password." to a short one, and the change said
+    "error -30105", with which nobody knew what to enter."""
+    client = (await _adapter())._client
+    real = fake.write
+
+    def _refuse(method: str, path: str, body: Any) -> httpx.Response:
+        return _err(-30105, "Invalid password.") if path == SNMP else real(method, path, body)
+
+    monkeypatch.setattr(fake, "write", _refuse)
+    with pytest.raises(OmadaApiError) as refused:
+        await client.update_snmp_config(SITE, {"snmpV1V2CEnable": True, "communityString": "c1"})
+    words = refused.value.refusal_words
+    assert "at least 10 characters" in words and words.endswith("error -30105")
+    assert "c1" not in words
+
+
 async def test_remote_logging_is_read_from_the_site_settings(fake):
     client = (await _adapter())._client
 

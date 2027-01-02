@@ -59,13 +59,13 @@
       "settings": "Configuración"
     },
     "health": {
-      "title": "Estado del controlador",
+      "title": "Salud del controlador",
       "cpu": "CPU",
       "memory": "Memoria",
       "disk": "Disco",
       "uptime": "Tiempo activo",
       "unavailable": "Este controlador no dio cifras de CPU, memoria ni tiempo activo.",
-      "loadError": "No se pudo leer el estado del controlador."
+      "loadError": "No se pudo leer la salud del controlador."
     },
     "breakdown": {
       "unknown": "Sin estado conocido",
@@ -103,7 +103,7 @@
       "description": "Todos los dispositivos descubiertos desde este controlador",
       "loadError": "No se pudieron cargar los datos del dispositivo.",
       "online": "En línea",
-      "offline": "Fuera de línea",
+      "offline": "Sin conexión",
       "columns": {
         "device": "Dispositivo",
         "type": "Tipo",

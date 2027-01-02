@@ -7,7 +7,9 @@
  */
 import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it } from 'vitest';
+import { CanceledError } from 'axios';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useAuthStore } from '@/stores/authStore';
@@ -142,7 +144,7 @@ it('Restore with no module selected cannot start, and says why', async () => {
 
 const counts = (created: number, skipped: number) => ({ created, updated: 0, skipped, rejected_cross_org: 0 });
 /** Opens the file dialog, picks a file and waits for the preview. */
-async function importFile(summary: object, name: string, message = 'Import completed successfully') {
+async function importFile(summary: object, chosen: string | File, message = 'Import completed successfully') {
   extra = (path) => (path.startsWith('/backups/import')
     ? { success: true, message, metadata: { created_at: '2026-09-01T00:00:00Z', product_version: '27.01' }, would_import: summary, imported: summary } : undefined);
   let picker: HTMLInputElement | undefined;
@@ -152,7 +154,7 @@ async function importFile(summary: object, name: string, message = 'Import compl
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Import config' }));
   } finally { HTMLInputElement.prototype.click = click; }
-  await userEvent.upload(picker!, new File(['x'], name));
+  await userEvent.upload(picker!, typeof chosen === 'string' ? new File(['{}'], chosen) : chosen);
   return screen.findByRole('dialog', { name: 'Import configuration' });
 }
 
@@ -176,6 +178,32 @@ it('Import takes the file of Export too, and does not call what it leaves out ke
   fireEvent.click(within(dialog).getByRole('button', { name: 'Import now' }));
   // The server's names are there after the import too.
   expect(await screen.findByText(/^4 items added\. 3 existing items kept\. 3 items are left out/)).toHaveTextContent(message);
+});
+
+it('a configuration over 50 MB goes out packed, and is not read into the page', async () => {
+  const large = Object.defineProperty(new File(['{"a": 1}'], 'freesdn_config.json'), 'size', { value: 60_000_000 });
+  const whole = vi.spyOn(large, 'arrayBuffer');
+  const dialog = await importFile({ sites: counts(1, 2) }, large);
+  expect(dialog).toHaveTextContent('freesdn_config.json.gz');
+  expect(whole).not.toHaveBeenCalled();
+});
+
+it('the window of an import that gets no answer can be closed, and says what may have happened', async () => {
+  const dialog = await importFile({ sites: counts(1, 2) }, 'site.fsdn');
+  let left: { signal?: { aborted?: boolean } } | undefined;
+  const answers = api.defaults.adapter as (config: object) => Promise<unknown>;
+  api.defaults.adapter = ((config: { url?: string; signal?: AbortSignal }) => (config.url === '/backups/import'
+    ? new Promise((_, reject) => { left = config; config.signal?.addEventListener('abort', () => reject(new CanceledError())); })
+    : answers(config))) as never;
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Import now' }));
+  await waitFor(() => expect(left).toBeDefined());
+  expect(within(dialog).getByRole('button', { name: 'Importing…' })).toBeDisabled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import configuration' })).toBeNull());
+  expect(left!.signal!.aborted).toBe(true);
+  expect(await screen.findByText(/the import may be done or not\. You can import the file again/)).toBeInTheDocument();
+  // And another file can be chosen.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Import config' })).toBeEnabled());
 });
 
 it('Import names the devices that come in without their controller', async () => {

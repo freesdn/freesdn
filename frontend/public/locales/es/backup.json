@@ -151,7 +151,7 @@
       "encryptionLabel": "Cifrado",
       "encryptionHelp": "Cifrar los datos de la copia de seguridad",
       "fullBackupLabel": "Copia completa (secretos capturados)",
-      "fullBackupHelp": "Incluye las credenciales y los hashes de contraseñas capturados, sellados con tu frase de contraseña. La recuperación de MFA/SSO y de toda la seguridad de las cuentas aún no está validada; para la recuperación ante desastres usa una copia verificada de la base de datos y del servidor.",
+      "fullBackupHelp": "Incluye las credenciales guardadas y los hashes de contraseñas, cifrados con tu frase de contraseña. Todavía no se ha probado por completo la recuperación de la autenticación de dos factores, del inicio de sesión único (SSO) y del resto de la seguridad de las cuentas. Por si ocurre un desastre, conserva también una copia de seguridad probada de la base de datos y del servidor.",
       "fullBackupWarnLabel": "Este archivo contiene credenciales confidenciales.",
       "fullBackupWarnText": "Protege por separado el archivo .fsdnvault y su frase de contraseña. Las instantáneas de configuración (.fsdn) también contienen información confidencial de inventario y de cuentas: revísalas y protégelas antes de compartirlas.",
       "fullBackupNotHeld": "Una copia completa no lo contiene todo: después de restaurar hay que volver a configurar las reglas de alerta, los destinos de notificación, los roles personalizados, las claves de API, los webhooks y los complementos.",
@@ -372,7 +372,8 @@
       "everyHour": "Cada hora",
       "everyHourAt": "Cada hora, en el minuto {{minute}}",
       "daysAt": "{{days}} a las {{time}}",
-      "monthDayAt": "El día {{day}} de cada mes a las {{time}}"
+      "monthDayAt": "El día {{day}} de cada mes a las {{time}}",
+      "monthLastDayAt": "El día {{day}} de cada mes, o el último día si el mes es más corto, a las {{time}}"
     },
     "toasts": {
       "error": "Error",
@@ -420,7 +421,7 @@
       "downloadBackupFailed": "No se pudo descargar la copia de seguridad",
       "exportComplete": {
         "title": "Exportación completada",
-        "message": "La copia de seguridad de configuración se descargó correctamente"
+        "message": "El archivo no contiene contraseñas ni claves. Los nombres y las notas aparecen tal como se escribieron."
       },
       "exportFailed": {
         "title": "Error de exportación"
@@ -433,6 +434,7 @@
       "importComplete": {
         "title": "Importación completada"
       },
+      "importLost": "La conexión terminó antes de que el servidor respondiera, así que la importación puede haberse hecho o no. Puedes importar el archivo de nuevo: lo que ya existe se conserva.",
       "importConfigFailed": "No se pudo importar la configuración",
       "dryRunFailed": {
         "title": "La simulación detectó errores",
@@ -508,7 +510,7 @@
       "rules": "Reglas",
       "nat_rules": "Reglas NAT",
       "vpn_tunnels": "Túneles VPN",
-      "gateway_connections": "Conexiones de gateways",
+      "gateway_connections": "Conexiones de puertas de enlace",
       "vpn_connections": "Conexiones VPN",
       "nvrs": "Grabadores",
       "cameras": "Cámaras",

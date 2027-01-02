@@ -7,6 +7,7 @@ import { useAuthStore } from '../stores/authStore';
 import { isDemoMode } from '@/demo/mode';
 import { WITH_ALERTS } from '@/lib/api/alertLists';
 import { ONE_CONTROLLER, WITH_A_CONTROLLER, WITH_DEVICES, WITH_GATEWAYS } from '@/lib/api/deviceLists';
+import { checkForUpdate, checkServer, serverAnswered, useServerReach } from '@/lib/serverReach';
 import { refreshAfterPbxSync } from '@/pages/voip/refreshAfterPbxSync';
 
 type ConnectionStatus = 'connecting' | 'online' | 'offline';
@@ -50,6 +51,18 @@ const DEFAULT_SUBSCRIPTIONS = [
   'pbx.*', 'camera.*', 'nvr.*', 'vpn.*',
   'network.*', 'gateway.*', 'fabric.*', 'backup.*', 'overlay.*', 'omada.*',
 ];
+
+/** Events name a list again and again on a busy network. It is read at most once in this time. */
+const LIST_REST_MS = 5_000;
+
+/** What happened while the line was down was told to nobody. All that is on screen is read again, at most once in this time. */
+const CATCH_UP_REST_MS = 30_000;
+
+/** After the server was away the last read can have failed as a whole, so the next one waits only this long. */
+const RETURN_REST_MS = 5_000;
+
+/** The line opens within this time after the server is back, or it is kept away by something in between. */
+const LINE_OPENS_WITHIN_MS = 3_000;
 
 const DEFAULT_OPTIONS = {
   enabled: true,
@@ -108,11 +121,32 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
   // The lists the messages of this batch make out of date, each once. A controller sync reports every device it saw
   // (device.updated), and each of those messages used to start its own new read of the lists on screen.
   const outOfDateRef = useRef(new Map<string, readonly unknown[]>());
+  const readAgainAtRef = useRef(new Map<string, number>());
+
+  // Set while the line is down: events are missed. The app-wide line reads the screen again when it is back.
+  const missedRef = useRef(false);
+  const caughtUpAtRef = useRef(0);
+  const catchUpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const catchUp = useCallback(() => {
+    if (!missedRef.current || opts.dispatchWindowEvents === false) return;
+    if (catchUpTimerRef.current) clearTimeout(catchUpTimerRef.current);
+    // Nothing to read from. The return of the server starts it again.
+    if (useServerReach.getState().awaySince !== null) return;
+    const wait = caughtUpAtRef.current + CATCH_UP_REST_MS - Date.now();
+    if (wait > 0) {
+      catchUpTimerRef.current = setTimeout(catchUp, wait);
+      return;
+    }
+    catchUpTimerRef.current = null;
+    // Read without a line: until it opens, events are still missed.
+    missedRef.current = wsRef.current?.readyState !== WebSocket.OPEN;
+    caughtUpAtRef.current = Date.now();
+    void queryClient.invalidateQueries();
+    void checkForUpdate();
+  }, [queryClient, opts.dispatchWindowEvents]);
 
   // Process batched messages
   const processBatch = useCallback(() => {
-    if (batchRef.current.size === 0) return;
-
     const messages = Array.from(batchRef.current);
     batchRef.current.clear();
 
@@ -124,9 +158,15 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         console.error('Failed to parse WebSocket message:', e);
       }
     });
-    const keys = Array.from(outOfDateRef.current.values());
-    outOfDateRef.current.clear();
-    keys.forEach((queryKey) => void queryClient.invalidateQueries({ queryKey }));
+    // A list waits for a later turn while it was read a moment ago, and while a read of it is still running: a new one
+    // would throw that away, and with events arriving all the time a slow list would never get to the page.
+    const now = Date.now();
+    outOfDateRef.current.forEach((queryKey, key) => {
+      if (now - (readAgainAtRef.current.get(key) ?? 0) < LIST_REST_MS || queryClient.isFetching({ queryKey }) > 0) return;
+      outOfDateRef.current.delete(key);
+      readAgainAtRef.current.set(key, now);
+      void queryClient.invalidateQueries({ queryKey });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -308,6 +348,25 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryClient, opts.onMessage]);
 
+  // One heartbeat, also when the tab comes back to the front: a computer that slept has a dead line it does not know of.
+  const beat = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    const silent = Date.now() - lastActivityRef.current;
+    // Half-open detection: the server answers our ping with 'pong' and
+    // pushes events, so ANY inbound frame stamps lastActivity. If we've
+    // heard NOTHING for >2.5 heartbeats, the socket is silently dead
+    // (laptop sleep, NAT/conntrack idle-drop, WAN flap) while readyState
+    // still says OPEN, close it so onclose fires and we reconnect, instead
+    // of flapping 'online' on a zombie that never delivers.
+    if (silent > opts.heartbeatInterval * 2.5) {
+      wsRef.current.close();
+      return;
+    }
+    // The last ping had no answer.
+    if (silent > opts.heartbeatInterval * 1.5) void checkServer();
+    wsRef.current.send(JSON.stringify({ type: 'ping' }));
+  }, [opts.heartbeatInterval]);
+
   // Start heartbeat
   const startHeartbeat = useCallback(() => {
     if (heartbeatTimerRef.current) {
@@ -315,22 +374,8 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     }
 
     lastActivityRef.current = Date.now();
-    heartbeatTimerRef.current = setInterval(() => {
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        // Half-open detection: the server answers our ping with 'pong' and
-        // pushes events, so ANY inbound frame stamps lastActivity. If we've
-        // heard NOTHING for >2.5 heartbeats, the socket is silently dead
-        // (laptop sleep, NAT/conntrack idle-drop, WAN flap) while readyState
-        // still says OPEN, close it so onclose fires and we reconnect, instead
-        // of flapping 'online' on a zombie that never delivers.
-        if (Date.now() - lastActivityRef.current > opts.heartbeatInterval * 2.5) {
-          wsRef.current.close();
-          return;
-        }
-        wsRef.current.send(JSON.stringify({ type: 'ping' }));
-      }
-    }, opts.heartbeatInterval);
-  }, [opts.heartbeatInterval]);
+    heartbeatTimerRef.current = setInterval(beat, opts.heartbeatInterval);
+  }, [opts.heartbeatInterval, beat]);
 
   // Connect to WebSocket
   const connect = useCallback(() => {
@@ -357,6 +402,8 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
 
       ws.onopen = () => {
         updateStatus('online');
+        serverAnswered();
+        catchUp();
         // Do NOT reset backoff here: the server accept()s the socket BEFORE it
         // verifies auth, so a doomed (expired-cookie) connection fires onopen
         // then 1008-closes ~10s later. Resetting now lets that accept→close
@@ -405,6 +452,8 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         }
         updateStatus('offline');
         cleanup();
+        missedRef.current = true;
+        void checkServer();
 
         // Attempt reconnection with exponential backoff
         if (reconnectCountRef.current < opts.reconnectAttempts) {
@@ -445,7 +494,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
       updateStatus('offline');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opts.url, opts.reconnectAttempts, opts.reconnectInterval, opts.batchInterval, startHeartbeat, processBatch, updateStatus]);
+  }, [opts.url, opts.reconnectAttempts, opts.reconnectInterval, opts.batchInterval, startHeartbeat, processBatch, updateStatus, catchUp]);
 
   // Cleanup function
   const cleanup = useCallback(() => {
@@ -471,10 +520,52 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
       reconnectTimerRef.current = null;
     }
     if (wsRef.current) {
+      // Closed on purpose: it must not connect again by itself. Each visit to a page with a line of its own left one more.
+      wsRef.current.onclose = null;
       wsRef.current.close();
       wsRef.current = null;
+      updateStatus('offline');
     }
-  }, [cleanup]);
+  }, [cleanup, updateStatus]);
+
+  /** Connects without the waiting time that has grown with every try. */
+  const reconnectNow = useCallback(() => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+    reconnectCountRef.current = 0;
+    if (wsRef.current) {
+      // A try that still hangs must not start one more when it ends.
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+    }
+    missedRef.current = true;
+    connect();
+    if (catchUpTimerRef.current) clearTimeout(catchUpTimerRef.current);
+    catchUpTimerRef.current = setTimeout(catchUp, LINE_OPENS_WITHIN_MS);
+  }, [connect, catchUp]);
+
+  useEffect(() => {
+    if (isDemoMode || !opts.enabled) return;
+    const stopReach = useServerReach.subscribe((now, before) => {
+      if (now.returns === before.returns) return;
+      caughtUpAtRef.current = Math.min(caughtUpAtRef.current, Date.now() - CATCH_UP_REST_MS + RETURN_REST_MS);
+      reconnectNow();
+    });
+    const onFront = () => {
+      if (document.hidden) return;
+      if (wsRef.current?.readyState === WebSocket.OPEN) beat();
+      else if (reconnectTimerRef.current) reconnectNow();
+    };
+    document.addEventListener('visibilitychange', onFront);
+    window.addEventListener('online', onFront);
+    return () => {
+      stopReach();
+      document.removeEventListener('visibilitychange', onFront);
+      window.removeEventListener('online', onFront);
+      if (catchUpTimerRef.current) clearTimeout(catchUpTimerRef.current);
+    };
+  }, [opts.enabled, reconnectNow, beat]);
 
   // Send message
   //

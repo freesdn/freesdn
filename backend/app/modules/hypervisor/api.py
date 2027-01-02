@@ -13,12 +13,9 @@ Mounted at /api/v1/hypervisor/.
 from __future__ import annotations
 
 import asyncio
-import errno
 import logging
 import re
-import tempfile
-from contextlib import aclosing
-from typing import Any, BinaryIO, Literal, cast
+from typing import Literal
 from uuid import UUID
 
 from fastapi import (
@@ -31,13 +28,9 @@ from fastapi import (
     Request,
     status,
 )
-from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, ValidationError
-from python_multipart.multipart import parse_options_header
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.datastructures import FormData, UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.adapters.base import AdapterResult, validate_host
 from app.adapters.exceptions import AdapterError
@@ -50,6 +43,7 @@ from app.core.dependencies import (
 )
 from app.core.redaction import redact_secrets
 from app.core.tenancy import tenant_filter
+from app.core.upload_form import file_and_fields, json_schema, large_json, read_upload_form
 from app.core.url_secrets import reply_text
 from app.models.core import Controller, Site, User
 from app.modules.hypervisor.schemas import (
@@ -2180,65 +2174,6 @@ async def get_container_rrd(
 STORAGE_UPLOAD_MAX_BYTES = 4 * 1024**3
 
 
-class _UploadVolumeParser(MultiPartParser):
-    """Starlette's multipart parser, writing a file part to ``directory``.
-
-    Starlette spools a file part to the temp directory, which in the API container is
-    a tmpfs counted against its memory limit, so a large ISO ran it out of memory
-    before the upload service copied it to the upload volume. The part's file is
-    swapped for one on the volume as the part starts, before anything is written."""
-
-    def __init__(self, *args: Any, directory: str, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._directory = directory
-        self._created: list[BinaryIO] = []
-
-    def on_headers_finished(self) -> None:
-        super().on_headers_finished()
-        upload = self._current_part.file
-        if upload is not None:
-            spooled = upload.file
-            upload.file = cast(
-                BinaryIO, tempfile.NamedTemporaryFile(dir=self._directory, prefix="incoming-form-")
-            )
-            self._created.append(upload.file)
-            self._files_to_close_on_error[-1] = upload.file  # type: ignore[call-overload]
-            spooled.close()
-
-    def discard(self) -> None:
-        """Close, and so remove, every file this parser made."""
-        for file in self._created:
-            try:
-                file.close()
-            except OSError:
-                logger.warning("could not remove an unfinished upload file", exc_info=True)
-
-
-async def _read_upload_form(request: Request, directory: str) -> FormData:
-    """The request's form, its file written to ``directory``; an empty form for a body
-    that is not multipart (every field is then reported missing)."""
-    content_type, _ = parse_options_header(request.headers.get("Content-Type"))
-    if content_type != b"multipart/form-data":
-        return FormData()
-    parser: _UploadVolumeParser | None = None
-    try:
-        async with aclosing(request.stream()) as stream:
-            parser = _UploadVolumeParser(
-                request.headers, stream, max_files=1, max_fields=8, directory=directory
-            )
-            return await parser.parse()
-    except BaseException as exc:
-        # A form not read to its end (a dropped client, a cancelled request, a full
-        # volume) leaves no file behind on the volume.
-        if parser is not None:
-            parser.discard()
-        if isinstance(exc, MultiPartException):
-            raise HTTPException(400, detail=reply_text(exc.message)) from None
-        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
-            raise HTTPException(507, detail="Insufficient local upload capacity") from None
-        raise
-
-
 class _StorageUploadFields(BaseModel):
     """The upload's form fields besides the file."""
 
@@ -2327,35 +2262,9 @@ async def upload_to_storage(
     if hold is None:
         raise HTTPException(507, detail="Insufficient local upload capacity")
     try:
-        form = await _read_upload_form(request, str(root))
+        form = await read_upload_form(request, str(root))
         try:
-            file = form.get("file")
-            errors: list[dict[str, Any]] = []
-            # A field sent twice took its last value unseen, and a file part sent as text
-            # was reported missing: each is refused for what it is.
-            for name in sorted({key for key, _ in form.multi_items()}):
-                if len(form.getlist(name)) > 1:
-                    errors.append(
-                        {"type": "duplicate", "loc": ("body", name), "msg": "Field sent twice"}
-                    )
-            if file is None:
-                errors.append({"type": "missing", "loc": ("body", "file"), "msg": "Field required"})
-            elif not isinstance(file, UploadFile):
-                errors.append(
-                    {
-                        "type": "file_type",
-                        "loc": ("body", "file"),
-                        "msg": "Expected a file, got text",
-                    }
-                )
-            try:
-                fields = _StorageUploadFields.model_validate(
-                    {k: v for k, v in form.items() if k != "file"}
-                )
-            except ValidationError as exc:
-                errors += [{**e, "loc": ("body", *e["loc"])} for e in exc.errors(include_url=False)]
-            if errors or not isinstance(file, UploadFile):
-                raise RequestValidationError(errors)
+            file, fields = file_and_fields(form, _StorageUploadFields)
             if not file.filename or len(file.filename) > 255:
                 raise HTTPException(400, detail="A filename of 1 to 255 characters is required")
             body = StorageOperationRequest(
@@ -2974,14 +2883,17 @@ async def agent_file_read(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+_may_write_a_file = require_min_role("site_admin")
+
+
 @router.post(
     "/controllers/{controller_id}/nodes/{node}/qemu/{vmid}/agent/file-write",
     response_model=None,
     summary="Write a file inside VM via guest agent",
+    openapi_extra=json_schema(AgentFileWriteRequest),
 )
 async def agent_file_write(
     controller_id: UUID,
-    body: AgentFileWriteRequest,
     node: str = Path(..., min_length=1, max_length=63, pattern=r"^[a-zA-Z0-9._-]+$"),
     vmid: int = Path(..., ge=100, le=999999999),
     confirmed: bool = Query(
@@ -2991,7 +2903,8 @@ async def agent_file_write(
         "refused while read-only mode is on.",
     ),
     session: AsyncSession = Depends(get_db),
-    current_user=Depends(require_min_role("site_admin")),
+    current_user=Depends(_may_write_a_file),
+    body: AgentFileWriteRequest = Depends(large_json(_may_write_a_file, AgentFileWriteRequest)),
 ):
     ctrl = await _get_controller(controller_id, session, current_user)
     try:

@@ -60,7 +60,7 @@ async def _execute_distribution(
 ) -> dict[str, Any]:
     from sqlalchemy import select
 
-    from app.models.staging import AdapterChangeGroup
+    from app.models.staging import AdapterChangeGroup, AdapterPendingChange
     from app.modules.gateway.services.canonical_service import CanonicalService
     from app.modules.gateway.services.distribution_service import (
         DistributionError,
@@ -81,11 +81,21 @@ async def _execute_distribution(
             ).first()
             if earlier is not None:
                 # A redelivery or a retry of a run that already reached the devices:
-                # report that run, and record no new distribution.
+                # report that run, and record no new distribution. Its group is "finished"
+                # too when nothing of it was applied.
+                not_applied = await session.scalar(
+                    select(AdapterPendingChange.id)
+                    .where(
+                        AdapterPendingChange.group_id == earlier.id,
+                        AdapterPendingChange.status != "applied",
+                    )
+                    .limit(1)
+                )
                 return {
                     "status": "already_ran",
                     "change_group_id": str(earlier.id),
                     "phase": earlier.phase,
+                    "all_applied": earlier.phase == "finished" and not_applied is None,
                 }
         canon = CanonicalService(session)
         roles = RoleMapService(session)
@@ -130,6 +140,23 @@ async def _execute_distribution(
         }
 
 
+async def _reopen_drift_event(event_id: str) -> None:
+    from app.modules.gateway.services.drift_service import DriftService
+
+    async with AsyncSessionLocal() as session:
+        await DriftService(session).reopen_event(UUID(event_id))
+        await session.commit()
+
+
+def _nothing_put_back(event_id: str) -> None:
+    """The run a drift event asked for did not end well, so the event is open again. What
+    goes wrong here changes nothing about the run: the next check finds the drift again."""
+    try:
+        asyncio.run(_reopen_drift_event(event_id))
+    except Exception:
+        logger.exception("drift event %s could not be opened again", event_id)
+
+
 async def _cleanup_locks() -> dict[str, Any]:
     from app.modules.gateway.services.distribution_service import DistributionService
 
@@ -160,17 +187,32 @@ async def _cleanup_locks() -> dict[str, Any]:
     time_limit=660,
 )
 def execute_distribution(
-    self, vlan_id: str, site_id: str, triggered_by: str, confirmed: bool = False
+    self,
+    vlan_id: str,
+    site_id: str,
+    triggered_by: str,
+    confirmed: bool = False,
+    drift_event_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute a VLAN distribution asynchronously. ``confirmed``: the operator's answer
-    where it may cut FreeSDN off from a router."""
+    where it may cut FreeSDN off from a router. ``drift_event_id``: the drift event whose
+    "reapply" asked for it, opened again when the run does not end well."""
     task_id = getattr(self.request, "id", None)
     key = f"gateway.execute_distribution:{task_id}" if task_id else None
     try:
-        return asyncio.run(_execute_distribution(vlan_id, site_id, triggered_by, key, confirmed))
+        ended = asyncio.run(_execute_distribution(vlan_id, site_id, triggered_by, key, confirmed))
     except Exception as exc:
         logger.exception("execute_distribution failed")
+        if drift_event_id and self.request.retries >= self.max_retries:
+            _nothing_put_back(drift_event_id)
         self.retry(exc=exc, countdown=60)
+    # A run beside this one that made the change group first tells of itself: no "all_applied".
+    ran = ended.get("status") == "completed" or (
+        ended.get("status") == "already_ran" and ended.get("all_applied") is not False
+    )
+    if drift_event_id and not ran:
+        _nothing_put_back(drift_event_id)
+    return ended
 
 
 @celery_app.task(

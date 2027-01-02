@@ -284,7 +284,7 @@
     "status": {
       "online": "在线",
       "offline": "离线",
-      "blocked": "已屏蔽"
+      "blocked": "已阻止"
     },
     "columns": {
       "client": "客户端",
@@ -330,8 +330,8 @@
       "export": "导出",
       "viewDetails": "查看详情",
       "menuFor": "{{name}} 的操作",
-      "block": "屏蔽",
-      "unblock": "取消屏蔽",
+      "block": "阻止",
+      "unblock": "解除阻止",
       "delete": "删除",
       "cancel": "取消"
     },
@@ -348,17 +348,17 @@
       }
     },
     "dialog": {
-      "unblockTitle": "取消屏蔽客户端？",
-      "blockTitle": "屏蔽客户端？",
+      "unblockTitle": "解除阻止客户端？",
+      "blockTitle": "阻止客户端？",
       "unblockDescription": "允许“{{name}}”重新连接到网络。",
       "blockDescription": "禁止“{{name}}”访问网络。该客户端将立即断开连接。",
       "processing": "处理中…"
     },
     "bulk": {
-      "blockTitle_one": "要屏蔽 {{count}} 个客户端吗？",
-      "blockTitle_other": "要屏蔽 {{count}} 个客户端吗？",
-      "blockDescription": "控制器会立即断开每个客户端，在取消屏蔽之前它们无法重新连接。",
-      "blockConfirm": "屏蔽客户端"
+      "blockTitle_one": "要阻止 {{count}} 个客户端吗？",
+      "blockTitle_other": "要阻止 {{count}} 个客户端吗？",
+      "blockDescription": "控制器会立即断开每个客户端，在解除阻止之前它们无法重新连接。",
+      "blockConfirm": "阻止客户端"
     },
     "partial": "列表仅包含 {{total}} 个客户端中的前 {{shown}} 个。在线、无线和有线数量仅统计这些客户端。"
   },
@@ -419,7 +419,7 @@
       "wired": "有线",
       "percentWireless": "{{percent}}% 无线",
       "percentWired": "{{percent}}% 有线",
-      "blockedClients": "已屏蔽的客户端"
+      "blockedClients": "已阻止的客户端"
     },
     "health": {
       "title": "网络健康状况",

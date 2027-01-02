@@ -309,7 +309,7 @@ async def test_every_config_write_is_dual_gated(method, args):
     """Every FreePBX write adapter method refuses in read-only mode without
     force. Config writes are also refused WITH force outside a staged apply
     (26.12.0) and pass the gate inside one (failing later on transport). Live
-    queue-member state too (owner, 2026-12-12: it used to pass with force alone).
+    queue-member state too (decided 2026-12-12: it used to pass with force alone).
     Locks in the gating across all 6 features."""
     adapter = FreePBXAdapter(
         host="pbx.example.test", username="admin", password="x", read_only=True

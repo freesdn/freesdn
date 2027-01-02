@@ -3,7 +3,7 @@
 """OPNsense write pre-flight safety: risk classification, the catastrophic-op
 confirmation gate, and the central ``opnsense.*``-scoped enforcement helper.
 
-Owner rule (production firewall): system ops + ALL deletes are blocked unless
+Project rule (production firewall): system ops + ALL deletes are blocked unless
 the staged change carries ``confirmed=true``; service stop/restart + IDS
 disable/disconnect/alert-drop warn but proceed.
 """

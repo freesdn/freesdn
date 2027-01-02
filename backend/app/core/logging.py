@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.config import settings
+from app.core.redaction import without_sent_secrets
 
 # Context variables for request correlation
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
@@ -88,12 +89,13 @@ _SECRET_VALUE_PATTERNS = (
 
 
 def _without_refused_header(text: str) -> str:
-    """``text`` without a header value that the HTTP library quotes in it.
+    """``text`` without a header value that the HTTP library quotes in it, and without a
+    secret of the change that is applied now.
 
     For one text at a time, before it is part of a JSON line: there its quotes are escaped,
     and the next one that looks like its end is in another field.
     """
-    return _REFUSED_HEADER_RE.sub(rf"\1{_REDACTED}", text)
+    return _REFUSED_HEADER_RE.sub(rf"\1{_REDACTED}", without_sent_secrets(text))
 
 
 def _redact_message(msg: str) -> str:

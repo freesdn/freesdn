@@ -9,6 +9,10 @@ the server.
 
 from __future__ import annotations
 
+import asyncio
+import os
+import threading
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -168,10 +172,86 @@ async def test_an_upload_needs_its_fields_and_shows_no_folder(page) -> None:
     assert made.status_code == 201, made.text
     [stored] = page.folder.iterdir()
     assert made.json()["file_path"] == stored.name
+    # The file itself is kept, with its size and its checksum (E1911).
+    assert stored.read_bytes() == b"bytes"
+    assert made.json()["file_size_bytes"] == 5
+    assert made.json()["checksum_sha256"] == sha256(b"bytes").hexdigest()
     assert str(page.folder) not in (await page.client.get("/firmware/")).text
     # The record keeps the whole path: with it the file is found, and deleted.
     assert (await page.client.delete(f"/firmware/{made.json()['id']}")).status_code == 204
     assert list(page.folder.iterdir()) == []
+
+
+async def test_an_entry_that_is_not_made_leaves_no_file(page, monkeypatch) -> None:
+    """E1917: up to 500 MB that no entry names and nothing ever removes."""
+    save, asked = page.db.commit, []
+
+    async def commit() -> None:
+        asked.append(len(list(page.folder.iterdir())))
+        if len(asked) == 2:
+            raise RuntimeError("the database is gone")
+        await save()
+
+    monkeypatch.setattr(page.db, "commit", commit)
+    file = {"file": ("ccr.npk", b"bytes")}
+    answer = await page.client.post("/firmware/upload", params=IMAGE, files=file)
+    assert (answer.status_code, asked) == (500, [0, 1]), answer.text
+    assert list(page.folder.iterdir()) == []
+
+
+async def _entries(page) -> list[str]:
+    return list((await page.db.scalars(select(FirmwareImage.file_path))).all())
+
+
+async def test_an_entry_whose_saving_got_no_answer_keeps_its_file(page, monkeypatch) -> None:
+    """E1926: the database had stored it. The entry then named a file that was gone."""
+    save, asked = page.db.commit, []
+
+    async def commit() -> None:
+        asked.append(await save())
+        if len(asked) == 2:
+            raise ConnectionError("no answer")
+
+    monkeypatch.setattr(page.db, "commit", commit)
+    file = {"file": ("ccr.npk", b"bytes")}
+    answer = await page.client.post("/firmware/upload", params=IMAGE, files=file)
+    assert answer.status_code == 500, answer.text
+    assert [str(path) for path in page.folder.iterdir()] == await _entries(page) != []
+
+
+@pytest.mark.parametrize("during", ["the check of the file", "the saving"])
+async def test_an_upload_that_is_broken_off_is_finished(page, monkeypatch, during: str) -> None:
+    """E1926: else an entry stays without its file, or 500 MB without an entry."""
+    there, on = asyncio.Event(), threading.Event()
+    loop, save, sync = asyncio.get_running_loop(), page.db.commit, os.fsync
+
+    def reach() -> None:
+        loop.call_soon_threadsafe(there.set)
+        assert on.wait(20)
+
+    async def commit() -> None:
+        await save()
+        await asyncio.to_thread(reach)
+
+    if during == "the saving":
+        monkeypatch.setattr(page.db, "commit", commit)
+    else:
+        monkeypatch.setattr(os, "fsync", lambda file: (sync(file), reach()))
+    received = page.folder / "incoming-form-x"
+    received.write_bytes(b"bytes")
+    work = asyncio.create_task(
+        firmware_service.PersistentFirmwareService.upload_firmware(
+            page.db, received, "ccr.npk", organization_id=page.org_id, **IMAGE
+        )
+    )
+    await asyncio.wait_for(there.wait(), 10)
+    work.cancel()
+    await asyncio.sleep(0.1)
+    on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+    await asyncio.sleep(0.2)
+    assert [str(path) for path in page.folder.iterdir()] == await _entries(page) != []
 
 
 async def test_an_old_entry_is_read_and_edited(page) -> None:
@@ -216,6 +296,11 @@ async def test_a_schedule_refuses_what_no_run_can_use(page) -> None:
         ({"batch_size": -5}, 422),
         ({"max_concurrent": 0}, 422),
         ({"delay_between_batches": -1}, 422),
+        ({"timezone": "Mars/Base"}, 422),
+        ({"time_of_day": "25:00"}, 422),
+        ({"time_of_day": "at night"}, 422),
+        ({"day_of_week": 7}, 422),
+        ({"day_of_month": 32}, 422),
         ({"site_id": str(page.sites[2])}, 404),
         ({"device_ids": [str(page.devices[2])]}, 404),
         ({"device_ids": [str(page.devices[1])]}, 404),
@@ -226,6 +311,12 @@ async def test_a_schedule_refuses_what_no_run_can_use(page) -> None:
         "/firmware/schedules", json={"name": "New", "site_id": str(page.sites[2])}
     )
     assert (new.status_code, _said(new)) == (404, "Site not found")
+
+    timed = {"timezone": " Europe/Berlin ", "time_of_day": "2:30:00", "day_of_month": 31}
+    saved = await page.client.put(url, json=timed)
+    assert saved.status_code == 200, saved.text
+    kept = {k: saved.json()[k] for k in timed}
+    assert kept == {"timezone": "Europe/Berlin", "time_of_day": "02:30", "day_of_month": 31}
 
     # Another site, and none of the devices of the old one (E1736).
     moved = {"site_id": str(page.sites[1]), "device_ids": []}

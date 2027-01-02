@@ -4,9 +4,11 @@
 import type { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/stores/authStore', () => ({ useAuthStore: { setState: vi.fn() } }));
+vi.mock('@/stores/authStore', () => ({
+  useAuthStore: { setState: vi.fn(), getState: () => ({ user: null }) }, sessionIsOver: vi.fn(),
+}));
 vi.mock('@/demo/mode', () => ({ isDemoMode: false }));
-vi.mock('@/lib/queryClient', () => ({ queryClient: { clear: vi.fn() } }));
+vi.mock('@/lib/queryClient', () => ({ forgetPerson: vi.fn() }));
 
 let api: AxiosInstance;
 let library: typeof import('axios');
@@ -15,6 +17,7 @@ const once = { _freesdnVaultNoReplay: true } as AxiosRequestConfig & { _freesdnV
 
 beforeEach(async () => {
   vi.resetModules();
+  document.cookie = 'freesdn_csrf=of-this-session; path=/'; // without it there is no session, and nothing to renew
   library = await import('axios');
   api = (await import('../client')).api;
   reject401 = config => Promise.reject(new library.AxiosError('synthetic refusal', 'ERR_BAD_REQUEST', config, undefined,

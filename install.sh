@@ -210,11 +210,21 @@ if [[ "$SHORT_OF" == *"one compiler at a time"* ]]; then BUILD+=(--build-arg "GO
 # without a word (E1827). The note says in which run of this machine the build began.
 BUILDING="$SCRIPT_DIR/$ENV_NAME.building"
 BOOT="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
-if [[ -s "$BUILDING" && "$(cat "$BUILDING")" != "$BOOT" ]]; then
+# A note of any tier counts: they build the same images from one cache. Below its first line
+# stand the env files whose images were all built from the start since then (E1832).
+broken_off() {
+    [[ -s "$1" && "$(head -n 1 "$1")" != "$BOOT" ]] && ! grep -qxF -- "$ENV_NAME" "$1"
+}
+BROKEN=()
+for note in "$SCRIPT_DIR"/.env.*.building; do
+    if broken_off "$note"; then BROKEN+=("$note"); fi
+done
+if [[ ${#BROKEN[@]} -gt 0 ]]; then
     warn "This machine was restarted before the last build of the images had ended. What Docker"
     warn "kept of that build may be damaged, so all images are built from the start: this takes longer"
     BUILD+=(--no-cache)
-elif [[ -n "$BOOT" ]]; then
+fi
+if [[ -n "$BOOT" ]] && ! broken_off "$BUILDING"; then
     printf '%s\n' "$BOOT" > "$BUILDING" && sync "$BUILDING" 2>/dev/null || true
 fi
 if [[ "$SHORT_OF" == *"one image after another"* ]]; then
@@ -229,7 +239,21 @@ else
 fi
 # The images are on the disk before the note goes and the stack starts. A network drive that
 # does not answer must not hold this up: then the note stays.
-if [[ -e "$BUILDING" ]] && timeout 300 sync; then rm -f "$BUILDING"; fi
+if [[ -e "$BUILDING" ]]; then
+    # Nothing ends a sync that hangs on such a drive, no signal either: it is left behind.
+    sync > /dev/null 2>&1 &
+    SYNC=$!
+    for _ in {1..1500}; do  # 5 minutes
+        kill -0 "$SYNC" 2>/dev/null || break
+        sleep 0.2
+    done
+    if ! kill -0 "$SYNC" 2>/dev/null && wait "$SYNC"; then
+        rm -f "$BUILDING"
+        for note in ${BROKEN[@]+"${BROKEN[@]}"}; do  # of another tier: its own images stay to do
+            if [[ -e "$note" ]]; then printf '%s\n' "$ENV_NAME" >> "$note" || true; fi
+        done
+    fi
+fi
 ok "Images built"
 
 if ! $START; then
@@ -249,6 +273,15 @@ show_state() {
 hdr "Starting stack ($([[ $DEV == true ]] && echo dev || echo "$TIER" tier))"
 info "An upgrade changes the databases first; with much data that takes a while"
 python3 "$SCRIPT_DIR/scripts/install_config.py" "${FILE_ARGS[@]}" --remember
+# A start that was broken off while it replaced containers leaves the new one of a service, never
+# started, under a temporary name ("<12 characters>_freesdn-pro-api-1"). The next start ended on
+# it, or left that service down without a word (E1851). Without it Compose makes a new one.
+for id in $(docker compose "${COMPOSE_ARGS[@]}" ps --all --quiet --status created 2>/dev/null || true); do
+    if [[ "$(docker inspect -f '{{.Name}}' "$id" 2>/dev/null || true)" =~ ^/[0-9a-f]{12}_ ]]; then
+        info "An earlier start was broken off: the container it did not finish is made again"
+        docker rm "$id" > /dev/null || true
+    fi
+done
 if ! docker compose "${COMPOSE_ARGS[@]}" up -d; then
     show_state
     err "The stack did not start. Docker's message is above the list of containers."

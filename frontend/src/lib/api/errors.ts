@@ -77,6 +77,8 @@ export interface ApiErrorInfo {
    * (``HTTPException(detail={...})``), e.g. ``{ message, task_id }``. Null otherwise.
    */
   detail: Record<string, unknown> | null;
+  /** A change that left, and no answer of the API to it: it may have been made. `message` says so. */
+  unanswered: boolean;
 }
 
 type Dict = Record<string, unknown>;
@@ -249,6 +251,38 @@ const defaultFallback = () => translate('api.generic', 'An error occurred');
 const looksLikeRequestError = (err: Dict): boolean =>
   err.isAxiosError === true || 'request' in err || 'config' in err;
 
+/** Signing in and out, and a link for a new password: asked once more, nothing is there twice. */
+const SIGN_IN = /^\/?auth\/(?:login|logout|refresh|password\/reset-request|sso\/(?:oidc|saml|ldap))(?:\/|\?|$)/;
+/** Sent as POST for the room that a body has: they only read, or try something out. */
+const ONLY_READS = /(?:\/(?:export|query|validate|search|search-cross-site|match-drivers|fingerprint|probe-remote-sites|ping|traceroute|dns-lookup|file-read|test|test-connection|test-credentials)|\/compatibility\/check)(?:\?|$)/;
+
+/** A preview says so in its address or in its body, which is text by now. */
+function isPreview(config: Record<string, unknown>): boolean {
+  if (isDict(config.params) && config.params.dry_run === true) return true;
+  return isDict(config.data) ? config.data.dry_run === true : typeof config.data === 'string' && /"dry_run":\s*true\b/.test(config.data);
+}
+
+/**
+ * A change that left and got no answer: the server may have made it before the line broke. "Try again" made a second
+ * entry then.
+ */
+function mayBeDone(error: Record<string, unknown>): boolean {
+  const config = isDict(error.config) ? error.config : null;
+  const method = nonEmptyString(config?.method);
+  if (!config || !method || /^(get|head|options)$/i.test(method)) return false;
+  const url = nonEmptyString(config.url) ?? '';
+  return !SIGN_IN.test(url) && !(/^post$/i.test(method) && ONLY_READS.test(url)) && !isPreview(config);
+}
+
+/**
+ * The web server in front, or Cloudflare before it, speaks in place of the API: it stopped in the middle, or took too
+ * long. The API's own 502 and 504 come as JSON and say what the device did.
+ */
+const CUT_OFF = [502, 504, 520, 524];
+
+const unanswered = () =>
+  translate('api.unanswered', 'The FreeSDN server did not answer. The change may have been made: look before you try again.');
+
 /**
  * Read any thrown value into an {@link ApiErrorInfo}.
  *
@@ -268,6 +302,7 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
     requestId: null,
     retryAfter: null,
     detail: null,
+    unanswered: false,
   };
   const fallbackMessage = () => nonEmptyString(fallback) ?? defaultFallback();
 
@@ -297,16 +332,22 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
       (code !== null && looksLikeRequestError(error) && /timeout/i.test(ownMessage ?? ''))
     ) {
       info.kind = 'timeout';
-      info.message = translate('api.timeout', 'The server took too long to respond. Try again.');
+      info.unanswered = mayBeDone(error);
+      info.message = info.unanswered
+        ? unanswered()
+        : translate('api.timeout', 'The server took too long to respond. Try again.');
     } else if (code === 'ERR_NETWORK' || (error.isAxiosError === true && !ownMessage)) {
       info.kind = 'network';
+      info.unanswered = mayBeDone(error);
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       info.message = offline
         ? translate('networkOffline', 'You appear to be offline. Please check your connection.')
-        : translate(
-            'api.unreachable',
-            'Could not reach the FreeSDN server. Check your connection and try again.',
-          );
+        : info.unanswered
+          ? unanswered()
+          : translate(
+              'api.unreachable',
+              'Could not reach the FreeSDN server. Check your connection and try again.',
+            );
     } else {
       // A thrown Error (or an error-like object): its own message is the best
       // we have.
@@ -356,6 +397,13 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
     message = text;
   }
 
+  // Before the fallback: "Could not save" says that it was not made.
+  if (status !== null && CUT_OFF.includes(status) && (!message || !data) && mayBeDone(error)) {
+    info.unanswered = true;
+    info.message = unanswered();
+    return info;
+  }
+
   if (!message) {
     message =
       nonEmptyString(fallback) ??
@@ -377,12 +425,13 @@ export function parseApiError(error: unknown, fallback?: string): ApiErrorInfo {
 
 /**
  * True when a sign-in check failed without the server saying no: no answer, too many requests, a proxy or a server
- * that restarts. The session may still be good then; only an answer such as 401 ends it.
+ * that restarts, or a check that this page stopped itself. The session may still be good then; only an answer such as
+ * 401 ends it.
  */
 export function isSessionUnknown(error: unknown): boolean {
   const { kind, status } = parseApiError(error);
   if (kind === 'http') return status !== null && (status === 408 || status === 429 || status >= 500);
-  return kind === 'network' || kind === 'timeout';
+  return kind === 'network' || kind === 'timeout' || kind === 'cancelled';
 }
 
 /**

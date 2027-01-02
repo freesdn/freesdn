@@ -26,6 +26,7 @@ from app.services.backup_contributors.restore_helpers import (
     dropping,
     with_kept_logins,
 )
+from app.services.backup_contributors.row_order import REFERRED_TO, lock_in_order
 
 
 class ConfigImportError(ValueError):
@@ -350,6 +351,8 @@ async def plan_config_import(
     plan = ConfigImportPlan()
     cache: dict[tuple[Any, UUID], Any] = {}
     without_login = dropping(controller_secret_fields)
+    if not dry_run:
+        await lock_in_order(session, data, organization_id)
 
     async def load(model: Any, identifier: UUID) -> Any:
         key = (model, identifier)
@@ -360,7 +363,7 @@ async def plan_config_import(
                 .execution_options(populate_existing=True)
             )
             if not dry_run:
-                query = query.with_for_update()
+                query = query.with_for_update(key_share=model in REFERRED_TO)
             cache[key] = (await session.execute(query)).scalars().first()
         return cache[key]
 
@@ -552,10 +555,11 @@ async def plan_config_import(
                 query = (
                     select(Device)
                     .where(Device.controller_id == row.identifier, Device.deleted_at.is_(None))
+                    .order_by(Device.id)
                     .execution_options(populate_existing=True)
                 )
                 if not dry_run:
-                    query = query.with_for_update()
+                    query = query.with_for_update(key_share=True)
                 for device in (await session.execute(query)).scalars().all():
                     pending = plan.rows.get((Device, device.id))
                     if pending is not None and pending.value("controller_id") != row.identifier:

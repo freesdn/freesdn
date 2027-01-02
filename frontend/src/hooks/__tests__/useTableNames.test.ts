@@ -17,6 +17,13 @@ const nameOf = (table: Element | null) => {
 };
 
 describe('nameTables', () => {
+  it('names a chart that takes the keyboard focus', () => {
+    document.body.innerHTML = `<main><h1>Home</h1><div data-slot="card"><h3>Alerts per day</h3>
+      <svg id="c" role="application" tabindex="0"></svg></div></main>`;
+    nameTables(document.body);
+    expect(nameOf(document.getElementById('c'))).toBe('Alerts per day');
+  });
+
   it("names a table after its card's title", () => {
     document.body.innerHTML = `<main><h1>Health</h1>
       <div data-slot="card"><h2>Site Ranking</h2><table id="t"><tr><td>1</td></tr></table></div></main>`;

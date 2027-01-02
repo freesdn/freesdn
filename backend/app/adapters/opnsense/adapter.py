@@ -289,10 +289,10 @@ def _first(row: dict[str, Any], *names: str) -> str:
 
 
 def _rule_failed(exc: Exception) -> AdapterResult:
-    """A failed rule write: OPNsense refusing it and saying why, or having no
-    rule with that id, as ``_failed`` names them (409 / 404); anything else as
+    """A failed rule write: a rule refused here or by OPNsense with a reason, or
+    no rule with that id, as ``_failed`` names them (409 / 404); anything else as
     ``_firewall_failure`` tells it."""
-    if isinstance(exc, (OPNsenseRefusedError, OPNsenseNotFoundError)):
+    if isinstance(exc, (NotInEffectError, OPNsenseRefusedError, OPNsenseNotFoundError)):
         return _failed(exc)
     return AdapterResult.fail(_firewall_failure(exc), error_code=load_guard_code(exc))
 
@@ -5113,7 +5113,7 @@ class OPNsenseAdapter(SideInPlace, BaseAdapter):
                         description=row.get("description", ""),
                         enabled=str(row.get("enabled", "1")) == "1",
                         # Was never read, so every rule read "both" and the
-                        # edit dialog offered the wrong direction (UI agent,
+                        # edit dialog offered the wrong direction (seen
                         # 2026-12-07).
                         direction=_SHAPER_DIRECTION_READ.get(
                             str(row.get("direction") or "").lower(),

@@ -82,6 +82,7 @@
       "deleteDescription": "为安全起见，请逐个删除用户。"
     },
     "toast": {
+      "nothingChanged": "未做任何更改",
       "errorTitle": "错误",
       "createError": "创建用户失败",
       "deleteError": "删除用户失败",

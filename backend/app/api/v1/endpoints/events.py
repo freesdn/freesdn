@@ -250,7 +250,7 @@ async def replay_events(
     if end_time - request.start_time > _MAX_REPLAY_WINDOW:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            detail=f"replay window exceeds {_MAX_REPLAY_WINDOW.days} days — narrow the range",
+            detail=f"replay window exceeds {_MAX_REPLAY_WINDOW.days} days: narrow the range",
         )
 
     from app.core.celery_app import acquire_solo_lock, release_solo_lock
@@ -287,7 +287,7 @@ async def replay_events(
 
 
 # ===========================================
-# Event subscriptions: retired in 27.01 (owner decision D2, 2026-12-11)
+# Event subscriptions: retired in 27.01 (project decision D2, 2026-12-11)
 # Saved with a target URL that nothing ever delivered to. Each route answers
 # 410 Gone and names what to use; the routes are removed in 27.02.
 # (Defined BEFORE /{event_id} catch-all to avoid "subscriptions" failing UUID parse)

@@ -19,6 +19,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
+  TooltipStop,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import type {
@@ -65,10 +66,10 @@ function WriteBadge({ info }: { info: AdapterMaturityInfo }) {
     <TooltipProvider delayDuration={150}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0} className={cn(BADGE, 'cursor-help', s.cls)}>
+          <TooltipStop className={cn(BADGE, 'cursor-help', s.cls)}>
             <PencilLine className="h-3 w-3" aria-hidden="true" />
             {t(`MaturityBadge.write.${wm}.label`)}
-          </span>
+          </TooltipStop>
         </TooltipTrigger>
         <TooltipContent className="max-w-xs text-xs">
           {info.write_note || t(`MaturityBadge.write.${wm}.note`)}
@@ -88,8 +89,8 @@ export function MaturityBadge({
   const { t } = useTranslation('common');
   if (info.maturity === 'verified') {
     const readBadge = (
-      <span
-        tabIndex={info.notes ? 0 : undefined}
+      <TooltipStop
+        stop={Boolean(info.notes)}
         className={cn(
           BADGE,
           'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
@@ -98,7 +99,7 @@ export function MaturityBadge({
       >
         <ShieldCheck className="h-3 w-3" aria-hidden="true" />
         {t('MaturityBadge.readsVerified')}
-      </span>
+      </TooltipStop>
     );
     // Verified reads + an honest, separate write-surface sub-badge.
     return (
@@ -125,7 +126,7 @@ export function MaturityBadge({
     <TooltipProvider delayDuration={150}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0}
+          <TooltipStop
             className={cn(
               BADGE,
               'cursor-help bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
@@ -134,7 +135,7 @@ export function MaturityBadge({
           >
             <Info className="h-3 w-3" aria-hidden="true" />
             {t('MaturityBadge.experimental')}
-          </span>
+          </TooltipStop>
         </TooltipTrigger>
         <TooltipContent className="max-w-xs text-xs">
           {info.notes || t('MaturityBadge.experimentalNote')}

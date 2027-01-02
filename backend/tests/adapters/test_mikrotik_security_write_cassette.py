@@ -15,7 +15,7 @@ secret, stored REDACTED; API only). ``certificate``: a one-day CA template creat
 changed, signed, a leaf signed by it, the leaf revoked, both deleted (API only).
 ``user``: a router login ``fsdn-cassette-user`` in group ``read``, allowed only from
 TEST-NET-1, created, refused a second time under another case (nothing written), changed
-(comment, switched off) and deleted in the same run (API only). Owner decision 2026-12-08,
+(comment, switched off) and deleted in the same run (API only). Project decision 2026-12-08,
 lab CHR only: its password is a random one this test makes, never the lab login, never
 printed, and REDACTED in the recording.
 
@@ -58,7 +58,7 @@ Apply = Callable[..., Awaitable[Any]]
 
 
 def throwaway_password() -> str:
-    """A fresh random password for a throwaway account (owner decision 2026-12-08: never
+    """A fresh random password for a throwaway account (project decision 2026-12-08: never
     the lab login). Scrubbed from the recording wherever it shows, not only under a field
     named password; nothing prints it."""
     value = secrets.token_urlsafe(18)

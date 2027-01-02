@@ -8,7 +8,7 @@ refuses one that starts after it (RTSP 400 or 404). Its clock ran 809 s slow, se
 hand: asking for 10:00 returned 10:13:29, the last 13 minutes of real time could not
 be asked for at all, and FreeSDN only said the recorded stream failed to open.
 
-Owner decision (2026-12-07): measure the clock when a window is asked for, move the
+Project decision (2026-12-07): measure the clock when a window is asked for, move the
 window by its error, and never silently (the player, the timeline, the frame headers,
 the export's headers and audit row and a legal hold say how); a clock that cannot be
 read moves nothing and says so. A window the recorder has no footage for yet is still

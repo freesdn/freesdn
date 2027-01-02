@@ -65,11 +65,11 @@ async def test_the_export_window_is_the_requested_instant_in_utc(
     logged = record.await_args.kwargs["extra_metadata"]
     assert (logged["start"], logged["end"]) == (expected, end)
     day, clock = expected[:10].replace("-", ""), expected[11:19].replace(":", "")
-    assert f"clip_{camera.id}_{day}_{clock}_wm.mp4" in response.headers["Content-Disposition"]
+    assert f"clip_{camera.id}_{day}_{clock}Z_wm.mp4" in response.headers["Content-Disposition"]
 
 
 async def test_the_export_says_how_its_window_allowed_for_the_recorder_clock(monkeypatch) -> None:
-    """Owner decision 2026-12-07: the export's details name the requested window, the
+    """Project decision 2026-12-07: the export's details name the requested window, the
     window on the recorder's clock, the offset and when it was measured."""
     start = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
     end = start + timedelta(seconds=30)

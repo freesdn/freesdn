@@ -3,7 +3,9 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/stores/authStore', () => ({ useAuthStore: { setState: vi.fn() } }));
+vi.mock('@/stores/authStore', () => ({
+  useAuthStore: { setState: vi.fn(), getState: () => ({ user: null }) }, sessionIsOver: vi.fn(),
+}));
 vi.mock('@/demo/mode', () => ({ isDemoMode: true }));
 
 afterEach(() => {

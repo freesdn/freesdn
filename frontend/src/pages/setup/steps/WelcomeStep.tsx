@@ -7,8 +7,8 @@ import { useState, useEffect, useRef, version as reactVersion } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getSetupCode, setSetupCode, setupApi, type WelcomeResponse, type SystemRequirement } from '@/lib/setup-api';
-import { getApiErrorMessage } from '@/lib/api';
 import { refusalOr } from '@/lib/api/errors';
+import { fileProblem, uploadFailure, VAULT_MAX } from '@/lib/intake';
 import { useSetupStore } from '@/stores/setupStore';
 import { FRONTEND_VERSIONS } from '@/lib/build-info';
 import { Button } from '@/components/ui/button';
@@ -61,8 +61,10 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
   // What a finished restore left for the operator to do; the page used to go to the sign-in and drop it.
   const [restoreNotes, setRestoreNotes] = useState<string[]>([]);
 
+  const restoreInput = useRef<HTMLInputElement>(null);
+  const vaultProblem = restoreFile ? fileProblem(restoreFile, { max: VAULT_MAX, ends: ['.fsdnvault'], takes: t('common:intake.file.vault') }) : undefined;
   const handleRestore = async () => {
-    if (restoreInFlight.current || !restoreFile || restorePass.length < 12) return;
+    if (restoreInFlight.current || !restoreFile || vaultProblem || restorePass.length < 12) return;
     restoreInFlight.current = true;
     setRestoring(true);
     setRestoreError(null);
@@ -88,7 +90,12 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
       if (notes.length > 0) setRestoreNotes(notes);
       else navigate('/login');
     } catch (err: unknown) {
-      setRestoreError(getApiErrorMessage(err, t('WelcomeStep.restore.failed')));
+      const { text, chooseAgain } = await uploadFailure(err, restoreFile, t('WelcomeStep.restore.lost'), t('WelcomeStep.restore.failed'));
+      setRestoreError(text);
+      if (chooseAgain) {
+        setRestoreFile(null);
+        if (restoreInput.current) restoreInput.current.value = '';
+      }
     } finally {
       setRestorePass('');
       restoreInFlight.current = false;
@@ -380,8 +387,12 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
                 disabled={restoring}
                 type="file"
                 accept=".fsdnvault"
-                onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+                ref={restoreInput}
+                aria-invalid={vaultProblem ? true : undefined}
+                aria-describedby={vaultProblem ? 'restore-file-problem' : undefined}
+                onChange={(e) => { setRestoreFile(e.target.files?.[0] ?? null); setRestoreError(null); }}
               />
+              {vaultProblem && <p id="restore-file-problem" role="alert" className="text-sm text-destructive wrap-anywhere">{vaultProblem}</p>}
             </div>
             <div className="space-y-2">
               <Label htmlFor="restore-pass">{t('WelcomeStep.restore.passLabel')}</Label>
@@ -403,7 +414,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
             )}
             <Button
               onClick={handleRestore}
-              disabled={!codeEntered || !restoreFile || restorePass.length < 12 || restoring}
+              disabled={!codeEntered || !restoreFile || !!vaultProblem || restorePass.length < 12 || restoring}
               className="w-full"
             >
               {restoring ? (

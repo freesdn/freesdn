@@ -19,7 +19,7 @@
  * survives, because one of them is a remote endpoint anyone can call.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, Info, KeyRound, Loader2, Save, Settings2 } from 'lucide-react';
@@ -38,6 +38,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { keepTyped } from '@/lib/keepTyped';
 
 /** What GET reports in place of a stored secret. Must match SECRET_MASK server-side. */
 const SECRET_MASK = '***';
@@ -99,6 +100,7 @@ export function PluginSettingsForm({
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
+  const filled = useRef<{ pluginId: string; values: Record<string, SettingValue> } | null>(null);
   useEffect(() => {
     if (!data) return;
     const next: Record<string, SettingValue> = {};
@@ -109,9 +111,11 @@ export function PluginSettingsForm({
       // that implies "off".
       next[name] = stored === undefined ? (spec.default === undefined ? '' : spec.default) : stored;
     }
-    setValues(next);
-    setTouchedSecrets(new Set());
-  }, [data, properties]);
+    const before = filled.current?.pluginId === pluginId ? filled.current.values : null;
+    filled.current = { pluginId, values: next };
+    setValues((v) => keepTyped(v, before, next));
+    if (!before) setTouchedSecrets(new Set());
+  }, [data, properties, pluginId]);
 
   const save = useMutation({
     mutationFn: () => {
@@ -124,7 +128,8 @@ export function PluginSettingsForm({
       }
       return api.put(`/plugins/${pluginId}/settings`, { settings: payload }).then((r) => r.data);
     },
-    onSuccess: (res) => {
+    onMutate: () => values,
+    onSuccess: (res, _none, sent) => {
       setError(null);
       setSaved(true);
       // The plugin's own verdict on what was just saved. Advisory: the settings
@@ -133,11 +138,14 @@ export function PluginSettingsForm({
       setWarning(res?.warning ?? null);
       // The next read masks a replaced secret like the old one, so nothing changes there and the form is not filled
       // again: the field said "Not set" right after the save.
-      setValues((v) => {
+      const masked = (v: Record<string, SettingValue>) => {
         const next = { ...v };
         for (const name of touchedSecrets) if (next[name] !== '' && next[name] != null) next[name] = SECRET_MASK;
         return next;
-      });
+      };
+      setValues(masked);
+      // Saved: from here on the fields follow the server again.
+      filled.current = { pluginId, values: masked(sent) };
       setTouchedSecrets(new Set());
       queryClient.invalidateQueries({ queryKey: ['plugin-settings', pluginId] });
       queryClient.invalidateQueries({ queryKey: ['plugin-supervision'] });

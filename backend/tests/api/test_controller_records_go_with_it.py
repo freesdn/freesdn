@@ -21,6 +21,7 @@ from app.core import controller_reach
 from app.core.dependencies import CurrentUser
 from app.models.core import Controller, Organization, Site, User
 from app.models.devices import Device, DeviceClient
+from app.modules.backup.models import StorageLocation
 from app.modules.hypervisor.models import ProxmoxNode
 from app.modules.hypervisor.module import HypervisorModule
 from app.modules.network.models import Network, PortProfile, WifiNetwork
@@ -447,3 +448,46 @@ async def test_the_device_page_counts_the_clients(db_session, world) -> None:
     assert page.client_count == 2
     assert page.metadata == {"poe_budget": 60}
     assert page.capabilities == {"poe": True}
+
+
+async def test_a_truenas_with_backups_on_it_stays(db_session, world) -> None:
+    """E1879: it went without a word, and its backups could be neither restored nor deleted."""
+    w = world
+    nas = Controller(
+        name="nas",
+        site_id=w.site.id,
+        controller_type="truenas",
+        host="127.0.0.1",
+        port=1,
+        config={},
+    )
+    db_session.add(nas)
+    await db_session.flush()
+    place, *_others = places = [
+        StorageLocation(
+            name=name,
+            organization_id=w.org.id,
+            storage_type="truenas",
+            config={"controller_id": of, "dataset_path": "tank/backups"},
+        )
+        for name, of in (
+            ("cellar", str(nas.id).upper()),
+            ("another", str(uuid4())),
+            ("broken", "no id"),
+        )
+    ]
+    db_session.add_all(places)
+    await db_session.commit()
+    nas_id, place_id = nas.id, place.id
+
+    with pytest.raises(HTTPException) as refused:
+        await controllers.delete_controller(nas_id, w.user, db_session)
+    assert refused.value.status_code == 409
+    assert "cellar" in refused.value.detail
+    await db_session.rollback()
+    assert (await db_session.get(Controller, nas_id)).deleted_at is None
+
+    await db_session.delete(await db_session.get(StorageLocation, place_id))
+    await db_session.commit()
+    await controllers.delete_controller(nas_id, w.user, db_session)
+    assert (await db_session.get(Controller, nas_id)).deleted_at is not None

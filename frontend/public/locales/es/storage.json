@@ -1,7 +1,7 @@
 {
   "header": {
     "title": "Almacenamiento",
-    "subtitle": "Estado de los pools ZFS, capacidad, redundancia, temperatura de los discos, alertas e instantáneas de tus dispositivos de almacenamiento, con cambios preparados para revisión."
+    "subtitle": "Salud de los pools ZFS, capacidad, redundancia, temperatura de los discos, alertas e instantáneas de tus dispositivos de almacenamiento, con cambios preparados para revisión."
   },
   "actions": {
     "addTrueNAS": "Agregar almacenamiento TrueNAS",
@@ -17,7 +17,7 @@
   },
   "empty": {
     "title": "Todavía no hay dispositivos de almacenamiento",
-    "description": "Conecta un dispositivo TrueNAS para ver el estado de los pools, la capacidad, los discos y las alertas en un solo lugar."
+    "description": "Conecta un dispositivo TrueNAS para ver la salud de los pools, la capacidad, los discos y las alertas en un solo lugar."
   },
   "health": {
     "ok": "Correcto",
@@ -189,7 +189,7 @@
   },
   "addDialog": {
     "title": "Agregar almacenamiento TrueNAS",
-    "description": "Conecta un dispositivo TrueNAS SCALE o CORE para ver el estado de los pools, la capacidad y los discos. Agregarlo no cambia nada en el dispositivo.",
+    "description": "Conecta un dispositivo TrueNAS SCALE o CORE para ver la salud de los pools, la capacidad y los discos. Agregarlo no cambia nada en el dispositivo.",
     "submit": "Agregar dispositivo",
     "heading": "Almacenamiento TrueNAS",
     "testNeedsFields": "Escribe el host, el propietario de la clave de API y la clave de API para probar la conexión.",
@@ -208,12 +208,12 @@
     "hideKey": "Ocultar la clave de API",
     "apiKeyHelp": "La conexión siempre usa TLS: TrueNAS revoca cualquier clave que vea sin cifrar. Una clave de solo lectura basta para supervisar el dispositivo; aplicar cambios preparados necesita una clave con permiso de escritura.",
     "verifyTls": "Verificar el certificado TLS",
-    "verifyTlsHelp": "Desactívalo para el certificado autofirmado predeterminado del dispositivo.",
+    "verifyTlsHelp": "Desactívalo solo si el dispositivo usa su propio certificado autofirmado. Si lo desactivas, FreeSDN no puede saber si de verdad habla con ese dispositivo.",
     "test": "Probar conexión",
     "testing": "Probando…",
     "testOk": "Conexión correcta",
     "testFailed": "La conexión falló",
-    "writesNote": "FreeSDN lee el estado de los pools, la capacidad, los discos, los datasets y las instantáneas. Una instantánea, un dataset o un scrub que inicies desde la página de almacenamiento se prepara en Cambios pendientes y llega al dispositivo solo cuando lo aplicas.",
+    "writesNote": "FreeSDN lee la salud de los pools, la capacidad, los discos, los datasets y las instantáneas. Una instantánea, un dataset o un scrub que inicies desde la página de almacenamiento se prepara en Cambios pendientes y llega al dispositivo solo cuando lo aplicas.",
     "validation": {
       "name": "El nombre es obligatorio",
       "site": "El sitio es obligatorio",

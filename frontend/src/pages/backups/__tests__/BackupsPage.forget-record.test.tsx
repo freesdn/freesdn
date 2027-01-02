@@ -10,7 +10,7 @@
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import BackupsPage from '../BackupsPage';
 import { installPageFixture, row } from './vaultPageFixture';
 
@@ -89,7 +89,7 @@ it('does not offer it for a 503 without the backend explanation', async () => {
   expect(within(dialog).queryByRole('button', { name: 'Forget record' })).not.toBeInTheDocument();
 });
 
-// Main agent's review of 2026-12-19: a delete still running when its dialog was cancelled answered 409 into the page,
+// Our review of 2026-12-19: a delete still running when its dialog was cancelled answered 409 into the page,
 // and the next backup's Delete dialog showed that refusal with a "Forget record" button that forgot the OTHER
 // backup's record, though nobody had tried to delete it.
 it('keeps a late refusal with its own backup', async () => {
@@ -107,7 +107,7 @@ it('keeps a late refusal with its own backup', async () => {
   const other = await screen.findByRole('dialog', { name: 'Delete backup' });
   release();
   await waitFor(() => expect(state.requests.filter((c) => c.method === 'delete')).toHaveLength(1));
-  await new Promise((r) => setTimeout(r, 50));
+  await turns();
   expect(within(other).queryByText(REFUSED)).not.toBeInTheDocument();
   expect(within(other).queryByRole('button', { name: 'Forget record' })).not.toBeInTheDocument();
   expect(within(other).getByRole('button', { name: 'Delete backup' })).toBeInTheDocument();

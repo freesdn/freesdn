@@ -1015,10 +1015,13 @@ def removed_target_searches(config: str, root: Path) -> list[str]:
         dockerfile = str((service.get("build") or {}).get("dockerfile"))
         if not dockerfile.endswith("Dockerfile.prometheus"):
             return []
-        read = ["/etc/prometheus"] + [
-            str(word).partition("=")[2] for word in service.get("command") or []
-            if str(word).startswith("--config.file=")
-        ]
+        # The option and its path are one word or two (E1789).
+        words = [str(w) for w in (service.get("entrypoint") or []) + (service.get("command") or [])]
+        read = ["/etc/prometheus"]
+        for place, word in enumerate(words):
+            option, _, path = word.partition("=")
+            if option == "--config.file":
+                read += [path] if path else words[place + 1 : place + 2]
         mounted = [
             Path(volume["source"]) for volume in service.get("volumes") or []
             if volume.get("type") == "bind"

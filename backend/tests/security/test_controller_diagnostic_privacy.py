@@ -13,8 +13,12 @@ import pytest
 
 from app.adapters.proxmox.client import ProxmoxApiError
 from app.adapters.registry import adapter_registry
+from app.adapters.truenas.client import TrueNASLoginLimitError
+from app.adapters.unifi.exceptions import UniFiRateLimitError
 from app.api.v1.endpoints import controllers
+from app.core.controller_diagnostics import public_controller_error
 from app.core.dependencies import CurrentUser
+from app.core.login_backoff import LOGIN_LIMIT_WORDS
 from app.models.core import Controller, Site, User
 from app.schemas.core import ControllerProbe, ControllerResponse, ControllerWithStats
 
@@ -175,6 +179,32 @@ async def test_connection_exception_has_safe_storage_result_and_log(
         result = await controllers.test_connection_precreation(probe, owned.user)
     assert result["success"] is False
     assert MARKER not in json.dumps(result) + caplog.text
+
+
+@pytest.mark.parametrize("status", ["connected", "unreachable"])
+@pytest.mark.parametrize("vendor", ["unifi", "truenas"])
+async def test_a_test_in_a_minute_without_logins_changes_no_status(
+    owned, monkeypatch, vendor, status
+):
+    """The page said "unexpected error", and a healthy appliance counted as disconnected
+    (E1880). The reply says what it is, and what FreeSDN knew of the controller stays."""
+    row = owned.controller
+    row.status, row.last_error = status, None
+
+    def limited(**_kwargs):
+        if vendor == "truenas":
+            raise TrueNASLoginLimitError
+        raise UniFiRateLimitError(f"UniFi login to https://192.0.2.10: {LOGIN_LIMIT_WORDS}")
+
+    monkeypatch.setattr(adapter_registry, "create_adapter", limited)
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=lambda: row))
+    session.commit = AsyncMock()
+    result = await controllers.test_controller_connection(row.id, owned.user, session)
+    assert result["success"] is False and result["status"] == status
+    assert "logins" in result["error"] and "192.0.2.10" not in result["error"]
+    assert public_controller_error(result["error"]) == result["error"]
+    assert (row.status, row.last_error) == (status, None)
 
 
 @pytest.mark.parametrize("schema", [ControllerResponse, ControllerWithStats])

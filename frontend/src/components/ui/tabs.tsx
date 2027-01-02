@@ -3,6 +3,7 @@
 import * as React from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { cn } from '../../lib/utils';
+import { formatCount } from '@/lib/formatLocale';
 import { scrollBehavior } from '@/lib/motion';
 import { StripArrows, scrollStrip } from './strip-arrows';
 
@@ -217,7 +218,7 @@ function TabCount({ children, className }: { children: React.ReactNode; classNam
         className
       )}
     >
-      {children}
+      {typeof children === 'number' ? formatCount(children) : children}
     </span>
   );
 }

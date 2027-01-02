@@ -7,12 +7,22 @@
  * segments, etc.) to let operators export a manifest for ticketing/compliance.
  */
 
+import { saveFile } from './saveFile';
+
 export interface CsvColumn<T> {
   key: keyof T | string;
   header: string;
   /** Optional value accessor; defaults to row[key]. */
   value?: (row: T) => unknown;
 }
+
+/**
+ * What a spreadsheet can take for a formula: = + - @, also after blanks, and in the full width a Chinese keyboard
+ * types. A Spanish or German one starts a new cell after each semicolon, so what follows one counts as a start too.
+ */
+const SIGN = '[=+\\-@\uFF1D\uFF0B\uFF0D\uFF20]';
+const FORMULA = new RegExp(`^[\\s\\u200B]*${SIGN}|^[\\t\\r\\n]`);
+const FORMULA_AFTER_SEMICOLON = new RegExp(`;(?=[\\s\\u200B]*${SIGN})`, 'g');
 
 export function escapeCell(v: unknown): string {
   let s = v == null ? '' : String(v);
@@ -29,9 +39,10 @@ export function escapeCell(v: unknown): string {
   // function after the sign ("-1+1", "-CMD()"), neither of which matches the
   // numeric pattern. Exempt strict numerics only.
   const isPlainNumber = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s);
-  if (!isPlainNumber && /^[=+\-@\t\r]/.test(s)) {
+  if (!isPlainNumber && FORMULA.test(s)) {
     s = `'${s}`;
   }
+  s = s.replace(FORMULA_AFTER_SEMICOLON, ";'");
   // Quote if the cell contains a comma, quote, CR or LF (RFC 4180).
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
@@ -57,16 +68,29 @@ export function toCsv<T>(rows: T[], columns?: CsvColumn<T>[]): string {
   return `${head}\n${body}`;
 }
 
+/** The name of a file that does not hold every row says so. The file is read later, when no message is on the screen. */
+export function cutFileName(name: string, rows: number, total: number | 'more'): string {
+  if (total === 'more') return `${name}-first-${rows}`;
+  return total > rows ? `${name}-first-${rows}-of-${total}` : name;
+}
+
+/** A moment that a device wrote, with its zone. A recorder can leave the zone out; the page reads such a time the same way. */
+export function csvTime(value: string | null | undefined): string {
+  const at = new Date(value ?? '');
+  return Number.isNaN(at.getTime()) ? (value ?? '') : at.toISOString();
+}
+
+const BOM = '\uFEFF';
+
 /** Trigger a browser download of CSV content. */
 export function downloadCsv(filename: string, csv: string): void {
   // Prepend a UTF-8 BOM so Excel renders non-ASCII correctly.
-  const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  saveFile(filename.endsWith('.csv') ? filename : `${filename}.csv`, new Blob([BOM, csv], { type: 'text/csv;charset=utf-8;' }));
+}
+
+/** Saves a CSV the server wrote. It has no byte-order mark, and without one Excel reads "交换机" and "é" in the local code page. */
+export async function saveServerCsv(filename: string, file: Blob): Promise<void> {
+  const [a, b, c] = new Uint8Array(await file.slice(0, 3).arrayBuffer());
+  const marked = a === 0xef && b === 0xbb && c === 0xbf;
+  saveFile(filename, new Blob(marked ? [file] : [BOM, file], { type: 'text/csv;charset=utf-8;' }));
 }

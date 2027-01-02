@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 FreeSDN
-"""The /actions area and event subscriptions are retired in 27.01 (owner decision D2).
+"""The /actions area and event subscriptions are retired in 27.01 (project decision D2).
 
 /actions repeated routes that work elsewhere, reached only Omada and Hikvision, and
 looked for camera rows the cameras module never writes; event subscriptions were saved

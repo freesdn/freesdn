@@ -85,7 +85,7 @@ def test_an_opnsense_edit_leaves_unsent_fields_alone() -> None:
 
 # ─── Address lists (a peer's allowed IPs, a server's tunnel addresses) ───────
 # The single-address check refused any list (no comma or space in its allowlist),
-# so a peer with two allowed IPs answered 422 on add and on edit (UI agent,
+# so a peer with two allowed IPs answered 422 on add and on edit (seen
 # 2026-12-07). Each item is checked; the list comes back joined by commas alone.
 
 LIST = "10.9.0.3/32, 10.9.1.0/24  fd00::2"

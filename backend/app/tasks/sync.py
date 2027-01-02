@@ -24,6 +24,7 @@ from app.core.events import (
     publish_controller_event,
     publish_device_event,
 )
+from app.core.login_backoff import login_limit_words_in
 from app.core.url_secrets import exception_text, reply_text
 from app.db.models import Controller, ControllerStatus, Device, DeviceStatus
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
@@ -798,6 +799,11 @@ _KEPT_OMADA_SESSIONS: dict[str, dict[str, Any]] = {}
 _PROBE_WINDOW_PREFIX = "freesdn:ctrlprobe:"
 
 
+class _NoMoreLoginsError(Exception):
+    """The device takes no more logins for now. It answered, and nothing was learned about
+    it or its login, so the check has no result (E1877, E1880)."""
+
+
 def _probe_spacing(ctrl: Any) -> float:
     """Seconds between two probes of ``ctrl`` (0: every run). See above."""
     from app.core.config import settings
@@ -827,6 +833,16 @@ def _claim_probe_window(controller_id: Any, seconds: float) -> bool:
         return bool(_get_solo_redis().set(key, "1", nx=True, ex=max(1, int(seconds) - 5)))
     except Exception:  # noqa: BLE001
         return True
+
+
+def _free_probe_window(controller_id: Any) -> None:
+    """Give the window back after a probe without a result: the next run asks again."""
+    try:
+        from app.core.celery_app import _get_solo_redis
+
+        _get_solo_redis().delete(f"{_PROBE_WINDOW_PREFIX}{controller_id}")
+    except Exception:  # noqa: BLE001 - it ends on its own
+        logger.debug("probe window not given back", exc_info=True)
 
 
 def _omada_session_key(client: Any) -> str:
@@ -876,6 +892,22 @@ async def _probe_omada_keeping_session(adapter: Any) -> tuple[str | None, bool]:
             pass
 
 
+async def _silent_without_a_login(adapter: Any) -> Exception | None:
+    """Why the device does not answer at all, ``None`` when it does. For a login held back
+    by a limit: UniFi's is remembered and nothing is sent meanwhile, so an outage would be
+    seen up to 15 minutes late (E1884). TrueNAS answered this very login."""
+    from app.adapters.unifi.adapter import UniFiAdapter
+
+    if not isinstance(adapter, UniFiAdapter):
+        return None
+    try:
+        async with asyncio.timeout(_HEALTH_PROBE_TIMEOUT):
+            await adapter.ask_without_a_login()
+    except Exception as e:  # noqa: BLE001 - every failure is a probe result
+        return e
+    return None
+
+
 async def _probe_controller_outcome(adapter: Any) -> tuple[str | None, bool]:
     """``(why it failed or None, whether the controller itself did not answer)``.
 
@@ -900,9 +932,15 @@ async def _probe_controller_outcome(adapter: Any) -> tuple[str | None, bool]:
             if connected is not False and isinstance(adapter, ProxmoxAdapter):
                 await adapter.answers()
     except Exception as e:  # noqa: BLE001 - every failure is a probe result
-        detail = exception_text(e)
-        text = (f"{type(e).__name__}: {detail}" if detail else type(e).__name__)[:500]
-        return text, io_policy.is_device_failure(e)
+        failure = e
+        if login_limit_words_in(e):
+            silent = await _silent_without_a_login(adapter)
+            if silent is None:
+                raise _NoMoreLoginsError from e
+            failure = silent
+        detail = exception_text(failure)
+        kind = type(failure).__name__
+        return (f"{kind}: {detail}" if detail else kind)[:500], io_policy.is_device_failure(failure)
     finally:
         try:
             await asyncio.wait_for(adapter.disconnect(), timeout=10.0)
@@ -922,7 +960,8 @@ async def _check_controller_health() -> dict[str, Any]:
     transaction. So a controller that answers again flips back to CONNECTED on
     the very next run, whatever the others are doing.
     """
-    from app.core.device_breaker import controller_breaker, controller_key
+    from app.core.device_breaker import CLOSED, controller_breaker, controller_key
+    from app.core.device_poll import CONTROLLER_TURN_WAIT_S
     from app.core.device_slot import controller_slot_key, device_slots
     from app.modules.poll_gate import site_not_deleted
     from app.services.adapter_factory import build_adapter_for_controller
@@ -940,6 +979,7 @@ async def _check_controller_health() -> dict[str, Any]:
         targets: list[tuple[Any, str, str, Any, str]] = []
         build_failures: dict[Any, str] = {}
         spacing: dict[Any, float] = {}
+        shown: dict[Any, Any] = {}
         for ctrl in result.scalars().all():
             try:
                 adapter = build_adapter_for_controller(ctrl)
@@ -948,6 +988,7 @@ async def _check_controller_health() -> dict[str, Any]:
                 continue
             targets.append((ctrl.id, ctrl.name, ctrl.host, adapter, controller_slot_key(ctrl)))
             spacing[ctrl.id] = _probe_spacing(ctrl)
+            shown[ctrl.id] = ctrl.status
 
     # Controllers on one box (two services on one host) share its slot, so they
     # are probed one after another inside one turn instead of racing for it.
@@ -961,26 +1002,49 @@ async def _check_controller_health() -> dict[str, Any]:
 
     async def _group(slot_key: str, members: list[tuple[Any, str, str, Any, str]]) -> None:
         async with semaphore:
-            lease = await device_slots.acquire(slot_key, "controller health check")
+            lease = await device_slots.acquire(
+                slot_key, "controller health check", wait=CONTROLLER_TURN_WAIT_S
+            )
             if lease is None:
-                # Discovery, a status sync or a monitor is talking to it right
-                # now: that answer is as good as a probe. Try again next run.
+                # Discovery or a status sync has been talking to it all that time: that
+                # answer is as good as a probe. Try again next run.
                 reason = await device_slots.abusy_reason(slot_key)
                 for cid, *_ in members:
                     skipped[cid] = reason
                 return
             try:
                 for cid, _name, _host, adapter, _key in members:
-                    if not _claim_probe_window(cid, spacing.get(cid, 0.0)):
+                    claimed = _claim_probe_window(cid, spacing.get(cid, 0.0))
+                    silent = bool(controller_breaker.status(controller_key(cid)).get("failures"))
+                    # A monitor got no answer, and the status does not say so yet: ask now,
+                    # also during a pause. Its 126 s always outlasted the next check, and a
+                    # TrueNAS that was off read "connected" for seven minutes (E1886).
+                    unsaid = silent and shown.get(cid) != ControllerStatus.UNREACHABLE
+                    if (
+                        not claimed
+                        and not silent
+                        and controller_breaker.peek(controller_key(cid)) == CLOSED
+                    ):
                         # A probe of this type is a login; the last one was less
                         # than its interval ago, and its answer stands.
                         skipped[cid] = "probed recently"
                         continue
+                    # One that went silent since is asked after each pause of the breaker:
+                    # its monitors wait for this answer (E1886).
                     gate = controller_breaker.check(controller_key(cid))
-                    if not gate.allowed:
+                    if not gate.allowed and not unsaid:
                         skipped[cid] = gate.skip_message()
+                        if claimed:
+                            _free_probe_window(cid)  # nothing was asked
                         continue
-                    error, device_failure = await _probe_controller_outcome(adapter)
+                    try:
+                        error, device_failure = await _probe_controller_outcome(adapter)
+                    except _NoMoreLoginsError:
+                        skipped[cid] = "it takes no more logins for now"
+                        # It answered: the polls that need no login go on.
+                        controller_breaker.record_success(controller_key(cid))
+                        _free_probe_window(cid)
+                        continue
                     failures[cid] = error
                     if error is None or not device_failure:
                         # It answered (perhaps refusing the login): reachable.
@@ -1020,6 +1084,8 @@ async def _check_controller_health() -> dict[str, Any]:
                         transitions.append(
                             (ctrl, EventType.CONTROLLER_RECOVERED, {"previous_status": previous})
                         )
+                elif login_limit_words_in(ctrl.last_error):
+                    ctrl.last_error = None  # that minute is over (E1881)
                 continue
             unreachable += 1
             name, host = names.get(ctrl.id, (ctrl.name, ctrl.host))
@@ -1147,8 +1213,8 @@ async def _sync_module_devices() -> dict[str, Any]:
             fw_result = await fw_svc.check_updates(session, sync_registry=False)
             await session.commit()
             logger.info("Module device sync: %s", sync_result)
-            # Only here, not at a start or after an edit: a device that flaps is told
-            # once per run at most (E1764).
+            # Only here, not after an edit: a device that flaps is told once per run at
+            # most (E1764).
             await tell_status_changes(session)
             return {"success": True, **sync_result, "firmware": fw_result}
         except Exception as e:

@@ -118,7 +118,8 @@ CAPABILITY_MATURITY: dict[str, CapabilityInfo] = {
         "until a real door-controller adapter is added. Ships disabled by default.",
     ),
     "storage": CapabilityInfo(
-        _EXPERIMENTAL,
+        # BETA by the project's decision of 2026-12-31, on the recordings of the adapter record.
+        _BETA,
         "Storage (TrueNAS)",
         "Every read is recorded on a real appliance (lab TrueNAS Community Edition "
         "25.10.8): pools, datasets, snapshots, disks (and which are free for a new "
@@ -130,7 +131,9 @@ CAPABILITY_MATURITY: dict[str, CapabilityInfo] = {
         "PRUNE. The middleware has no file-delete on any version, so each backup is its "
         "own child dataset and retention destroys the dataset. Pool delete, dataset "
         "delete and snapshot rollback stay withheld pending a confirmation flow that "
-        "names what they destroy.",
+        "names what they destroy. Not yet covered: pool and dataset changes on physical "
+        "disks (the lab appliance is a virtual machine) and on other versions, where only "
+        "snapshots and the backup destination were checked, by hand on 26.0.",
     ),
     "vpn": CapabilityInfo(
         _EXPERIMENTAL,
@@ -147,7 +150,7 @@ CAPABILITY_MATURITY: dict[str, CapabilityInfo] = {
         # adapter record (corrected earlier, on evidence) says it is implemented
         # and was proven live. Text corrected again 2026-12-08: every offered write
         # is now recorded (the adapter's writes are LIVE_VALIDATED). BETA by the
-        # owner's decision of 2026-12-08, not STABLE: STABLE once hang-up and
+        # project's decision of 2026-12-08, not STABLE: STABLE once hang-up and
         # transfer pass on a real phone-to-phone call and the reads are checked on a
         # FreePBX 16.
         "Reads are live-validated. Every write FreeSDN offers is recorded on a real "

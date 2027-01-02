@@ -208,7 +208,7 @@
     "hideKey": "隐藏 API 密钥",
     "apiKeyHelp": "连接始终使用 TLS：TrueNAS 会吊销通过明文连接看到的任何密钥。只读密钥足以监控设备；应用暂存的变更需要具有写权限的密钥。",
     "verifyTls": "验证 TLS 证书",
-    "verifyTlsHelp": "设备使用默认自签名证书时请关闭。",
+    "verifyTlsHelp": "仅当设备使用自带的自签名证书时才关闭。关闭后，FreeSDN 无法确认连接的确实是该设备。",
     "test": "测试连接",
     "testing": "正在测试…",
     "testOk": "连接正常",

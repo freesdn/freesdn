@@ -305,7 +305,8 @@ _NEW_ALIAS = {"name": "n9_new", "type": "host", "address": ["192.0.2.1"], "descr
 async def test_a_refused_change_keeps_what_pfsense_said(box: FakePfSense, staged: Any) -> None:
     """E1601: the row said "applier raised PfSenseAPIError" and the reason was in the log
     alone. Only an answer to what was sent is kept: a fault of the box, or a text that is
-    not pfREST's, is not, and a refusal after a write that took leaves the outcome open."""
+    not pfREST's, is not. A refusal after a write that took leaves the outcome open: that is
+    said first, and the reason as the one of the last step (E1823)."""
     svc, said = GatewayPfsenseFirewallService, "Field `name` must be unique"
 
     async def reason(code: int, feature: str = "alias", payload: Any = None) -> str:
@@ -327,7 +328,10 @@ async def test_a_refused_change_keeps_what_pfsense_said(box: FakePfSense, staged
     change = await staged.stage(svc, "pfsense.dhcp.static_mapping", "create", None, mapping)
     with pytest.raises(Exception, match=r"."):
         await staged.apply(svc, change)
-    assert change.status == "reconciliation_required" and said not in change.failure_reason
+    assert change.status == "reconciliation_required"
+    open_outcome, _, last_step = change.failure_reason.partition(" The last step failed: ")
+    assert "It may already have taken effect. Reconcile the device" in open_outcome
+    assert said in last_step and said not in open_outcome
 
 
 async def test_a_staged_forward_that_is_there_already_names_it(

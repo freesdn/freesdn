@@ -131,7 +131,7 @@
       "emptyTitle": "未连接防火墙",
       "emptyDescription": "添加 OPNsense、pfSense 或 MikroTik 网关以开始管理您的网络安全。",
       "securityOverview": "安全概览",
-      "liveHint": "打开某个网关，即可查看 FreeSDN 能够读取的实时日志和 IDS 警报。"
+      "liveHint": "打开某个网关，即可查看 FreeSDN 能够读取的实时日志和 IDS 告警。"
     },
     "gateways": {
       "title": "网关",
@@ -247,6 +247,8 @@
       "natUpdateFailed": "{{ctx}}无法暂存 NAT 更新",
       "natDeleteStaged": "已暂存 NAT 规则删除",
       "natDeleteFailed": "{{ctx}}无法暂存 NAT 删除",
+      "nothingChanged": "未做任何更改",
+      "nothingChangedHint": "如果此规则已有等待中的编辑，它在“待处理更改”中，仍然有效。",
       "cannotUpdate": "无法更新规则",
       "missingRuleId": "规则没有 RouterOS id（缺少 .id）。",
       "cannotDelete": "无法删除",
@@ -2255,7 +2257,7 @@
         "expires": "持续时间",
         "source": "来源"
       },
-      "alertWindow": "显示 {{total}} 条警报中的 {{shown}} 条。仅获取前 50 条记录。",
+      "alertWindow": "显示 {{total}} 条告警中的 {{shown}} 条。仅获取前 50 条记录。",
       "decisionWindow": "显示 {{total}} 条决策中的 {{shown}} 条。仅获取前 50 条记录。"
     },
     "dialogs": {
@@ -2508,7 +2510,7 @@
   "UniFiWlansTab": {
     "title": "UniFi WLAN",
     "siteLabel": "站点：",
-    "description": "· 准备新密码 (PSK)，或启用/禁用网络。密码在此处和“待处理更改”中均被隐藏。",
+    "description": "· 准备新密码（PSK），或启用/禁用网络。密码在此处和“待处理更改”中均被隐藏。",
     "stageByWlanId": "按 WLAN ID 暂存",
     "wlanIdPlaceholder": "WLAN ID（Mongo ObjectID）",
     "newPskLabel": "新 PSK（8-63 个字符）",
@@ -2539,7 +2541,7 @@
       "rotatePskTitle": "轮换 PSK？",
       "enableTitle": "启用 WLAN？",
       "disableTitle": "禁用 WLAN？",
-      "pskNote": "新密码 (PSK) 会加密保存，并在“待处理更改”中保持隐藏。"
+      "pskNote": "新密码（PSK）会加密保存，并在“待处理更改”中保持隐藏。"
     }
   },
   "GatewayRulesTab": {
@@ -3844,14 +3846,14 @@
     "operations": {
       "set_poe": "设置 PoE",
       "port_profile": "设置端口配置文件",
-      "power_cycle": "重启端口",
+      "power_cycle": "端口重新上电",
       "update_port": "更新端口"
     },
     "actions": {
       "stagePoe": "暂存 PoE",
       "stageProfile": "暂存配置文件",
       "stageUpdate": "暂存更新",
-      "stagePowerCycle": "暂存重启",
+      "stagePowerCycle": "暂存重新上电",
       "select": "选择",
       "stage": "暂存",
       "cancel": "取消"
@@ -4061,7 +4063,7 @@
       "title": "活动连接（PF 状态）",
       "description": "防火墙跟踪的当前网络连接",
       "truncated": "显示前 {{shown}} 条状态，共 {{total}} 条：防火墙在此上限处截断了列表。",
-      "notListed": "网关正在跟踪 {{total}} 条连接，但没有列出它们。FreeSDN 使用的账号可能无权读取该列表。",
+      "notListed": "网关正在跟踪 {{total}} 条连接，但没有列出它们。FreeSDN 使用的账户可能无权读取该列表。",
       "searchPlaceholder": "搜索连接…",
       "columns": {
         "protocol": "协议",

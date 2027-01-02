@@ -13,7 +13,7 @@ firewall/route/NAT/file delete that cuts access just as surely as a power op.
 This module mirrors ``adapter_opnsense_preflight`` / ``adapter_pfsense_preflight``
 / ``adapter_omada_preflight``: it classifies a staged change's destructiveness
 and BLOCKS a CATASTROPHIC / irreversible operation unless the staged payload
-carries an explicit ``confirmed=true``. Per the owner's rule the catastrophic set
+carries an explicit ``confirmed=true``. Per the project's rule the catastrophic set
 is **irreversible system ops (reboot/shutdown/firmware/backup-restore/package
 uninstall) + ALL deletes**, and ``tool_fetch``, which has the router fetch from an
 address of the caller's choice. (Note ``firmware.install`` already carries a
@@ -74,7 +74,7 @@ _ASKED_FOR: dict[str, str] = {
 def classify(feature: str, operation: str) -> Risk:
     """Base destructiveness of a MikroTik ``(feature, operation)`` pair.
 
-    Owner rule: irreversible system ops + ANY delete require confirmation
+    Project rule: irreversible system ops + ANY delete require confirmation
     (CATASTROPHIC). Caller must already have established that this is a MikroTik
     change (see :func:`enforce_mikrotik_preflight`).
     """

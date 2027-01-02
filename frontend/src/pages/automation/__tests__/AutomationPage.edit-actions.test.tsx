@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * The rule form edited one action's type and nothing else: a webhook's URL or an email's recipient could not be
- * changed, and a second action could not be added (owner, 2026-12-19). It now lists every action with its target,
+ * changed, and a second action could not be added (decided 2026-12-19). It now lists every action with its target,
  * adds actions at the end, keeps a hidden (masked) target when left empty, and never moves a hidden setting.
  */
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';

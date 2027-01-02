@@ -200,14 +200,14 @@ class _Browser(_Socket):
     async def accept(self) -> None:
         return None
 
-    async def receive_json(self) -> dict[str, Any]:
+    async def receive_text(self) -> str:
         if self.at_frame is None:
             await self.leaves.wait()
             raise WebSocketDisconnect
         at_frame, self.at_frame = self.at_frame, None
         await asyncio.sleep(0.05)
         at_frame()
-        return {"type": "ping"}
+        return '{"type": "ping"}'
 
 
 def _a_site_goes(

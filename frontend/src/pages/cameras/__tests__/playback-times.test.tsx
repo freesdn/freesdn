@@ -9,7 +9,7 @@
  */
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import { RecordingCalendar } from '@/components/cameras/RecordingCalendar';
 import { RecordingTimeline } from '@/components/cameras/RecordingTimeline';
 import MultiPlaybackPage from '../MultiPlaybackPage';
@@ -70,7 +70,7 @@ describe('multi-camera playback', () => {
   it('a day picked in the calendar is where playback goes', async () => {
     multi();
     await screen.findByText('Gate', { selector: 'span.text-white' });
-    await settle(50);
+    await turns();
     fireEvent.click(screen.getByRole('button', { name: /10\/20\/2026|Oct 20/ }));
     fireEvent.click(await screen.findByRole('button', { name: /^12\b/ }));
     await waitFor(() => expect(screen.getAllByText(/10\/12\/2026|Oct 12/).length).toBeGreaterThan(0));

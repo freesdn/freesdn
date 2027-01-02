@@ -668,7 +668,8 @@ export default function AlertRulesPage() {
 
   // ── Loading ──
 
-  if (statsQuery.isLoading) {
+  // Not over an open form: when the header's site is removed the lists are read anew, and what was typed was lost.
+  if (statsQuery.isLoading && !showCreate && !editingRule) {
     return <PageSkeleton variant="list" statsCount={4} />;
   }
 
@@ -1217,6 +1218,11 @@ function changedFrom<T extends object>(before: T, after: T): Partial<T> {
 /** The most events a pattern can be asked to count (the API's ceiling). */
 const PATTERN_COUNT_LIMIT = 1_000_000;
 
+/** The check interval as it is saved: the worker looks once a minute. */
+function savedInterval(raw: string): number {
+  return Math.max(60, Math.ceil(whole(raw) / 60) * 60);
+}
+
 function whole(raw: string): number {
   // A whole number JavaScript holds exactly: past 2^53 a count typed over a stored one
   // could read the same as the form opened it and be left out of the edit.
@@ -1356,13 +1362,25 @@ export function RuleFormDialog({
       ? ''
       : String(initConditions.min_count ?? (initialData ? 1 : 3)),
   );
-  // A pattern without a window of its own counts over its check interval: shown as that.
-  const [timeWindow, setTimeWindowValue] = useState(
-    String(initConditions.time_window_seconds ?? initialData?.check_interval_seconds ?? 300),
+  // A pattern without a window of its own counts over its check interval, as the interval is saved: the field shows
+  // that and follows the interval until a window is typed. One stored as null is not counted at all: it shows empty.
+  const inheritsWindow =
+    !!initialData && initialData.rule_type === ruleType && !('time_window_seconds' in initConditions);
+  const sameInterval =
+    Number.isNaN(whole(checkInterval)) || whole(checkInterval) === initialData?.check_interval_seconds;
+  const inheritedWindow = String(
+    sameInterval ? (initialData?.check_interval_seconds ?? 300) : savedInterval(checkInterval),
+  );
+  const [typedWindow, setTimeWindowValue] = useState(
+    initConditions.time_window_seconds === null
+      ? ''
+      : String(initConditions.time_window_seconds ?? initialData?.check_interval_seconds ?? 300),
   );
   const [stdDevThreshold, setStdDevThresholdValue] = useState(
     String(initConditions.std_dev_threshold ?? 3),
   );
+  const timeWindow =
+    inheritsWindow && !touchedConditions.has('time_window_seconds') ? inheritedWindow : typedWindow;
   const setMetric = touched('metric', setMetricValue);
   const setOperator = touched('operator', setOperatorValue);
   const setThreshold = touched('value', setThresholdValue);
@@ -1396,7 +1414,9 @@ export function RuleFormDialog({
     const read = readAs[key];
     if (!read) return shownNow[key] === shownAtOpen[key];
     const now = read(shownNow[key]);
-    const then = read(shownAtOpen[key]);
+    // An inherited window is the interval of now, not the one the form opened with: that one typed again after the
+    // interval changed is a window of its own.
+    const then = read(key === 'time_window_seconds' && inheritsWindow ? inheritedWindow : shownAtOpen[key]);
     if (Number.isNaN(now) || Number.isNaN(then)) {
       // A field that reads as no number is as it opened only with the text it opened
       // with: another one (a window of 60.5 s changed to 120.5) is a change and goes
@@ -1578,7 +1598,7 @@ export function RuleFormDialog({
       // Rules are checked once a minute: an interval entered is saved in whole minutes (an
       // older rule's 90 s is kept until the interval is changed: an edit sends only what
       // changed). A held duration applies to threshold rules only.
-      check_interval_seconds: Math.max(60, Math.ceil(whole(checkInterval) / 60) * 60),
+      check_interval_seconds: savedInterval(checkInterval),
       for_duration_seconds: ruleType === 'threshold' ? whole(forDuration) : 0,
       cooldown_seconds: whole(cooldown),
       dedupe_window_seconds: whole(dedupeWindow),

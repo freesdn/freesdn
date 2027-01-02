@@ -91,6 +91,21 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); api.defaults.adapter = previousAdapter; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('names what is wrong with the binary or the notes before a request file is made', () => {
+  useAuthStore.setState({ user: user(), isAuthenticated: true });
+  render(<ReleasePublicationWorkflow />); fillOwned();
+  const prepare = screen.getByRole('button', { name: 'Prepare request file' });
+  expect(prepare).toBeEnabled();
+  pick('Agent binary', new File([], 'agent.bin'));
+  expect(screen.getByText('“agent.bin” is empty. Choose another file.')).toBeInTheDocument(); expect(prepare).toBeDisabled();
+  pick('Agent binary', new File(['abc'], 'agent.bin')); expect(prepare).toBeEnabled();
+  // The box took 40,000, the server 20,000, and the failure gave no reason.
+  change('Release notes', 'x'.repeat(20_001));
+  expect(screen.getByText('The text has 20001 characters. At most 20000 are possible.')).toBeInTheDocument(); expect(prepare).toBeDisabled();
+  fireEvent.submit(prepare.closest('form')!); expect(hashReleasePayload).not.toHaveBeenCalled();
+  change('Release notes', '😀'.repeat(20_000)); expect(prepare).toBeEnabled();
+});
+
 describe('publication preparation through retained-intent workflow', () => {
   it('does nothing on mount and cannot close local state without acknowledgment', () => {
     render(<ReleasePublicationWorkflow />); expect(hashReleasePayload).not.toHaveBeenCalled(); expect(calls).toHaveLength(0);
@@ -116,12 +131,11 @@ describe('publication preparation through retained-intent workflow', () => {
     expect(document).toMatchObject({ storage_kind: 'external', metadata: { file_size: 10737418240, filename: null, checksum_sha256: 'b'.repeat(64) } });
     expect(hashReleasePayload).not.toHaveBeenCalled(); expect(calls).toHaveLength(0);
   });
-  it.each(['missing-file', 'bad-version', 'too-many-notes', 'bad-url', 'bad-checksum', 'fractional-size', 'exponent-size', 'oversize'])(
+  it.each(['missing-file', 'bad-version', 'bad-url', 'bad-checksum', 'fractional-size', 'exponent-size', 'oversize'])(
     'refuses %s before any worker or server request', async which => {
       render(<ReleasePublicationWorkflow />); fillOwned();
       if (which === 'missing-file') fireEvent.change(screen.getByLabelText('Agent binary'), { target: { files: [] } });
       if (which === 'bad-version') change('Release version', '../bad');
-      if (which === 'too-many-notes') change('Release notes', 'x'.repeat(20001));
       if (['bad-url', 'bad-checksum', 'fractional-size', 'exponent-size', 'oversize'].includes(which)) {
         fillExternal();
         if (which === 'bad-url') change('Download address (URL)', 'javascript:alert(1)');

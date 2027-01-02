@@ -44,6 +44,7 @@ class FakeRebootController(FakeLanController):
         self.sent: list[tuple[str, str, Any]] = []
         self.keeps = True
         self.drops_devices_on_put = False
+        self.works_out_next = False
         self.devices = [{"mac": SITE_DEVICE, "type": "switch"}]
 
     def route(self, path: str, params: httpx.QueryParams) -> httpx.Response:
@@ -88,6 +89,8 @@ class FakeRebootController(FakeLanController):
             return _ok(None)
         row = self.schedules[path.rsplit("/", 1)[1]]
         self._keep(row, body)
+        if self.works_out_next:
+            row["nextExecute"] += 3_600_000
         if self.drops_devices_on_put:
             row["deviceMacs"] = []
         return _ok(None)
@@ -189,6 +192,37 @@ async def test_a_schedule_6_3_would_take_for_something_else_is_refused_first(fak
     with pytest.raises(OmadaApiError, match=why):
         await client.create_reboot_schedule(SITE, config)
     assert fake.sent == []
+
+
+async def test_a_next_run_the_controller_does_not_take_is_refused_first(fake):
+    """E1815: 6.3 made the schedule by its occurrence, and FreeSDN called it a failure."""
+    client = (await _adapter())._client
+
+    with pytest.raises(OmadaApiError, match="Leave it out. Nothing was sent"):
+        await client.create_reboot_schedule(SITE, _daily(nextExecute=1798750800000))
+    assert fake.sent == []
+
+    await client.create_reboot_schedule(SITE, _daily())
+    sent = len(fake.sent)
+    with pytest.raises(OmadaApiError, match="Leave it out. Nothing was sent"):
+        await client.update_reboot_schedule(
+            SITE, "rs-fake-1", {"type": 1, "nextExecute": 1798750800000}
+        )
+    assert len(fake.sent) == sent
+
+
+async def test_a_next_run_sent_back_as_it_was_read_is_no_change(fake):
+    client = (await _adapter())._client
+    await client.create_reboot_schedule(SITE, _daily())
+    read = fake.schedules["rs-fake-1"]
+    fake.works_out_next = True  # another occurrence is another next run
+
+    await client.update_reboot_schedule(
+        SITE,
+        "rs-fake-1",
+        {"type": 1, "nextExecute": read["nextExecute"], "occurrence": {**DAILY, "hour": 4}},
+    )
+    assert fake.schedules["rs-fake-1"]["occurrence"]["hour"] == 4
 
 
 async def test_an_update_6_3_would_take_for_something_else_is_refused_first(fake):

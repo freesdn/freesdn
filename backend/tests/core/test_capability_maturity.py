@@ -38,13 +38,26 @@ def test_danger_zone_capabilities_are_experimental():
 
 
 def test_freepbx_writes_are_beta_until_the_phone_and_freepbx_16_checks():
-    # Owner decision 2026-12-08: BETA now, not STABLE. STABLE waits for hang-up and
+    # Project decision 2026-12-08: BETA now, not STABLE. STABLE waits for hang-up and
     # transfer on a real phone-to-phone call and the reads on a FreePBX 16; the note
     # names both gaps until then.
     info = get_capability_maturity("voip_freepbx_write")
     assert info.maturity is CapabilityMaturity.BETA
     assert "not yet covered: hang-up and transfer" in info.notes.lower()
     assert "freepbx 16" in info.notes.lower()
+
+
+def test_storage_is_beta_with_its_gaps_named():
+    # Project decision 2026-12-31: BETA, on the recordings of every read and every offered
+    # write. The note keeps what is missing for more than that.
+    from app.adapters.base import WriteMaturity
+    from app.adapters.maturity import ADAPTER_MATURITY
+
+    info = get_capability_maturity("storage")
+    assert info.maturity is CapabilityMaturity.BETA
+    assert ADAPTER_MATURITY["truenas"].write_maturity is WriteMaturity.LIVE_VALIDATED
+    assert "not yet covered: pool and dataset changes on physical disks" in info.notes.lower()
+    assert "stay withheld" in info.notes.lower()
 
 
 def test_verified_capabilities_are_beta():

@@ -5,7 +5,7 @@
     },
     "header": {
       "title": "Registros y auditoría",
-      "subtitle": "Flujo unificado de actividad del sistema y resumen de estado"
+      "subtitle": "Flujo unificado de actividad del sistema y resumen de salud"
     },
     "tabs": {
       "overview": "Resumen",
@@ -50,8 +50,8 @@
       "viewDetails": "Ver detalles"
     },
     "overview": {
-      "loadError": "No se pudieron cargar los datos de estado del sistema. Inténtalo de nuevo.",
-      "loading": "Cargando estado del sistema…",
+      "loadError": "No se pudieron cargar los datos de salud del sistema. Inténtalo de nuevo.",
+      "loading": "Cargando salud del sistema…",
       "kpi": {
         "events24h": "Eventos (24 h)",
         "inSevenDays": "{{count}} en 7 días",

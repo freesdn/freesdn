@@ -20,6 +20,11 @@ import ipaddress
 import os
 import re
 
+_BLANKS = r"[\s\u200b\ufeff]*"
+_SIGN = r"[=+\-@\uff1d\uff0b\uff0d\uff20]"
+_FORMULA = re.compile(rf"{_BLANKS}{_SIGN}|[\t\r\n]")
+_FORMULA_AFTER_SEMICOLON = re.compile(rf";(?={_BLANKS}{_SIGN})")
+
 
 def csv_safe(value: Any) -> Any:
     """Neutralize spreadsheet formula injection in a CSV cell.
@@ -29,10 +34,17 @@ def csv_safe(value: Any) -> Any:
     exports carry attacker-influenceable values (device/host/user names, log
     messages). Prefix a single quote to force text; non-strings pass through.
     csv.writer still handles delimiter/quote escaping on top of this.
+
+    A blank in front does not stop a spreadsheet, nor does the full width that a
+    Chinese keyboard types. A Spanish or German one starts a new cell at each
+    semicolon, so what follows one counts as a start too. The pages have the same
+    rule for the files they write (``lib/csv.ts``).
     """
     if not isinstance(value, str) or not value:
         return value
-    return "'" + value if value[0] in ("=", "+", "-", "@", "\t", "\r") else value
+    if _FORMULA.match(value):
+        value = "'" + value
+    return _FORMULA_AFTER_SEMICOLON.sub(";'", value)
 
 
 import socket

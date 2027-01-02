@@ -37,5 +37,5 @@ export { StatusIndicator, StatusBadge } from './status-indicator';
 export { Switch } from './switch';
 export { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs';
 export { Textarea } from './textarea';
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './tooltip';
+export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, TooltipStop } from './tooltip';
 

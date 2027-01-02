@@ -7,7 +7,7 @@ FreeSDN - Audit Endpoints
 Audit logging and security event endpoints.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     org_scope_or_platform,
 )
+from app.core.file_names import utc_stamp
 from app.db import get_session
 from app.models import User
 from app.schemas.core import PaginatedResponse
@@ -108,6 +109,9 @@ class AuditExportRequest(BaseModel):
     end_date: datetime | None = None
     actions: list[str] | None = Field(None, max_length=64)
     resource_types: list[str] | None = Field(None, max_length=64)
+    # The two other filters of the page (GET /logs), with its limits.
+    search: str | None = Field(None, max_length=128)
+    site_id: UUID | None = None
     format: str = Field(default="json", pattern="^(json|csv)$")
 
     @field_validator("actions", "resource_types")
@@ -643,6 +647,8 @@ async def export_audit_logs(
         actions=export_request.actions,
         resource_types=export_request.resource_types,
         organization_id=org_id,
+        site_id=export_request.site_id,
+        search=export_request.search,
         limit=1,
         offset=0,
     )
@@ -655,6 +661,8 @@ async def export_audit_logs(
         actions=export_request.actions,
         resource_types=export_request.resource_types,
         organization_id=org_id,
+        site_id=export_request.site_id,
+        search=export_request.search,
         limit=EXPORT_LIMIT,
     )
 
@@ -684,7 +692,7 @@ async def export_audit_logs(
             pass
 
     content_type = "application/json" if export_request.format == "json" else "text/csv"
-    filename = f"audit_export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.{export_request.format}"
+    filename = f"audit_export_{utc_stamp()}.{export_request.format}"
 
     headers = {"Content-Disposition": f"attachment; filename={filename}"}
     if truncated:

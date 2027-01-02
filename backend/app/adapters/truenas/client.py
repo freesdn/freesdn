@@ -57,6 +57,7 @@ from app.adapters.truenas.constants import (
     MAX_RESPONSE_BYTES,
 )
 from app.core.http_client import build_async_client
+from app.core.login_backoff import TRUENAS_LOGIN_LIMIT_WORDS
 from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,14 @@ logger = logging.getLogger(__name__)
 class TrueNASAPIError(AdapterError):
     """Generic TrueNAS API failure (non-auth, non-network)."""
 
-    def __init__(self, message: str, status_code: int = 0, body: str = "", errname: str = ""):
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 0,
+        body: str = "",
+        errname: str = "",
+        reason: str = "",
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.body = body
@@ -74,6 +82,33 @@ class TrueNASAPIError(AdapterError):
         # "Method call error". Callers that need to distinguish "not found"
         # from a real failure match on this rather than scraping the string.
         self.errname = errname
+        #: What the middleware, or the job it ran, said in words. Nothing else of an
+        #: answer goes to a page.
+        self.reason = reason
+
+    @property
+    def refusal_words(self) -> str | None:
+        """Why TrueNAS said no, for the page: its own reason ("[EEXIST] Dataset already
+        exists"), else its HTTP status. "TrueNASAPIError" told nobody what to correct
+        (E1805). Never the body of an HTTP answer: that one can be a proxy's page."""
+        reason = " ".join(self.reason.split())
+        if reason:
+            return f"TrueNAS's answer: {reason}"
+        if 400 <= self.status_code < 500:
+            return f"TrueNAS refused it with HTTP {self.status_code}"
+        return None
+
+
+class TrueNASLoginLimitError(TrueNASAPIError):
+    """TrueNAS takes 20 logins in a minute from one address and refuses the others for the
+    rest of that minute (measured on 25.10.8, E1877). It looked at no key and did nothing."""
+
+    def __init__(self) -> None:
+        super().__init__(TRUENAS_LOGIN_LIMIT_WORDS, errname="EBUSY")
+
+    @property
+    def refusal_words(self) -> str:
+        return str(self)
 
 
 class _BearerAuth(httpx.Auth):
@@ -172,7 +207,7 @@ class TrueNASClient:
                 auth, self._password_auth = _BearerAuth(self.password), auth
         self._client = build_async_client(
             base_url=self.base_url,
-            verify=appliance_tls_context(self.verify_ssl, adapter_id="truenas"),
+            verify=appliance_tls_context(self.verify_ssl, adapter_id="truenas", host=self.host),
             trust_env=False,
             timeout=httpx.Timeout(self.timeout, connect=DEFAULT_CONNECT_TIMEOUT),
             follow_redirects=False,

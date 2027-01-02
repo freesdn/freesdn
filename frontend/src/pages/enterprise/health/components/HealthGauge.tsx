@@ -25,7 +25,7 @@ export function HealthGauge({ score, size = 'lg' }: { score: number | null | und
 
   return (
     <div className="relative inline-flex items-center justify-center">
-      <svg width={dim} height={dim} className="-rotate-90">
+      <svg aria-hidden="true" width={dim} height={dim} className="-rotate-90">
         <circle
           cx={radius + stroke}
           cy={radius + stroke}

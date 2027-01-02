@@ -11,7 +11,8 @@
     },
     "export": {
       "successTitle": "导出完成",
-      "successDescription": "审计日志已下载。操作筛选器会应用于导出内容，搜索和站点则不会。",
+      "successDescription": "审计日志已下载。文件包含符合搜索、操作和站点筛选条件的行。",
+      "successWhole": "已下载全部审计日志。如只需导出一部分，请在“审计日志”标签页设置筛选条件后再导出。",
       "truncatedTitle": "导出已截断",
       "truncatedDescription": "已导出 {{total}} 行匹配结果中的前 {{limit}} 行。请在“审计日志”选项卡中选择一种操作，以减少导出的行数。",
       "errorTitle": "导出失败",

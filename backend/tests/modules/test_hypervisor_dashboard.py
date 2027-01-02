@@ -241,7 +241,8 @@ def test_fleet_age_includes_time_waiting_for_other_controllers():
 def cached_service(monkeypatch):
     services._dashboard_cache.clear()
     clock = SimpleNamespace(value=100.0)
-    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: clock.value))
+    fake = SimpleNamespace(monotonic=lambda: clock.value, time=services.time.time)
+    monkeypatch.setattr(services, "time", fake)
     svc = services.HypervisorService(MagicMock())
     ctrl = SimpleNamespace(id=uuid4(), name="lab", host="lab.invalid", config={})
     mocked = AsyncMock(return_value=observe())

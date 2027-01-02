@@ -1,19 +1,26 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
 
+type PressableOptions =
+  | { role?: 'button' | 'checkbox'; label?: string; expanded?: boolean }
+  | { role: 'group' | null; label: string; expanded?: boolean };
+
 /**
  * Keyboard reach for a hand-built clickable card or row: it takes focus and Enter or Space runs the same action as
  * a click (the shared DataTable does the same for clickable rows).
  *
  * `role: 'button'` is only right when the element holds no other control; a card or row with buttons or links
- * inside passes `{ role: null }` and stays a focusable group. `expanded` is for one that opens and closes a part below.
+ * inside is a `group`, a table row keeps its own role (`null`). The browser takes no name from the content of those
+ * two, so a screen reader stopped there and said nothing: they pass a `label`. `expanded` is for one that opens and
+ * closes a part below.
  */
 export function pressable(
   onActivate: (() => void) | undefined,
-  { role = 'button', expanded }: { role?: 'button' | null; expanded?: boolean } = {},
-): { role?: 'button'; tabIndex?: number; 'aria-expanded'?: boolean; onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void } {
+  { role = 'button', label, expanded }: PressableOptions = {},
+): { role?: 'button' | 'checkbox' | 'group'; 'aria-label'?: string; tabIndex?: number; 'aria-expanded'?: boolean; onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void } {
   if (!onActivate) return {};
   return {
     ...(role ? { role } : {}),
+    ...(label ? { 'aria-label': label } : {}),
     tabIndex: 0,
     ...(expanded === undefined ? {} : { 'aria-expanded': expanded }),
     onKeyDown: (e) => {
@@ -58,7 +65,7 @@ function fromInnerControl(event: MouseEvent<HTMLElement>): boolean {
 export function opensPage(
   href: string,
   navigate: (to: string) => void,
-  options: { role?: 'button' | null } = {},
+  options: PressableOptions = {},
 ): ReturnType<typeof pressable> & {
   onClick: (e: MouseEvent<HTMLElement>) => void;
   onAuxClick: (e: MouseEvent<HTMLElement>) => void;

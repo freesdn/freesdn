@@ -61,6 +61,7 @@ it('says so when there are more results than one export holds', async () => {
   await user.click(screen.getByRole('button', { name: 'Export CSV' }));
   await waitFor(() => expect(downloadCsv).toHaveBeenCalledTimes(1));
   expect(lines()).toHaveLength(10_001);
+  expect(vi.mocked(downloadCsv).mock.calls[0][0]).toMatch(/^collector-logs-[\d-]+-first-10000-of-10500$/);
   expect(await screen.findByText(/newest 10,000 of 10,500/)).toBeInTheDocument();
 });
 

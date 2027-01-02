@@ -3,28 +3,84 @@
 
 from __future__ import annotations
 
+import unicodedata
 from html import escape
+from itertools import groupby
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, cast
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer
 
 _FONT_LOCK = Lock()
+_CHINESE, _KOREAN = "STSong-Light", "HYGothic-Medium"
+# The font of the image (backend/Dockerfile) with the letters that a PDF's Helvetica has
+# not: Polish, Czech, Hungarian, Turkish, Greek, Russian and more. It goes into the file.
+_WIDE = {
+    "Helvetica": Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+    "Helvetica-Bold": Path("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
+}
+
+
+def _register_fonts() -> dict[str, TTFont]:
+    """The fonts of a report, and for each Helvetica the wide one.
+
+    PDF's standard CJK font support preserves Chinese and Korean names. Rendering
+    those glyphs depends on the viewer's CJK font support; this is not PDF/A."""
+    with _FONT_LOCK:
+        known = pdfmetrics.getRegisteredFontNames()
+        for name in (_CHINESE, _KOREAN):
+            if name not in known:
+                pdfmetrics.registerFont(UnicodeCIDFont(name))
+        wide = {}
+        for font, path in _WIDE.items():
+            if path.is_file():  # not on a developer's machine without the image
+                if path.stem not in known:
+                    pdfmetrics.registerFont(TTFont(path.stem, str(path)))
+                wide[font] = cast(TTFont, pdfmetrics.getFont(path.stem))
+        return wide
+
+
+def _shown(char: str, font: str, wide: TTFont | None) -> tuple[str, str]:
+    """The font that has this character, and what is written: a question mark for one that
+    none has. A PDF made a black box of it, or left it out."""
+    if char == "\n" or char.encode("cp1252", "ignore"):
+        return font, char
+    if unicodedata.name(char, "").startswith("HANGUL"):
+        return _KOREAN, char
+    if "\u2e80" <= char <= "\ud7ff" or "\uf900" <= char <= "\ufaff" or "\uff00" <= char <= "\uffef":
+        return _CHINESE, char
+    # Hebrew and Arabic would come out from left to right.
+    if wide is not None and unicodedata.bidirectional(char) not in ("R", "AL"):
+        if ord(char) in wide.face.charToGlyph:
+            return wide.fontName, char
+    return font, "?"
+
+
+def _marked_up(raw: str, font: str, wide: TTFont | None) -> tuple[str, bool]:
+    """The text for a paragraph, each part in a font that has its letters; and whether its
+    lines break as in Chinese, between any two characters."""
+    shown = [_shown(char, font, wide) for char in unicodedata.normalize("NFC", raw)]
+    used = {name for name, _ in shown}
+    if wide is not None and wide.fontName in used:
+        # One name in two fonts looks broken, and the wide one has the plain letters too.
+        shown = [(wide.fontName if name == font else name, text) for name, text in shown]
+    text = ""
+    for name, group in groupby(shown, key=lambda pair: pair[0]):
+        part = escape("".join(text for _, text in group)).replace("\n", "<br/>")
+        text += part if name == font else f'<font name="{name}">{part}</font>'
+    return text, bool(used & {_CHINESE, _KOREAN})
 
 
 def write_sla_pdf(filepath: Path, data: dict[str, Any], title: str) -> None:
-    # PDF's standard CJK font support preserves Chinese policy names. Rendering
-    # those glyphs depends on the viewer's CJK font support; this is not PDF/A.
-    with _FONT_LOCK:
-        if "STSong-Light" not in pdfmetrics.getRegisteredFontNames():
-            pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    wide = _register_fonts()
 
     styles = {
         "title": ParagraphStyle(
@@ -48,13 +104,10 @@ def write_sla_pdf(filepath: Path, data: dict[str, Any], title: str) -> None:
     }
 
     def paragraph(value: object, style: str = "body") -> Paragraph:
-        raw = str(value)
-        text = escape(raw).replace("\n", "<br/>")
         selected = styles[style]
-        if any("\u2e80" <= char <= "\uffef" for char in raw):
-            selected = ParagraphStyle(
-                style + "-cjk", parent=selected, fontName="STSong-Light", wordWrap="CJK"
-            )
+        text, chinese = _marked_up(str(value), selected.fontName, wide.get(selected.fontName))
+        if chinese:
+            selected = ParagraphStyle(style + "-cjk", parent=selected, wordWrap="CJK")
         return Paragraph(text, selected)
 
     def percent(value: object) -> str:

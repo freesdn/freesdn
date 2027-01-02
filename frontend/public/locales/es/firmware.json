@@ -151,15 +151,15 @@
       "target": "Objetivo:",
       "allTypes": "Todos los tipos",
       "schedule": "Programación:",
-      "frequencyAt": "{{frequency}} a las {{time}}",
+      "runsAt": "{{when}} ({{zone}})",
       "totalRuns": "Ejecuciones totales:",
       "lastRun": "Última ejecución:",
       "nextRun": "Próxima ejecución: {{time}}",
       "unavailableTitle": "Las programaciones de firmware aún no pueden ejecutarse",
-      "unavailableDescription": "No hay ningún controlador de despliegue verificado conectado, así que una actualización programada fallaría antes de llegar a un dispositivo. Usa el flujo de firmware por etapas del controlador del dispositivo. Las programaciones existentes aún se pueden ver, desactivar y eliminar."
+      "unavailableDescription": "No hay ningún driver de despliegue verificado conectado, así que una actualización programada fallaría antes de llegar a un dispositivo. Usa el flujo de firmware por etapas del controlador del dispositivo. Las programaciones existentes aún se pueden ver, desactivar y eliminar."
     },
     "upgradeDialog": {
-      "unavailable": "Todavía no se puede iniciar una actualización desde aquí: no hay ningún controlador de despliegue verificado conectado. Usa el flujo de firmware por etapas del controlador del dispositivo.",
+      "unavailable": "Todavía no se puede iniciar una actualización desde aquí: no hay ningún driver de despliegue verificado conectado. Usa el flujo de firmware por etapas del controlador del dispositivo.",
       "title": "Actualizar firmware",
       "description_one": "Configura la actualización de firmware para {{count}} dispositivo",
       "description_other": "Configura la actualización de firmware para {{count}} dispositivos",

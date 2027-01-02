@@ -37,7 +37,7 @@ from app.core.events import (
     publish_controller_event,
     publish_device_event,
 )
-from app.core.login_backoff import login_limit_words_in
+from app.core.login_backoff import LOGIN_LIMIT_SENTENCES, login_limit_words_in
 from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.db.models import Controller, ControllerStatus, Device
@@ -550,14 +550,23 @@ async def _note_unlisted(
 _RUN_LOCK_SECONDS = 720
 
 
+def _says_no_error(stored: str | None) -> bool:
+    """Whether a login limit may be written over this ``last_error``. A real one stays: the
+    limit says nothing about the controller, and the next good check took its words away
+    and left "Error" without a reason (E1885)."""
+    return stored in (None, "", DETAILS_NOT_READ) or login_limit_words_in(stored) is not None
+
+
 def _not_syncing() -> Any:
     """What a controller is where nobody knows what it was before "syncing". Only a stored
     error says something: a good sync long ago does not make a controller nobody reaches
     connected, and the next status check settles "unknown". One whose devices were read
-    was reached, so that note is no such error (E1512)."""
+    was reached, so that note is no such error (E1512); nor is one that takes no more logins
+    for now (E1881)."""
+    no_error = (DETAILS_NOT_READ, *(f"{CONNECTION_FAILED}. {w}" for w in LOGIN_LIMIT_SENTENCES))
     return case(
         (
-            and_(Controller.last_error.is_not(None), Controller.last_error != DETAILS_NOT_READ),
+            and_(Controller.last_error.is_not(None), Controller.last_error.not_in(no_error)),
             ControllerStatus.ERROR.value,
         ),
         else_=ControllerStatus.UNKNOWN.value,
@@ -727,6 +736,10 @@ async def _discover_devices_for_controller(
                         )
                     )
                 else:
+                    # "started" went out and the Discovery page waits for the end of the run.
+                    # A login limit has a code of its own: the next run asks again, and
+                    # nothing is wrong with the controller (E1884).
+                    limited = login_limit_words_in(result.get("error"))
                     await _announce(
                         discovery_event(
                             "failed",
@@ -734,7 +747,7 @@ async def _discover_devices_for_controller(
                             controller_id=controller_id,
                             controller_name=state["name"],
                             # Our own reason code only; never adapter or vendor text.
-                            error="DiscoveryFailed",
+                            error="LoginLimit" if limited else "DiscoveryFailed",
                         )
                     )
             if result.get("success") and not result.get("skipped"):
@@ -1606,8 +1619,12 @@ async def _discover_devices_for_controller_impl(
                         "controller_id": controller_id,
                         "error": "discovery_device_scope_conflict",
                     }
-                current.status = ControllerStatus.ERROR
-                current.last_error = error
+                if not limited:
+                    # Logins it does not take for now are no fault of the connection: the
+                    # status stays, and the next run asks again (E1880).
+                    current.status = ControllerStatus.ERROR
+                if not limited or _says_no_error(current.last_error):
+                    current.last_error = error
                 config = dict(current.config or {})
                 history = config.get("error_history")
                 # Legacy exception bodies are not safe diagnostic fields. Keep
@@ -1640,6 +1657,8 @@ async def _discover_devices_for_controller_impl(
                 logger.warning("Discovery failure bookkeeping unavailable")
                 return failure
 
+            if limited:
+                return failure
             try:
                 await publish_controller_event(
                     EventType.CONTROLLER_SYNC_FAILED,

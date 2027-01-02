@@ -5,6 +5,7 @@ import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sidebar } from './Sidebar';
+import { ServerBand } from './ServerBand';
 import { TopBar } from './TopBar';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { useUIStore, useWebSocketStore } from '../../stores';
@@ -18,7 +19,7 @@ import { routeTransitionKey } from '../../lib/route-transition-key';
 import { RouteSnapshot } from './RouteSnapshot';
 import { useActiveTabTitle } from '@/hooks/useActiveTabTitle';
 import { useScrollTopOnPageChange } from '@/hooks/useScrollTopOnPageChange';
-import { useFocusOnPageChange } from '@/hooks/useFocusOnPageChange';
+import { useFocusInPlace } from '@/hooks/useFocusInPlace';
 import { useTableNames } from '@/hooks/useTableNames';
 import { useIconButtonHints } from '@/hooks/useIconButtonHints';
 import { useTruncationHints } from '@/hooks/useTruncationHints';
@@ -60,7 +61,8 @@ export function MainLayout({ children }: MainLayoutProps) {
   useActiveTabTitle(mainRef);
   const pageKey = routeTransitionKey(location.pathname);
   useScrollTopOnPageChange(pageKey);
-  useFocusOnPageChange(pageKey, mainRef);
+  // What was pressed may go away with the press: another page, another tab, a form in place of a list.
+  useFocusInPlace(mainRef);
   // Tables without a name of their own take the heading above them.
   useTableNames();
   // Icon-only buttons show their name on hover.
@@ -148,6 +150,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       >
         {/* Top bar */}
         <TopBar connectionStatus={connectionStatus} />
+        <ServerBand />
 
         {/* Page content with route transitions.
             Route-level ErrorBoundary keeps sidebar+topbar visible if a page

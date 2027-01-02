@@ -9,7 +9,8 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { localDate, toLocalInput } from '../localInput';
+import { formatDateTime } from '../formatLocale';
+import { comesTwice, localDate, toLocalInput } from '../localInput';
 
 let tz: string | undefined;
 beforeEach(() => {
@@ -57,4 +58,22 @@ it("dates an export by the reader's calendar", () => {
     return /\.tsx?$/.test(f) ? [p] : [];
   });
   expect(walk(PAGES).filter((p) => /new Date\(\)\.toISOString\(\)\.slice\(0,\s*10\)/.test(readFileSync(p, 'utf8')))).toEqual([]);
+});
+
+it('tells the two equal hours of the night the clocks go back apart, and names no zone at any other time', () => {
+  const at = Date.parse;
+  expect(formatDateTime(at('2027-11-07T05:30:00Z'), 'timeShort', 'en')).toMatch(/^1:30\sAM EDT$/);
+  expect(formatDateTime(at('2027-11-07T06:30:00Z'), 'timeShort', 'en')).toMatch(/^1:30\sAM EST$/);
+  expect(formatDateTime(at('2027-11-07T06:30:10Z'), 'dateTime', 'en')).toMatch(/^Nov 7, 2027, 1:30:10\sAM EST$/);
+  expect(formatDateTime(at('2027-11-07T06:30:10Z'), 'date', 'en')).toBe('Nov 7, 2027');
+  for (const [iso, twice] of [['04:59:59', false], ['05:00:00', true], ['05:59:59', true], ['06:00:00', true], ['06:59:59', true], ['07:00:00', false]] as const) {
+    expect([iso, comesTwice(at(`2027-11-07T${iso}Z`))]).toEqual([iso, twice]);
+  }
+  expect(comesTwice(at('2027-03-14T07:00:00Z'))).toBe(false);
+  expect(formatDateTime(at('2027-03-14T07:30:00Z'), 'timeShort', 'en')).toMatch(/^3:30\sAM$/);
+  process.env.TZ = 'Asia/Kathmandu';
+  expect(comesTwice(at('2027-11-07T06:30:00Z'))).toBe(false);
+  // Half an hour back: Lord Howe Island, 1:30 to 2:00 comes twice.
+  process.env.TZ = 'Australia/Lord_Howe';
+  expect([at('2027-04-03T14:29:00Z'), at('2027-04-03T14:31:00Z'), at('2027-04-03T15:29:00Z'), at('2027-04-03T15:31:00Z')].map(comesTwice)).toEqual([false, true, true, false]);
 });

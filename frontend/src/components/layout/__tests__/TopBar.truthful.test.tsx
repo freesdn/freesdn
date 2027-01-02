@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import { fillIn, renderWithProviders } from '@/test-utils';
+import { fillIn, renderWithProviders, turns } from '@/test-utils';
 import { TopBar } from '../TopBar';
 
 const mocks = vi.hoisted(() => ({
@@ -152,7 +152,7 @@ describe('the notification bell', () => {
     const user = await openBell();
     await user.click(await screen.findByRole('button', { name: 'Clear all' }));
     await waitFor(() => expect(mocks.mark).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 200));
+    await turns();
     expect(mocks.mark).toHaveBeenCalledTimes(1);
   });
 

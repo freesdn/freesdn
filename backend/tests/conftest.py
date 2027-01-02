@@ -132,6 +132,15 @@ def loopback_devices_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _health_is_asked_anew_in_each_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The health routes keep their answer for a second, and a lock belongs to one loop."""
+    from app.api.v1.endpoints import health
+
+    monkeypatch.setattr(health, "_answers", {}, raising=False)
+    monkeypatch.setattr(health, "_asking", {}, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _backup_files_may_live_in_the_temp_dir(monkeypatch: pytest.MonkeyPatch) -> None:
     """Allow the system temp dir as a local backup root, as an operator would.
 

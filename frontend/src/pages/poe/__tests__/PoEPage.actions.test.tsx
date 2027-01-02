@@ -239,7 +239,22 @@ describe('PoE schedules', { timeout: 20_000 }, () => {
     expect(within(dialog).getByText(/time zone UTC/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(poe.updateSchedule).toHaveBeenCalledTimes(1));
-    expect(poe.updateSchedule.mock.calls[0][1]).not.toHaveProperty('timezone');
+    expect(poe.updateSchedule.mock.calls[0][1]).toMatchObject({ timezone: 'UTC', power_off_time: '22:00' });
+  });
+
+  it('lets another zone be chosen', async () => {
+    // The switches stand in Kathmandu, the reader does not: the zone was named, but could not be chosen.
+    const user = userEvent.setup();
+    open('schedules');
+    await user.click(await screen.findByRole('button', { name: 'Actions for Night' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    const again = await screen.findByRole('dialog', { name: 'Edit PoE schedule' });
+    await user.click(within(again).getByRole('combobox', { name: 'Time zone' }));
+    await user.click(within(await screen.findByRole('listbox')).getByText('Asia/Kathmandu'));
+    expect(within(again).getByText(/time zone Asia\/Kathmandu/)).toBeInTheDocument();
+    await user.click(within(again).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(poe.updateSchedule).toHaveBeenCalledTimes(1));
+    expect(poe.updateSchedule.mock.calls[0][1]).toMatchObject({ timezone: 'Asia/Kathmandu' });
   });
 
   it('makes a new schedule in the zone of the browser', async () => {

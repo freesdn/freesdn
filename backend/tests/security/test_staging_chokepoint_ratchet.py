@@ -50,8 +50,8 @@ _APP = Path(__file__).resolve().parents[2] / "app"
 #: routers, and a new direct-to-device write added there would merge with no
 #: signal whatsoever. The writes that are there today are deliberate and gated
 #: (see the NOTE at app/modules/cameras/api.py:2665), but they were invisible to
-#: the ratchet AND absent from docs/agents/STAGING-MIGRATION.md, so the tracked
-#: inventory understated the real surface.
+#: the ratchet AND absent from the tracked inventory, which understated the real
+#: surface.
 SCAN_ROOTS = [_APP / "api" / "v1" / "endpoints", _APP / "modules"]
 
 #: Kept for the messages and for locating a pinned file.
@@ -188,8 +188,6 @@ KNOWN_DIRECT_WRITE_ENDPOINTS: dict[str, set[str]] = {
     # about the applier. They are pinned rather than exempted so that the
     # inventory shows the true surface and a NEW name in any of them fails here.
     #
-    # These belong in docs/agents/STAGING-MIGRATION.md, which currently does not
-    # mention app/modules at all.
     # None left (2026-11-13): the firewall gateway API, the VoIP service and
     # the hypervisor service, the last three files pinned here, write through
     # the staging envelopes below. A new direct write in app/modules or the

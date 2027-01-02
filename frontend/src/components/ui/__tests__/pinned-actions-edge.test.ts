@@ -20,4 +20,20 @@ describe('pinned actions column edge', () => {
     expect(pinned?.[1]).toContain('position: sticky');
     expect(pinned?.[1]).not.toContain('box-shadow');
   });
+
+  // The dark theme's shade (0.18) stood on white as a grey band beside the buttons.
+  it('has a fainter shade in light than in dark', () => {
+    const shade = (rule: string) => Number(new RegExp(`\\n${rule} \\{\\s*--pinned-shade: rgb\\(0 0 0 / ([\\d.]+)\\)`).exec(css)?.[1]);
+    expect(shade('\\[data-x-overflow\\]')).toBeLessThanOrEqual(0.08);
+    expect(shade('\\.dark \\[data-x-overflow\\]')).toBeGreaterThan(0.1);
+    expect(css).toContain('linear-gradient(to left, var(--pinned-shade), transparent)');
+  });
+});
+
+// /backups stacks its three buttons on a phone. Two in a row made that column twice as wide, over the last success.
+it('two buttons in a row on a phone, but not where the row stacks them itself', () => {
+  const rule = /> div:has\(> :nth-child\(3\)\)(\S*) \{\s*flex-wrap: wrap;/.exec(css);
+  expect(rule?.[1]).toBe(":not([class*='flex-col'])");
+  const page = readFileSync(join(__dirname, '..', '..', '..', 'pages', 'backups', 'DeviceConfigBackupsSection.tsx'), 'utf8');
+  expect(page).toContain('gap-1 max-lg:flex-col max-lg:items-end');
 });

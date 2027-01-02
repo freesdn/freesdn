@@ -17,8 +17,9 @@ import pytest
 
 from app.adapters.unifi.adapter import UniFiAdapter
 from app.adapters.unifi.client import UniFiClient
-from app.adapters.unifi.exceptions import UniFiAPIError, UniFiAuthError
+from app.adapters.unifi.exceptions import UniFiAPIError, UniFiAuthError, UniFiConnectionError
 from app.core.login_backoff import operator_login_test
+from app.services.connection_error_hint import connection_error_hint
 
 BACKEND = Path(__file__).resolve().parents[2]
 
@@ -267,3 +268,23 @@ async def test_a_login_waiting_for_another_with_no_answer_sends_nothing(monkeypa
     assert "still waiting for the console's answer" in str(raised.value)
     assert not isinstance(raised.value, UniFiAuthError)
     assert seen == []
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_host_without_a_unifi_login_page_is_no_wrong_password(known: bool) -> None:
+    """E1793: another web server at that address was told as "Authentication failed"."""
+    client, seen = await _client(404)
+    if not known:
+        client._explicit_os_mode = None
+    with pytest.raises(UniFiConnectionError) as told:
+        await client.login()
+    assert len(seen) == (1 if known else 2)
+    assert connection_error_hint(told.value).startswith("Cannot reach the controller. ")
+    # Nothing was refused: the next try is not held back.
+    with pytest.raises(UniFiConnectionError):
+        await client.login()
+
+
+async def test_a_400_of_the_login_page_stays_a_refused_login() -> None:
+    client, _ = await _client(400)
+    assert await client.login() is False

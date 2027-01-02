@@ -25,14 +25,13 @@ export function LoginPage() {
   useDocumentTitle(t('LoginPageComponent.login.heading'));
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, verifyMfa, isLoading, error, mfaPending, mfaToken, clearError, isAuthenticated, _isHydrated, _isAuthInitialized } = useAuthStore();
+  const { login, verifyMfa, isLoading, error, mfaPending, mfaToken, clearError, isAuthenticated, endedNotice, _isHydrated, _isAuthInitialized } = useAuthStore();
   
   const [loginInput, setLoginInput] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
-  const [checkingSetup, setCheckingSetup] = useState(true);
   // SSO failures are reported by SSOLoginButtons rather than the auth store,
   // so they need their own slot. SSOLoginButtons renders nothing when no
   // provider is configured (or in demo mode), so this stays invisible then.
@@ -40,7 +39,10 @@ export function LoginPage() {
   
   // The page to return to, with its tab, filters and site (see lib/returnPath).
   const from = returnPathAfterLogin(location.state, location.search);
-  const notice = signInNotice(location.state);
+  // Sign out opens this page itself and brings no state along.
+  const notice = signInNotice(location.state) ?? endedNotice;
+  // Somebody was signed in here a moment ago, so the setup is done. A server that hangs must not hold the notice back.
+  const [checkingSetup, setCheckingSetup] = useState(!notice);
 
   // The register page shows the same store message: what was refused here says nothing there.
   useEffect(() => () => clearError(), [clearError]);
@@ -245,15 +247,7 @@ export function LoginPage() {
                 </div>
                 
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="password">{t('LoginPageComponent.login.passwordLabel')}</Label>
-                    <Link
-                      to="/forgot-password"
-                      className="text-xs text-muted-foreground hover:text-primary transition-colors"
-                    >
-                      {t('LoginPageComponent.login.forgotPassword')}
-                    </Link>
-                  </div>
+                  <Label htmlFor="password">{t('LoginPageComponent.login.passwordLabel')}</Label>
                   <div className="relative">
                     <Input className="pr-10"
                       id="password"
@@ -280,20 +274,29 @@ export function LoginPage() {
                   </div>
                 </div>
 
-                {/* Remember me — opts into the extended (30-day) session window. */}
-                <label
-                  htmlFor="rememberMe"
-                  className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none"
-                >
-                  <input
-                    id="rememberMe"
-                    type="checkbox"
-                    className="h-4 w-4 rounded border-input accent-primary"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                  />
-                  {t('LoginPageComponent.login.rememberMe')}
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  {/* Remember me — opts into the extended (30-day) session window. */}
+                  <label
+                    htmlFor="rememberMe"
+                    className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none"
+                  >
+                    <input
+                      id="rememberMe"
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-input accent-primary"
+                      checked={rememberMe}
+                      onChange={(e) => setRememberMe(e.target.checked)}
+                    />
+                    {t('LoginPageComponent.login.rememberMe')}
+                  </label>
+                  {/* Below the password: it stood between the two fields, so name, Tab, password, Enter opened it. */}
+                  <Link
+                    to="/forgot-password"
+                    className="py-1 text-xs text-muted-foreground hover:text-primary transition-colors"
+                  >
+                    {t('LoginPageComponent.login.forgotPassword')}
+                  </Link>
+                </div>
               </div>
 
               <Button type="submit" className="w-full" disabled={isLoading}>

@@ -123,10 +123,10 @@ describe('panels without a measurement', () => {
 
   it('says which device an alert is about, and cuts neither line', async () => {
     vi.mocked(alertRulesApi.listAlerts).mockResolvedValue({
-      data: { alerts: [{ id: 'a-1', title: '[CRITICAL] Device offline', message: 'sw-01: device.status is 0 (threshold: < 1)', severity: 'critical', device_id: 'dev-uuid-1', fired_at: '2026-12-20T00:00:00Z' }], total: 1 },
+      data: { alerts: [{ id: 'a-1', title: '[CRITICAL] Device offline', message: 'sw-01: The device is offline', severity: 'critical', device_id: 'dev-uuid-1', fired_at: '2026-12-20T00:00:00Z' }], total: 1 },
     } as never);
     renderWithProviders(<ActiveAlertsPanel />);
-    expect(await screen.findByText('sw-01: device.status is 0 (threshold: < 1)')).not.toHaveClass('truncate');
+    expect(await screen.findByText('sw-01: The device is offline')).not.toHaveClass('truncate');
     expect(screen.getByText('[CRITICAL] Device offline')).not.toHaveClass('truncate');
   });
 });

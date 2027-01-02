@@ -9,11 +9,12 @@
  * needs `cameras.manage_ptz` (see ./cameraPermissions).
  */
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm, Controller } from "react-hook-form";
+import { keepTyped } from "@/lib/keepTyped";
 import { camerasApi } from "@/lib/api";
 import type { PTZPatrol, PTZPatrolAction } from "@/lib/api";
 import type { PTZTourWriteResult } from "@/lib/api/cameras";
@@ -110,12 +111,16 @@ function TourCard({
     [watchedActions],
   );
 
+  // Not over what somebody is typing: the tours are read again by themselves, for example when the server was away.
+  // The stops are one value: their order is the tour, and the camera numbers them by it.
+  const { isDirty } = tourForm.formState;
+  const tourRead = useRef<TourFormValues | null>(null);
   useEffect(() => {
-    tourForm.reset({
-      name: tour.name,
-      enabled: tour.enabled,
-      actions: tour.actions.map((a) => ({ ...a })),
-    });
+    const read = { name: tour.name, enabled: tour.enabled, actions: tour.actions.map((a) => ({ ...a })) };
+    const next = isDirty ? keepTyped(tourForm.getValues(), tourRead.current, read) : read;
+    tourRead.current = read;
+    tourForm.reset(read);
+    if (isDirty) (["name", "enabled", "actions"] as const).forEach((key) => tourForm.setValue(key, next[key], { shouldDirty: true }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tour]);
 
@@ -147,6 +152,8 @@ function TourCard({
     },
     onSuccess: () => {
       setSaveStatus("success");
+      // Saved: from here on the form follows the camera again.
+      tourForm.reset(tourForm.getValues());
       setEditing(false);
       qc.invalidateQueries({ queryKey: ["camera", cameraId, "ptz-tours"] });
       settle.schedule(() => setSaveStatus("idle"), 2000);

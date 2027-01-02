@@ -52,7 +52,8 @@ import json
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable, Sequence
+import traceback
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -252,22 +253,63 @@ def _failure_reason(why: BaseException | str) -> str:
     return storable_text(said if isinstance(said, JudgedText) else said[:1000])
 
 
+def _traceback_without(secrets: frozenset[str]) -> str:
+    """The current error's traceback for the server log, without ``secrets``: a device can
+    repeat what a change sent in its refusal (E1842). Line by line for the short ones, each
+    of which takes its whole line."""
+    from app.core.redaction import without_values_by_line
+
+    return without_values_by_line(traceback.format_exc(), secrets)
+
+
 def _said_or_name(exc: BaseException, sent: frozenset[str] = frozenset()) -> str:
     """Why a write failed, for its row and its reply: the words an error has for the page,
     else the name of its class. A change of a group said only the name (E1692). ``sent``:
     the secrets of the change, masked where a device's words repeat one."""
+    from app.core.redaction import without_values
+
     if isinstance(exc, AdapterRefusedError):
         # The device answered with its reason for saying no, in text meant
         # for its own user ("Alias in use"): keep that, not the class name.
-        return _failure_reason(exc)
+        masked = without_values(str(exc), sent)
+        return _failure_reason(exc if masked == str(exc) else masked)
     # "UniFiAPIError", "OmadaApiError" and "MikroTikAPIError" told nobody why (E1631,
     # E1638, E1723).
     words = getattr(exc, "refusal_words", None)
     if not isinstance(words, str):
         return type(exc).__name__
+    return _failure_reason(str(without_values(words, sent)))
+
+
+def _words_of_its_cause(why: BaseException | None, sent: frozenset[str]) -> str:
+    """What the device said at the step that ended a write whose outcome is open, for the end
+    of the fixed sentence (E1810). Not when it says that nothing was changed: that is true
+    of this step alone, and the write before it may stand (E1820). Without the secrets of
+    the change, also in a device's own reason (E1823)."""
+    words = str(why) if isinstance(why, AdapterRefusedError) else None
+    if words is None:
+        words = getattr(why, "refusal_words", None)
+    if not isinstance(words, str) or not words.strip() or "nothing was" in words.lower():
+        return ""
     from app.core.redaction import without_values
 
-    return _failure_reason(str(without_values(words, sent)))
+    return f" The last step failed: {_failure_reason(str(without_values(words, sent)))}"
+
+
+def _hide_what_was_sent(response: Any, sent: frozenset[str]) -> None:
+    """Mask the secrets of a change in the words of a failed answer, in the answer itself:
+    the row, the reply and the caller that takes a failed result back read the same object.
+    Only an error that was raised was masked (E1838)."""
+    from app.core.redaction import without_values
+
+    for name in ("error", "message"):
+        words = adapter_result_field(response, name)
+        if not isinstance(words, str) or (masked := without_values(words, sent)) == words:
+            continue
+        if isinstance(response, MutableMapping):
+            response[name] = masked
+        else:
+            setattr(response, name, masked)
 
 
 def _names_nothing(exc: BaseException) -> bool:
@@ -404,6 +446,7 @@ _TARGET_WITHIN: dict[str, str] = {
     "proxmox.snapshot.create": "vmid",
     "proxmox.snapshot.delete": "vmid",
     "proxmox.snapshot.rollback": "vmid",
+    "switch.port.bounce": "port_index",
     "switch.port.enabled": "port_index",
     "switch.port.poe": "port_index",
     "unifi.clients.block": "site",
@@ -1214,10 +1257,21 @@ class AdapterStagingService:
             .where(stale, AdapterPendingChange.id.not_in(under_way))
             .values(
                 status=STATUS_RECONCILIATION_REQUIRED,
-                failure_reason=(
-                    f"{APPLY_STOPPED}: the outcome on the "
-                    "controller is UNKNOWN. Verify the device before re-staging - "
-                    "the change may already have been applied."
+                failure_reason=case(
+                    (
+                        AdapterPendingChange.feature == "switch.port.bounce",
+                        func.concat(
+                            f"{APPLY_STOPPED}: port ",
+                            AdapterPendingChange.payload["port_index"].astext,
+                            " may be switched off. Look at the switch, and switch the port on "
+                            "if it is off.",
+                        ),
+                    ),
+                    else_=(
+                        f"{APPLY_STOPPED}: the outcome on the "
+                        "controller is UNKNOWN. Verify the device before re-staging - "
+                        "the change may already have been applied."
+                    ),
                 ),
             )
         )
@@ -2475,7 +2529,7 @@ class AdapterStagingService:
         # ``force=true`` with NO confirmation, the exact asymmetry the per-vendor gates
         # were added over several waves to close (an operator who legitimately lowered
         # ADAPTER_READ_ONLY for a create could blind-apply a rule/NAT/extension delete
-        # that cuts access). Enforce the owner rule "ALL deletes require explicit
+        # that cuts access). Enforce the project rule "ALL deletes require explicit
         # confirmation" once, centrally, so a newly-added vendor can never silently ship
         # a blind-applyable delete. Reads the authoritative ``preflight_payload`` (whose
         # ``confirmed`` is the apply-request flag), and is redundant/harmless for the
@@ -2625,7 +2679,7 @@ class AdapterStagingService:
             with (
                 apply_window(),
                 counting_device_writes(change_id) as ledger,
-                collecting_sent_secrets() as opened,
+                collecting_sent_secrets(ledger_secrets(change.payload) | _sent_secrets) as opened,
             ):
                 # Proxmox repeats confirmation in its device-aware preflights.
                 # Passing the persisted row loses that decision and incorrectly
@@ -2699,6 +2753,7 @@ class AdapterStagingService:
             # tunnel's private key, stored sealed.
             sent = secret_values(change.payload) | _sent_secrets | frozenset(opened)
             if adapter_result_field(response, "success") is False:
+                _hide_what_was_sent(response, sent)
                 from app.adapters.base import (
                     KNOWN_OUTCOME_CODES,
                     UNSETTLED_RESULT_CODES,
@@ -2828,8 +2883,6 @@ class AdapterStagingService:
             except Exception:
                 # Audit failures are loud but never fail the apply —
                 # the action already happened on the live device.
-                import logging
-
                 logging.getLogger(__name__).exception(
                     "audit row for change=%s feature=%s could not be "
                     "written; apply already succeeded",
@@ -2874,6 +2927,12 @@ class AdapterStagingService:
             # exposed in the re-raised 502 response below, so persisting it adds
             # no new leakage. (The generic-Exception branch below stays
             # sanitized to the class name, since those carry raw client errors.)
+            # Without a secret of the change that the device repeats, there and here (E1838).
+            from app.core.redaction import without_values
+
+            secrets = ledger_secrets(change.payload) | _sent_secrets | frozenset(opened)
+            if (hidden := without_values(exc.detail, secrets)) != exc.detail:
+                exc.detail = hidden
             _detail = exc.detail
             # FreeSDN's own list of what to set by hand is kept whole (E587).
             whole = isinstance(_detail, JudgedText)
@@ -2926,8 +2985,7 @@ class AdapterStagingService:
             # fragments. Surface only the exception class to the user;
             # log the full repr server-side so operators can correlate
             # by request_id.
-            import logging
-
+            secrets = ledger_secrets(change.payload) | _sent_secrets | frozenset(opened)
             if _in_request:
                 # The request that made this write re-raises the exception
                 # itself, and decides what to log; an adapter's message can
@@ -2939,12 +2997,12 @@ class AdapterStagingService:
                     type(exc).__name__,
                 )
             else:
-                logging.getLogger(__name__).exception(
-                    "apply_change failed for change=%s feature=%s",
+                logging.getLogger(__name__).error(
+                    "apply_change failed for change=%s feature=%s\n%s",
                     change_id,
                     change.feature,
+                    _traceback_without(secrets),
                 )
-            secrets = ledger_secrets(change.payload) | _sent_secrets | frozenset(opened)
             short = _said_or_name(exc, secrets)
             # A transport failure AFTER the request was sent (read timeout,
             # connection reset mid-response) does NOT mean the controller
@@ -2976,6 +3034,9 @@ class AdapterStagingService:
                     "Write acknowledgement or readback did not verify the outcome. "
                     "It may already have taken effect. Reconcile the device before re-staging."
                 )
+                # A job that the device accepted and then ended with a reason ("no space
+                # left"): the reason is the first thing to know (E1810).
+                change.failure_reason += _words_of_its_cause(exc.__cause__, secrets)
             if isinstance(exc, AdapterPartlyDoneError):
                 change.failure_reason = _failure_reason(exc)
             change.updated_by = actor_id

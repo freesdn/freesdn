@@ -4,7 +4,7 @@
 
 The worker evaluated and notified with the sites a rule's author could reach when it
 was saved, after they were deactivated, demoted or lost a site's grant.
-Owner decision 2026-12-16, option (a): such a rule is not
+Project decision 2026-12-16, option (a): such a rule is not
 evaluated, and the reply says why (``paused_reason``) until an administrator saves it
 again. A rule no one authored is not paused.
 """

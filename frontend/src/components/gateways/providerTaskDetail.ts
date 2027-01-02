@@ -20,7 +20,7 @@ const VERIFIED: Record<string, string> = {
   task_no_longer_running_effects_unverified: 'taskStopped',
   certificate_endpoint_verified: 'certificateVerified',
   certificate_fallback_endpoint_verified: 'certificateVerified',
-  // Node reboot / shutdown, watched from the cluster since 5849b2be3 (owner decision [6]).
+  // Node reboot / shutdown, watched from the cluster since 5849b2be3 (project decision [6]).
   node_back_with_new_boot_time: 'nodeRebootVerified',
   node_reported_offline_by_cluster: 'nodeShutdownVerified',
 };

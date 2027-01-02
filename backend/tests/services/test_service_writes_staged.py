@@ -400,7 +400,7 @@ async def test_drift_remediation_that_cannot_apply_contacts_nothing_and_records_
 
     assert out["push_status"] == "failed"
     assert "Drift auto-remediation is not available" in out["push_error"]
-    # Owner decision (a), 2026-12-10: drift is a record only; the gateway pages do it.
+    # Project decision (a), 2026-12-10: drift is a record only; the gateway pages do it.
     assert RECORDS_ONLY in out["push_error"]
     assert backups == [], "no pre-change backup for a push that cannot happen"
     assert dc.pushed_at is None and not dc.pushed_config
@@ -611,7 +611,7 @@ async def test_a_bulk_config_push_that_cannot_apply_contacts_nothing(
 
     with pytest.raises(FullConfigPushUnsupported, match="Bulk config push is not available") as e:
         await bulk._push_config_to_device(db_session, world.device, None)
-    # Owner decision (a), 2026-12-10: bulk config push is a record only.
+    # Project decision (a), 2026-12-10: bulk config push is a record only.
     assert RECORDS_ONLY in str(e.value) and "Firewall > Orchestration" in str(e.value)
 
     assert world.box.entered == 0

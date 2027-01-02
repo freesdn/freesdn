@@ -624,7 +624,7 @@
       "pickSite": "选择一个站点…",
       "noOtherSites": "您的组织中没有其他站点。请先在设置 → 站点中创建一个。",
       "followLinks": "随迁 PBX/分机关联",
-      "followLinksHint": "尝试将话机重新绑定到新站点中等效的 PBX（按主机 + 分机号匹配）。默认关闭，关联会被清除，以便自动关联选择正确的目标。",
+      "followLinksHint": "尝试将话机重新绑定到新站点上对应的 PBX（按主机 + 分机号匹配）。默认关闭，此时关联会被清除，以便自动关联选择正确的目标。",
       "planTitle": "迁移方案：",
       "fromTo": "从 → 到：",
       "shadowDeviceRow": "影子设备记录：",
@@ -833,7 +833,7 @@
       },
       "tls": {
         "label": "允许自签名 / 已过期的 TLS 证书",
-        "help": "仅当您的 PBX 使用自签名或已过期的证书时才勾选此项。默认采用严格验证。该覆盖按 PBX 生效并记录到审计日志。"
+        "help": "仅当您的 PBX 使用自签名或已过期的证书时才勾选此项。不验证时，FreeSDN 无法确认连接的确实是您的 PBX。默认会验证。此例外仅对该 PBX 生效，并会记录到审计日志。"
       }
     },
     "confirm": {
@@ -1707,8 +1707,7 @@
       "descriptionPlaceholder": "可选描述",
       "sipSettingsLabel": "SIP 设置 (JSON)",
       "networkSettingsLabel": "网络设置 (JSON)",
-      "customSettingsLabel": "自定义设置 (JSON)",
-      "invalidJson": "JSON 无效"
+      "customSettingsLabel": "自定义设置 (JSON)"
     },
     "toast": {
       "errorTitle": "错误",

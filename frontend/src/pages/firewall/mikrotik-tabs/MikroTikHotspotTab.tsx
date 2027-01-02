@@ -114,7 +114,7 @@ function serverFormOf(row: MikroTikHotspotServer): ServerForm {
 
 /**
  * What a user profile edit may empty: RouterOS 7.25.2 reads an empty rate limit as no limit, an empty idle timeout as
- * none and an empty shared-users as unlimited (main agent's lab check, 0b2605ce7). Its session timeout it refuses.
+ * none and an empty shared-users as unlimited (our lab check, 0b2605ce7). Its session timeout it refuses.
  */
 const PROFILE_CLEARABLE: ReadonlySet<string> = new Set(['comment', 'rate-limit', 'idle-timeout', 'shared-users']);
 

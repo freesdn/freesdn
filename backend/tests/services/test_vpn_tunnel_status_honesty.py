@@ -256,7 +256,7 @@ async def test_enable_on_a_failed_tunnel_pushes_and_reports_the_refusal(
     """The bug: this turned the tunnel green without contacting a gateway.
 
     One push, not two: the sides are one change group, and the first refusal
-    stops it (owner decision 2026-11-13), so side B is not configured after
+    stops it (project decision 2026-11-13), so side B is not configured after
     side A refused.
     """
     adapter.result = AdapterResult.fail("VPN push not supported", error_code="NOT_SUPPORTED")

@@ -1224,6 +1224,24 @@ def release_device_slots_on_exit(**_: Any) -> None:
         pass
 
 
+@worker_process_shutdown.connect  # type: ignore[untyped-decorator]
+def end_kept_console_sessions_on_exit(**_: Any) -> None:
+    """A pool process that exits logs out the UniFi sessions it kept for its tasks."""
+    import asyncio
+    import threading
+
+    client = _sys.modules.get("app.adapters.unifi.client")
+    if client is None or not client._KEPT_SESSIONS:
+        return
+    # In a thread that ends with the process: a name server without an answer would hold
+    # ``asyncio.run`` up for longer than the exit may take.
+    ending = threading.Thread(
+        target=lambda: asyncio.run(client.end_kept_sessions()), name="unifi-logout", daemon=True
+    )
+    ending.start()
+    ending.join(timeout=5.0)
+
+
 @task_failure.connect  # type: ignore[untyped-decorator]
 def on_task_failure(
     sender: Any,

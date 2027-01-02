@@ -5,6 +5,7 @@ import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 
 import { useDialogBehaviour } from '@/hooks/useDialogBehaviour';
 import { cn } from '../../lib/utils';
+import { WindowScopeLine } from './window-scope';
 import { buttonVariants } from './button';
 
 const PendingContext = React.createContext(false);
@@ -128,12 +129,15 @@ AlertDialogTitle.displayName = AlertDialogPrimitive.Title.displayName;
 const AlertDialogDescription = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Description>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Description>
->(({ className, ...props }, ref) => (
+>(({ className, children, asChild, ...props }, ref) => (
   <AlertDialogPrimitive.Description
     ref={ref}
     className={cn('text-sm text-muted-foreground', className)}
+    asChild={asChild}
     {...props}
-  />
+  >
+    {asChild ? children : <>{children}<WindowScopeLine /></>}
+  </AlertDialogPrimitive.Description>
 ));
 AlertDialogDescription.displayName =
   AlertDialogPrimitive.Description.displayName;

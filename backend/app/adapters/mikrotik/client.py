@@ -74,7 +74,8 @@ def _validate_path(path: str) -> None:
             f"unsafe MikroTik API path: {path!r}",
             adapter_id="mikrotik",
         )
-    if ".." in path:
+    # A lone "." is taken out by the HTTP client: the path then names the collection (E1916).
+    if ".." in path or "." in path.split("/"):
         raise AdapterError(
             f"path traversal segment in MikroTik API path: {path!r}",
             adapter_id="mikrotik",

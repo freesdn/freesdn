@@ -92,6 +92,7 @@ import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
 import { formatElapsedMs } from '@/lib/duration';
+import { jsonProblem, pasteOverEmpty, readJson } from '@/lib/jsonText';
 import { CONDITIONS_EXAMPLE, isConditionGroup } from './conditionGroup';
 
 interface DraftStep {
@@ -367,29 +368,23 @@ export default function FabricPage() {
         toast({ title: t('FabricPage.toast.stepPickOperation', { n: i + 1 }), variant: 'destructive' });
         return;
       }
-      let params: Record<string, unknown>;
-      try {
-        const parsed = s.params.trim() ? JSON.parse(s.params) : {};
-        if (typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-        params = parsed;
-      } catch {
-        toast({ title: t('FabricPage.toast.stepParamsJson', { n: i + 1 }), variant: 'destructive' });
+      const problem = s.params.trim() ? jsonProblem(s.params, 'object') : undefined;
+      if (problem) {
+        toast({ title: t('FabricPage.toast.stepParamsJson', { n: i + 1 }), description: problem, variant: 'destructive' });
         return;
       }
+      const params: Record<string, unknown> = s.params.trim() ? readJson(s.params) : {};
       parsedSteps.push({ operation_id: s.operation_id, params, continue_on_error: s.continue_on_error });
     }
 
     let parsedConditions: Record<string, unknown> | null = null;
     if (conditions.trim()) {
-      try {
-        parsedConditions = JSON.parse(conditions);
-        if (typeof parsedConditions !== 'object' || Array.isArray(parsedConditions)) {
-          throw new Error('not an object');
-        }
-      } catch {
-        toast({ title: t('FabricPage.toast.conditionsJson'), variant: 'destructive' });
+      const problem = jsonProblem(conditions, 'object');
+      if (problem) {
+        toast({ title: t('FabricPage.toast.conditionsJson'), description: problem, variant: 'destructive' });
         return;
       }
+      parsedConditions = readJson(conditions);
       if (!isConditionGroup(parsedConditions)) {
         toast({ title: t('FabricPage.toast.conditionsShape'), description: t('FabricPage.toast.conditionsShapeHint'), variant: 'destructive' });
         return;
@@ -771,7 +766,7 @@ export default function FabricPage() {
                 return (
                   <div
                     key={i}
-                    onClick={() => setSelectedStepIndex(i)} {...pressable(() => setSelectedStepIndex(i), { role: null })}
+                    onClick={() => setSelectedStepIndex(i)} {...pressable(() => setSelectedStepIndex(i), { role: 'group', label: t('FabricPage.dialog.stepNumber', { n: i + 1 }) })}
                     className={cn(`space-y-2 rounded-md border p-3 ${
                       isSel ? 'border-primary ring-2 ring-primary/30' : 'border-border'
                     }`, PRESSABLE_FOCUS)}
@@ -849,6 +844,7 @@ export default function FabricPage() {
                       aria-label={t('FabricPage.dialog.stepParams', { n: i + 1 })}
                       value={s.params}
                       onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, params: e.target.value } : x)))}
+                      onPaste={pasteOverEmpty}
                       placeholder='{"camera_id": "{{trigger.camera_id}}"}'
                     />
                     <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1038,16 +1034,12 @@ function TestDialog({ connection, event, operations, pending, onRun, onClose }: 
 }) {
   const { t } = useTranslation('fabric');
   const [text, setText] = useState(() => JSON.stringify(emptyPayload(event), null, 2));
-  const [invalid, setInvalid] = useState(false);
+  const [invalid, setInvalid] = useState<string>();
   const live = connection.steps.map((s) => s.operation_id).filter((id) => operations.get(id)?.live_action);
   const run = () => {
-    try {
-      const payload = text.trim() ? JSON.parse(text) : {};
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('not an object');
-      onRun(payload);
-    } catch {
-      setInvalid(true);
-    }
+    const problem = text.trim() ? jsonProblem(text, 'object') : undefined;
+    setInvalid(problem);
+    if (!problem) onRun(text.trim() ? readJson(text) : {});
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -1071,12 +1063,13 @@ function TestDialog({ connection, event, operations, pending, onRun, onClose }: 
                 rows={6}
                 className="font-mono text-xs"
                 value={text}
-                aria-invalid={invalid}
+                aria-invalid={!!invalid}
                 aria-describedby="fabric-test-data-help"
-                onChange={(e) => { setText(e.target.value); setInvalid(false); }}
+                onChange={(e) => { setText(e.target.value); setInvalid(undefined); }}
+                onPaste={pasteOverEmpty}
               />
               <p id="fabric-test-data-help" className={cn('text-xs', invalid ? 'text-destructive' : 'text-muted-foreground')}>
-                {invalid ? t('FabricPage.testDialog.invalid') : t('FabricPage.testDialog.dataHelp')}
+                {invalid ?? t('FabricPage.testDialog.dataHelp')}
               </p>
             </div>
           </div>

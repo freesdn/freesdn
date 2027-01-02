@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""The step "manage this VLAN" (D4, owner 2026-12-11).
+"""The step "manage this VLAN" (D4, decided 2026-12-11).
 
 A VLAN record FreeSDN has no proof of creating on its controller changes only in
 FreeSDN (``vlan_records``). The step lists the controller's VLANs with the record's

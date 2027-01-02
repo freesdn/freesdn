@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatLocale } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
+import { fileProblem } from '@/lib/intake';
 import { NativeSelect } from '@/components/ui/native-select';
 
 export function StorageOperationDialog({ controllerId, node, storage, action, volume = '', contents = ['iso', 'vztmpl'], onClose, onTracked }: {
@@ -71,6 +72,10 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
   const fileValid = !!file && file.size > 0 && file.size <= 4 * 1024 ** 3
     && /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(file.name) && !file.name.includes('..')
     && (content === 'iso' ? file.name.endsWith('.iso') : /\.tar\.(gz|xz|zst)$/.test(file.name));
+  // The button alone was grey, and nothing said what is wrong with the file.
+  const problem = !file || fileValid ? undefined
+    : fileProblem(file, { max: 4 * 1024 ** 3, ends: content === 'iso' ? ['.iso'] : ['.tar.gz', '.tar.xz', '.tar.zst'], takes: t(content === 'iso' ? 'StorageOperationDialog.iso' : 'StorageOperationDialog.template') })
+      ?? t('StorageOperationDialog.badName', { name: file.name });
   return <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader><DialogTitle>{t(`StorageOperationDialog.${action}`)}</DialogTitle><DialogDescription>{t('StorageOperationDialog.warning')}</DialogDescription></DialogHeader>
@@ -79,6 +84,7 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       {target.action === 'upload' && <fieldset disabled={frozen || pending || changed} className="space-y-3">
         <div><Label htmlFor="storage-content">{t('UploadDialog.fields.contentType')}</Label><NativeSelect id="storage-content" value={content} onChange={(e) => setContent(e.target.value as 'iso' | 'vztmpl')} className="w-full">{contents.map((kind) => <option key={kind} value={kind}>{kind === 'iso' ? 'ISO' : t('UploadDialog.contentTypes.vztmpl')}</option>)}</NativeSelect></div>
         <div><Label htmlFor="storage-file">{t('UploadDialog.fields.file')}</Label><Input id="storage-file" type="file" accept={content === 'iso' ? '.iso' : '.tar.gz,.tar.xz,.tar.zst'} onChange={(e) => setFile(e.target.files?.[0] || null)} /></div>
+        {problem && <p role="alert" className="text-sm text-destructive wrap-anywhere">{problem}</p>}
         <p className="text-xs">{t('StorageOperationDialog.filePolicy')}</p>
       </fieldset>}
       {!reviewed && <Button onClick={startReview} disabled={pending || changed || (target.action === 'upload' && !fileValid)}>{t('StorageOperationDialog.review')}</Button>}

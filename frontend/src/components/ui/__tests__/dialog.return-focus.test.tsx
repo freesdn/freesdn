@@ -86,6 +86,39 @@ function CardPage() {
   );
 }
 
+it.each([true, false])('gives focus back when the page was hidden until the code of the dialog was there (place taken: %s)', async (taken) => {
+  // Walk of 2026-12-30, "Adopt device": React hides the page while something new loads, and the browser takes the focus
+  // from what is hidden. After Escape it was nowhere, only at the first opening.
+  const user = userEvent.setup();
+  const page = (open: boolean) => (
+    <main>
+      <input aria-label="Search" />
+      <button type="button">Adopt</button>
+      <Dialog open={open}>
+        <DialogContent><DialogTitle>Adopt device</DialogTitle><DialogDescription>Driver.</DialogDescription><input aria-label="Driver" /></DialogContent>
+      </Dialog>
+    </main>
+  );
+  const { rerender } = render(page(false));
+  screen.getByLabelText('Search').focus();
+  const button = screen.getByRole('button', { name: 'Adopt' });
+  await user.tab();
+  expect(button).toHaveFocus();
+  button.checkVisibility = () => false;
+  button.blur();
+  if (taken) {
+    const main = screen.getByRole('main');
+    main.tabIndex = -1;
+    main.setAttribute('data-focus-place', '');
+    main.focus();
+  }
+  rerender(page(true));
+  await waitFor(() => expect(screen.getByLabelText('Driver')).toHaveFocus());
+  button.checkVisibility = () => true;
+  rerender(page(false));
+  await waitFor(() => expect(button).toHaveFocus());
+});
+
 it('does not send focus to an old field when the dialog was opened from nowhere', async () => {
   const user = userEvent.setup();
   render(<CardPage />);

@@ -10,14 +10,14 @@
     "alerts": "Alertas",
     "clients": "Clientes conectados",
     "throughput": "Rendimiento",
-    "uptime": "Tiempo de actividad",
+    "uptime": "Tiempo activo del sistema",
     "events": "Eventos recientes",
     "topology": "Topología de red"
   },
   "stats": {
     "totalDevices": "Total de dispositivos",
     "onlineDevices": "En línea",
-    "offlineDevices": "Fuera de línea",
+    "offlineDevices": "Sin conexión",
     "totalClients": "Total de clientes",
     "wiredClients": "Cableados",
     "wirelessClients": "Inalámbricos",
@@ -82,7 +82,7 @@
     },
     "siteHealth": {
       "devicesUnknown": "{{count}} sin estado conocido",
-      "title": "Estado del sitio",
+      "title": "Salud de los sitios",
       "devicesOnline": "{{online}}/{{total}} dispositivos en línea",
       "devicesOnline_one": "{{online}}/{{total}} dispositivo en línea",
       "controllerCount": "{{count}} controlador",
@@ -138,10 +138,10 @@
       },
       "device-status": {
         "label": "Estado de dispositivos",
-        "description": "Dispositivos en línea, desconectados y con advertencia"
+        "description": "Dispositivos en línea, sin conexión y con advertencia"
       },
       "site-health": {
-        "label": "Mapa de estado de sitios",
+        "label": "Mapa de salud de sitios",
         "description": "Dispositivos y accesibilidad por sitio"
       },
       "incidents": {
@@ -149,7 +149,7 @@
         "description": "Abiertos, en investigación y resueltos"
       },
       "network-health": {
-        "label": "Estado de la red",
+        "label": "Salud de la red",
         "description": "Latencia, rendimiento, pérdida de paquetes y disponibilidad"
       },
       "top-cpu": {
@@ -202,7 +202,7 @@
       },
       "system-status": {
         "label": "Estado del sistema",
-        "description": "Estado de los servicios de FreeSDN y carga media de los dispositivos"
+        "description": "Salud de los servicios de FreeSDN y carga media de los dispositivos"
       }
     },
     "widgetCategories": {

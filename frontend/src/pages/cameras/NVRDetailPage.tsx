@@ -140,14 +140,17 @@ import { RecordedHlsPlayer } from '@/components/cameras/RecordedHlsPlayer';
 import { RecordingTimeline } from '@/components/cameras/RecordingTimeline';
 import { RecordingCalendar } from '@/components/cameras/RecordingCalendar';
 import { VendorCapabilityNote } from '@/components/cameras/VendorCapabilityNote';
-import { toCsv, downloadCsv } from '@/lib/csv';
+import { csvTime, cutFileName, downloadCsv, toCsv } from '@/lib/csv';
+import { fileNamePart } from '@/lib/saveFile';
 import { formatUnit } from '@/lib/duration';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
+import { ownClock } from '@/lib/zonedTime';
 import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { opensPage } from '@/lib/pressable';
-import { toLocalInput } from '@/lib/localInput';
+import { LocalTimeInput } from '@/components/ui/local-time-input';
+import { TimeZoneNote } from '@/components/ui/time-zone-note';
 import { clockOffset, timeModeLabel } from './recorderClock';
 import { NvrDeleteText } from './NvrDeleteText';
 import { forgetAfterSync, takenOver } from './nvrSync';
@@ -156,6 +159,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 
 import { CameraNotOffered } from '@/components/cameras/CameraNotOffered';
 import { isNotSupportedError, pollUntilFinal } from '@/lib/api/liveRead';
+import { keepTypedEntries } from '@/lib/keepTyped';
 import type { TFunction } from 'i18next';
 const VALID_NVR_TABS = new Set(['overview', 'channels', 'storage', 'network', 'playback', 'ch-status', 'holidays']);
 
@@ -405,13 +409,6 @@ function fmtDate(iso?: string): string {
 }
 
 // Slug for CSV filenames: lowercase, ASCII-ish, dashed.
-function slugify(s: string): string {
-  return (s || 'nvr')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'nvr';
-}
 
 function StatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('cameras');
@@ -756,7 +753,7 @@ export default function NVRDetailPage() {
   const exportChannelsCsv = useCallback((rows: ChannelData[]) => {
     if (rows.length === 0) return;
     downloadCsv(
-      `${slugify(nvr?.name ?? 'nvr')}-channels`,
+      `${fileNamePart(nvr?.name, 'nvr')}-channels`,
       toCsv(rows, [
         { key: 'name', header: t('NVRDetailPage.csv.name'), value: (r) => r.name },
         { key: 'channel_id', header: t('NVRDetailPage.csv.channelId'), value: (r) => r.channel_id ?? '' },
@@ -774,7 +771,7 @@ export default function NVRDetailPage() {
     if (attrs.length === 0) return;
     const diskLabel = disk.name || disk.model || (disk.id ? `disk-${disk.id}` : `disk-row-${idx + 1}`);
     downloadCsv(
-      `${slugify(nvr?.name ?? 'nvr')}-smart-${slugify(diskLabel)}`,
+      `${fileNamePart(nvr?.name, 'nvr')}-smart-${fileNamePart(diskLabel, 'disk')}`,
       toCsv(attrs, [
         { key: 'id', header: t('NVRDetailPage.csv.smartId'), value: (r) => r.id ?? '' },
         { key: 'name', header: t('NVRDetailPage.csv.smartName'), value: (r) => r.name ?? '' },
@@ -1008,7 +1005,7 @@ export default function NVRDetailPage() {
                   <>
                     <Separator />
                     <div className="space-y-1">
-                      <InfoRow icon={Clock} label={t('NVRDetailPage.time.nvrClock')} value={fmtDate(sysInfo.time.device_time)} />
+                      <InfoRow icon={Clock} label={t('NVRDetailPage.time.nvrClock')} value={ownClock(sysInfo.time.device_time)} />
                       <ClockOffsetRow offset={sysInfo.time.clock_offset_s} />
                       <InfoRow icon={Timer} label={t('NVRDetailPage.time.timeMode')} value={timeModeLabel(sysInfo.time.time_mode, t)} />
                       {sysInfo.time.ntp_server && <InfoRow icon={Globe} label={t('NVRDetailPage.time.ntpServer')} value={sysInfo.time.ntp_server} mono />}
@@ -1350,7 +1347,7 @@ export default function NVRDetailPage() {
                   <TableBody>
                     {enrichedChannels.map(ch => (
                       <TableRow key={ch.id} className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        {...opensPage(`/cameras/${ch.id}`, navigate, { role: null })}>
+                        {...opensPage(`/cameras/${ch.id}`, navigate, { role: null, label: ch.name })}>
                         <TableCell onClick={e => e.stopPropagation()}>
                           <Checkbox
                             aria-label={t('NVRDetailPage.channels.selectRowAria', { name: ch.name })}
@@ -1820,7 +1817,7 @@ export default function NVRDetailPage() {
                     <CardTitle className="text-base flex items-center gap-2"><Clock className="h-4 w-4" /> {t('NVRDetailPage.network.timeNtpTitle')}</CardTitle>
                   </CardHeader>
                   <CardContent className="divide-y">
-                    <InfoRow icon={Clock} label={t('NVRDetailPage.network.deviceTime')} value={fmtDate(netData.time.device_time)} />
+                    <InfoRow icon={Clock} label={t('NVRDetailPage.network.deviceTime')} value={ownClock(netData.time.device_time) || '-'} />
                     <ClockOffsetRow offset={netData.time.clock_offset_s} />
                     <InfoRow icon={Timer} label={t('NVRDetailPage.network.timeMode')} value={timeModeLabel(netData.time.time_mode, t)} />
                     <InfoRow icon={Globe} label={t('NVRDetailPage.network.timeZone')} value={netData.time.time_zone} />
@@ -1977,10 +1974,8 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
   };
   const [selectedChannel, setSelectedChannel] = useState<string>('');
   const [selectedChannelNum, setSelectedChannelNum] = useState<number>(1);
-  const [startDate, setStartDate] = useState(() => {
-    const d = new Date(); d.setHours(0, 0, 0, 0); return toLocalInput(d);
-  });
-  const [endDate, setEndDate] = useState(() => toLocalInput(Date.now()));
+  const [startMs, setStartMs] = useState<number | null>(() => new Date().setHours(0, 0, 0, 0));
+  const [endMs, setEndMs] = useState<number | null>(() => new Date().setSeconds(0, 0));
   const [hasSearched, setHasSearched] = useState(false);
   // Inline recorded player: the camera UUID + the ISO instant to play from.
   const [playerStartIso, setPlayerStartIso] = useState<string | null>(null);
@@ -2014,8 +2009,8 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
   const searchMut = useMutation({
     mutationFn: () => nvrApi.searchRecordings(nvrId, {
       channel: selectedChannelNum,
-      start_time: new Date(startDate).toISOString(),
-      end_time: new Date(endDate).toISOString(),
+      start_time: new Date(startMs ?? NaN).toISOString(),
+      end_time: new Date(endMs ?? NaN).toISOString(),
       max_results: SEARCH_LIMIT,
     }),
     onSuccess: () => setHasSearched(true),
@@ -2027,10 +2022,8 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
   });
 
   // A cleared field or an end at or before the start is not sent (an empty field threw on toISOString()).
-  const startMs = startDate ? new Date(startDate).getTime() : NaN;
-  const endMs = endDate ? new Date(endDate).getTime() : NaN;
-  const rangeOrderBad = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs <= startMs;
-  const rangeBad = !Number.isFinite(startMs) || !Number.isFinite(endMs) || rangeOrderBad;
+  const rangeOrderBad = startMs !== null && endMs !== null && endMs <= startMs;
+  const rangeBad = startMs === null || endMs === null || rangeOrderBad;
 
   const recordings: RecordingSegment[] = searchMut.data?.data?.data?.recordings ?? [];
   const playbackUrl: string = searchMut.data?.data?.data?.playback_url ?? '';
@@ -2094,10 +2087,11 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
     if (recordings.length === 0) return;
     const chLabel = channels.find(c => c.id === selectedChannel)?.name ?? String(selectedChannelNum);
     downloadCsv(
-      `${slugify(nvrName)}-recordings-${slugify(chLabel)}`,
+      // A full search stops there: the page says so, and so does the name of the file.
+      cutFileName(`${fileNamePart(nvrName, 'nvr')}-recordings-${fileNamePart(chLabel, 'channel')}`, recordings.length, recordings.length >= SEARCH_LIMIT ? 'more' : recordings.length),
       toCsv(recordings, [
-        { key: 'start_time', header: t('NVRDetailPage.csv.startTime'), value: (r) => r.start_time ?? '' },
-        { key: 'end_time', header: t('NVRDetailPage.csv.endTime'), value: (r) => r.end_time ?? '' },
+        { key: 'start_time', header: t('NVRDetailPage.csv.startTime'), value: (r) => csvTime(r.start_time) },
+        { key: 'end_time', header: t('NVRDetailPage.csv.endTime'), value: (r) => csvTime(r.end_time) },
         {
           key: 'duration', header: t('NVRDetailPage.csv.durationSeconds'), value: (r) => {
             if (!r.start_time || !r.end_time) return '';
@@ -2194,7 +2188,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
               <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!selectedChannel} onClick={() => skip(60)} aria-label={t('NVRDetailPage.playback.fwd1m')} title={t('NVRDetailPage.playback.fwd1m')}><FastForward className="h-3.5 w-3.5" /></Button>
             </div>
             <div className="flex items-center gap-1.5 rounded bg-muted px-2 py-1 font-mono text-xs">
-              <Clock className="h-3 w-3 text-muted-foreground" />{playhead.toLocaleString(formatLocale())}
+              <Clock className="h-3 w-3 text-muted-foreground" />{playhead.toLocaleString(formatLocale(), { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' })}
             </div>
           </div>
         </CardContent>
@@ -2219,7 +2213,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
           <CardDescription>{t('NVRDetailPage.playback.searchDescription')}</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+          <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-4">
             <div className="space-y-2">
               <Label className="text-xs">{t('NVRDetailPage.playback.channel')}</Label>
               <Select value={selectedChannel} onValueChange={handleChannelChange}>
@@ -2237,13 +2231,13 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
             </div>
             <div className="space-y-2">
               <Label className="text-xs">{t('NVRDetailPage.playback.start')}</Label>
-              <Input aria-label={t('NVRDetailPage.playback.start')} type="datetime-local" value={startDate} onChange={e => setStartDate(e.target.value)} />
+              <LocalTimeInput aria-label={t('NVRDetailPage.playback.start')} value={startMs} onChange={setStartMs} />
             </div>
             <div className="space-y-2">
               <Label className="text-xs">{t('NVRDetailPage.playback.end')}</Label>
-              <Input aria-label={t('NVRDetailPage.playback.end')} type="datetime-local" value={endDate} onChange={e => setEndDate(e.target.value)} aria-invalid={rangeOrderBad || undefined} />
+              <LocalTimeInput aria-label={t('NVRDetailPage.playback.end')} value={endMs} onChange={setEndMs} aria-invalid={rangeOrderBad || undefined} />
             </div>
-            <Button onClick={() => searchMut.mutate()} disabled={!maySearch || searchMut.isPending || !selectedChannel || rangeBad}>
+            <Button className="md:mt-6" onClick={() => searchMut.mutate()} disabled={!maySearch || searchMut.isPending || !selectedChannel || rangeBad}>
               {searchMut.isPending ? (
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t('NVRDetailPage.playback.searching')}</>
               ) : (
@@ -2251,6 +2245,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
               )}
             </Button>
           </div>
+          <TimeZoneNote className="mt-2" />
           {rangeOrderBad && (
             <p role="alert" className="mt-2 text-xs text-destructive">{t('CameraDetailPage.recordings.errors.endAfterStart')}</p>
           )}
@@ -2260,8 +2255,8 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={!Number.isFinite(startMs)}
-                onClick={() => playFrom(new Date(startMs).toISOString())}
+                disabled={startMs === null}
+                onClick={() => { if (startMs !== null) playFrom(new Date(startMs).toISOString()); }}
               >
                 <Play className="h-4 w-4 mr-2" /> {t('NVRDetailPage.playback.playFromStart')}
               </Button>
@@ -2353,8 +2348,8 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
                   return (
                     <TableRow key={idx}>
                       <TableCell className="text-muted-foreground">{idx + 1}</TableCell>
-                      <TableCell className="text-xs font-mono">{start ? start.toLocaleString(formatLocale()) : '-'}</TableCell>
-                      <TableCell className="text-xs font-mono">{end ? end.toLocaleString(formatLocale()) : '-'}</TableCell>
+                      <TableCell className="text-xs font-mono">{start ? formatDateTime(start) : '-'}</TableCell>
+                      <TableCell className="text-xs font-mono">{end ? formatDateTime(end) : '-'}</TableCell>
                       <TableCell className="text-sm">
                         {durationMs > 0 ? t('NVRDetailPage.playback.durationValue', { m: durationMin, s: durationSec }) : '-'}
                       </TableCell>
@@ -2496,8 +2491,15 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
   // sends when the operator has actually changed something.
   const [draft, setDraft] = useState<HolidayEntry[]>([]);
   const [dirty, setDirty] = useState(false);
+  // Not over what somebody is typing: the list is read again by itself, for example when the server was away.
+  const lastRead = useRef<HolidayEntry[] | null>(null);
   useEffect(() => {
-    if (data?.holidays) { setDraft(data.holidays); setDirty(false); }
+    if (!data?.holidays) return;
+    const read = data.holidays;
+    const filled = dirty ? lastRead.current : null;
+    lastRead.current = read;
+    setDraft((typed) => keepTypedEntries(typed, filled, read));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.holidays]);
 
   const saveMut = useMutation({

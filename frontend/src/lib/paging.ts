@@ -6,6 +6,26 @@
  * earlier pages still hold some). These give the page the list should step back to.
  */
 
+type QueryKey = readonly unknown[];
+
+/**
+ * `placeholderData` for a list that the server answers page by page: the page before stays until the next one is there.
+ * Without it the list was empty meanwhile: "Next" was switched off or taken away with the keyboard focus on it, and
+ * the focus went to "Previous" (E1834). Only when nothing but the page changed: after another site, filter or search
+ * the old rows would be wrong ones.
+ *
+ * `page` says where the page stands in the key: its place, or the name of its field.
+ */
+export function keepWhilePaging(key: QueryKey, page: number | string) {
+  const rest = (k: QueryKey) =>
+    JSON.stringify(k.map((part, i) => (i === page ? null : part)), (name, value: unknown) => (name === page ? null : value));
+  return <T>(previous: T | undefined, query?: { queryKey: QueryKey }): T | undefined =>
+    query && rest(query.queryKey) === rest(key) ? previous : undefined;
+}
+
+/** Rows of the page before, while the next one loads (with `aria-busy`). */
+export const WAITING_ROWS = 'opacity-60 transition-opacity';
+
 /** The page index (0-based) within `pageCount` pages; the first page when there are none. */
 export function clampPage(page: number, pageCount: number): number {
   return Math.max(0, Math.min(page, pageCount - 1));

@@ -510,7 +510,7 @@ export default function RolesPage() {
         const Icon = lvl.icon;
         return (
           <button
-            className="flex items-center gap-3 text-left min-w-0 max-w-sm xl:max-w-md"
+            className="flex items-center gap-3 text-left min-w-0 max-w-sm 2xl:max-w-md"
             onClick={() => setViewingRole(role)}
           >
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted flex-shrink-0">
@@ -1104,11 +1104,10 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                                 PRESSABLE_FOCUS,
                               )}
                               onClick={(e) => { e.stopPropagation(); togglePermission(perm.value); }}
-                              role="checkbox"
                               aria-checked={formData.permissions.includes(perm.value)}
                               aria-disabled={mayToggle(perm.value) ? undefined : true}
                               aria-describedby={mayToggle(perm.value) ? undefined : 'own-permissions-only'}
-                              {...pressable(() => togglePermission(perm.value), { role: null })}
+                              {...pressable(() => togglePermission(perm.value), { role: 'checkbox' })}
                             >
                               <div
                                 className={cn(

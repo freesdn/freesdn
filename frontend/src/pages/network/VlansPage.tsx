@@ -695,7 +695,7 @@ export default function VlansPage() {
         description={t('VlansPage.header.description')}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        secondaryActions={[{ label: t('VlansPage.actions.export'), icon: Download, onClick: handleExport }]}
+        secondaryActions={[{ label: t('VlansPage.actions.export'), icon: Download, onClick: handleExport, disabled: vlans.length === 0 }]}
         primaryAction={{
           label: t('VlansPage.actions.addVlan'),
           icon: Plus,

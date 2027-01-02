@@ -131,7 +131,7 @@ async def test_a_device_over_the_threshold_fires_one_alert_for_that_device(fleet
     assert [(a.device_id, a.site_id) for a in alerts] == [(fleet["hot"], fleet["site"])]
     assert alerts[0].details["source"] == "analytics.metric_data"
     assert alerts[0].details["value"] == 96.5
-    assert "device.cpu_usage is 96.5" in alerts[0].message
+    assert "CPU usage is 96.5% (threshold: " in alerts[0].message
 
 
 async def test_only_the_latest_reading_counts(fleet):

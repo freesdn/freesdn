@@ -152,3 +152,46 @@ def test_an_edit_that_names_nothing_is_refused() -> None:
 def test_an_unknown_action_or_field_is_refused(bad: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         GatewayRuleUpdateRequest(**bad)
+
+
+@pytest.mark.parametrize("vendor", ["opnsense", "pfsense"])
+@pytest.mark.parametrize(
+    ("source", "destination", "family"),
+    [
+        (None, None, "inet"),
+        ("192.0.2.0/24", "198.51.100.7", "inet"),
+        ("2001:db8::/32", None, "inet6"),
+        (None, "2001:db8::7", "inet6"),
+        ("2001:db8::7", "2001:db8:1::/48", "inet6"),
+        ("WEB_SERVERS", "any", "inet"),
+    ],
+)
+def test_a_new_rule_for_an_ipv6_address_is_an_ipv6_rule(
+    vendor: str, source: str | None, destination: str | None, family: str
+) -> None:
+    """Every new rule was an IPv4 one. OPNsense refuses an IPv6 address there, pfSense
+    takes it and then loads no change (E1993, E2000)."""
+    body = _vendor(vendor, _rule(source_address=source, dest_address=destination))
+
+    assert body["ipprotocol"] == family
+
+
+@pytest.mark.parametrize(
+    ("source", "version"),
+    [
+        ("198.51.100.7", {}),
+        ("2001:db8::7", {"ipprotocol": "inet6"}),
+        ("2001:db8::/48", {"ipprotocol": "inet6"}),
+        ("BAD_HOSTS", {}),
+    ],
+)
+def test_an_ipv6_address_can_be_blocked(source: str, version: dict[str, str]) -> None:
+    """``firewall.block_ip``, the answer of a rule to an attack."""
+    from app.modules.firewall.module import _block_ip_payload
+
+    assert _block_ip_payload({"source_net": source}) == {
+        "action": "block",
+        "source_net": source,
+        "interface": "wan",
+        **version,
+    }

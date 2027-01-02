@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 /**
  * A hotspot user profile edit may empty its rate limit, idle timeout and shared users: RouterOS 7.25.2 reads them as
- * no limit, none and unlimited (main agent's lab check, 0b2605ce7). Its session timeout the router refuses, so the
+ * no limit, none and unlimited (our lab check, 0b2605ce7). Its session timeout the router refuses, so the
  * dialog does not stage an emptied one.
  */
 import { beforeEach, expect, it, vi, type Mock } from 'vitest';

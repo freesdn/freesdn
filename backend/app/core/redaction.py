@@ -617,8 +617,21 @@ def without_values(value: Any, secrets: frozenset[str], *, depth: int = 0) -> An
     return value
 
 
+def without_values_by_line(text: str, secrets: frozenset[str]) -> str:
+    """``text`` of the server log without ``secrets``: a short one takes its line with it,
+    not the whole traceback."""
+    long = frozenset(secret for secret in secrets if len(secret) >= SHORT_SECRET)
+    text = str(without_values(text, long))
+    if not (short := secrets - long):
+        return text
+    return "\n".join(str(without_values(line, short)) for line in text.splitlines())
+
+
 #: The secrets opened during the staged apply that runs now (``collecting_sent_secrets``).
 _OPENED: ContextVar[set[str] | None] = ContextVar("opened_secrets", default=None)
+
+#: And those of its payload, for the log lines that are written meanwhile.
+_OF_PAYLOAD: ContextVar[frozenset[str]] = ContextVar("payload_secrets", default=frozenset())
 
 
 def note_sent_secret(value: Any) -> None:
@@ -631,11 +644,20 @@ def note_sent_secret(value: Any) -> None:
 
 
 @contextmanager
-def collecting_sent_secrets() -> Iterator[set[str]]:
-    """The secrets ``note_sent_secret`` is told of while the block runs."""
+def collecting_sent_secrets(of_payload: frozenset[str] = frozenset()) -> Iterator[set[str]]:
+    """The secrets ``note_sent_secret`` is told of while the block runs. With those
+    ``of_payload`` they are masked in every line that is logged meanwhile."""
     opened: set[str] = set()
-    token = _OPENED.set(opened)
+    token, payload_token = _OPENED.set(opened), _OF_PAYLOAD.set(of_payload)
     try:
         yield opened
     finally:
         _OPENED.reset(token)
+        _OF_PAYLOAD.reset(payload_token)
+
+
+def without_sent_secrets(text: str) -> str:
+    """``text`` for the log without the secrets that the running apply sends: an adapter
+    logs why a device refused a change, and the device can repeat them there (E1853)."""
+    secrets = _OF_PAYLOAD.get() | (_OPENED.get() or set())
+    return without_values_by_line(text, frozenset(secrets)) if secrets else text

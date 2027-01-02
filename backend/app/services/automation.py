@@ -1346,14 +1346,15 @@ class AutomationEngine:
             from app.adapters.apply_context import is_ptz_stop, refuse_live_action_now
             from app.adapters.exceptions import AdapterReadOnlyError
             from app.modules.cameras.api import _API_WRITE_FORCE, _get_adapter_for_camera
+            from app.modules.cameras.ptz_limit import after_ptz_command, before_ptz_command
 
             action = params.get("ptz_action", params.get("action", "stop"))
             preset = params.get("preset")
             stopping = is_ptz_stop(action)
             try:
-                # Read-only mode stops live device actions too (owner, 2026-12-12):
+                # Read-only mode stops live device actions too (decided 2026-12-12):
                 # before the camera is looked up or reached. A stop alone goes through
-                # (owner, 2026-12-17 night).
+                # (decided 2026-12-17 night).
                 if not stopping:
                     await refuse_live_action_now("PTZ move")
             except AdapterReadOnlyError as refused:
@@ -1365,6 +1366,8 @@ class AutomationEngine:
                     return {"success": False, "error": err}
                 adapter, channel = await _get_adapter_for_camera(cam, db)
                 try:
+                    # A rule may have no stop of its own (E1860).
+                    mark = await before_ptz_command(adapter, cam.id, action)
                     if action == "preset" and preset is not None:
                         result = await adapter.goto_preset(
                             device_id=str(cam.id),
@@ -1381,6 +1384,8 @@ class AutomationEngine:
                             force=_API_WRITE_FORCE,
                         )
                     ok = getattr(result, "success", True)
+                    if ok:
+                        _end_apart(lambda: after_ptz_command(cam.id, action, mark))
                     return {"success": bool(ok), "camera_id": str(cam.id), "action": action}
                 finally:
                     # Apart: a stop while the camera is let go must not take the

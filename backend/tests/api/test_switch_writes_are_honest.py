@@ -23,6 +23,7 @@ import pytest_asyncio
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import event as sa_event
 from sqlalchemy import select, update
 
 import app.core.runtime_flags as rf
@@ -40,7 +41,7 @@ from app.api.v1.endpoints import poe
 from app.api.v1.endpoints import switches as sw
 from app.core.dependencies import CurrentUser
 from app.models.core import Controller, Organization, Site, User
-from app.models.devices import Device, DeviceClient, DevicePort
+from app.models.devices import Device, DeviceClient, DevicePort, PortStatus
 from app.models.staging import AdapterPendingChange
 from app.modules.network.models import LinkAggregationGroup, Network, PortProfile
 from app.services import adapter_factory, controller_sync, device_writes
@@ -68,6 +69,8 @@ _BLANK: dict[str, Any] = {
     "duplex": 0,
     "voiceNetworkEnable": False,
     "voiceNetworkId": None,
+    "bandWidthCtrlType": 0,
+    "bandCtrl": None,
 }
 
 #: The words of ``change_switch_port`` and what the controller calls them.
@@ -90,6 +93,8 @@ _WORDS: dict[str, Callable[[Any], dict[str, Any]]] = {
     "link_speed": lambda v: {"linkSpeed": v},
     "duplex": lambda v: {"duplex": v},
     "voice_network_id": lambda v: {"voiceNetworkEnable": bool(v), "voiceNetworkId": v},
+    "rate_limit": lambda v: {"bandWidthCtrlType": int(bool(v)), "bandCtrl": v},
+    "storm_control": lambda _off: {},
 }
 #: What a port has no field for on 5.15: its profile says it.
 _VLAN_WORDS = {"native_network_id", "tagged_network_ids", "voice_network_id"}
@@ -189,6 +194,13 @@ class _Switch:
 
     async def set_switch_port_storm_control(self, _mac: str, port: int, cfg: Any) -> AdapterResult:
         return self._take("storm", port, cfg)
+
+    # The adapter's own: what a request says of a limit, in the words of a port change.
+    port_rate_limit = staticmethod(OmadaAdapter.port_rate_limit)
+    port_storm_control = staticmethod(OmadaAdapter.port_storm_control)
+
+    async def port_without_poe(self, _mac: str, port: int) -> AdapterResult | None:
+        return self.answers.get(f"poe:{port}")
 
     async def get_clients(self) -> list[dict[str, Any]]:
         return self.clients
@@ -318,6 +330,8 @@ async def _patch(db_session: Any, w: Any, port: int, **body: Any) -> Any:
         ({"speed": "5G"}, {"link_speed": 6}),
         ({"speed": "100Mbps"}, {"link_speed": 2}),
         ({"speed": "auto", "duplex": "auto"}, {"link_speed": 0, "duplex": 0}),
+        ({"port_isolation": True}, {"port_isolation": True}),
+        ({"rate_limit": {"ingress_rate": 640}}, {"rate_limit": {"ingress_kbps": 640}}),
     ],
 )
 async def test_a_port_change_sends_only_the_fields_of_the_request(
@@ -330,6 +344,86 @@ async def test_a_port_change_sends_only_the_fields_of_the_request(
     await _patch(db_session, world, 1, **body)  # a script's request, with these fields alone
 
     assert world.adapter.sent == [("change", 1, sent)] * 2
+
+
+async def test_one_save_of_the_port_window_is_one_write(db_session: Any, world: Any) -> None:
+    """E1859: it was up to six requests, and a page closed in between left the port with a
+    part of them."""
+    body = {
+        "name": "uplink",
+        "enabled": False,
+        "flow_control": True,
+        "vlan_config": {"native_vlan": 10},
+        "poe_config": {"enabled": False},
+        "port_isolation": True,
+        "rate_limit": {"bandwidth_ctrl_type": 0, "confirm_switch_off": True},
+        "storm_control": {
+            "broadcast_enabled": False,
+            "multicast_enabled": False,
+            "unknown_unicast_enabled": False,
+            "confirm_switch_off": True,
+        },
+    }
+    out = await _patch(db_session, world, 1, **body, changed_fields=list(body))
+
+    change = {
+        "name": "uplink",
+        "enabled": False,
+        "flow_control": True,
+        "poe_enabled": False,
+        "port_isolation": True,
+        "rate_limit": None,
+        "storm_control": None,
+        "native_network_id": "net-ten",
+    }
+    assert world.adapter.sent == [("change", 1, change)]
+    assert out.enabled is False
+    assert world.ports[0].status == PortStatus.DISABLED
+
+    await _patch(db_session, world, 1, enabled=True, changed_fields=["enabled"])
+    # On, and nobody has seen a link on it yet.
+    assert world.ports[0].is_enabled is True and world.ports[0].status == PortStatus.UNKNOWN
+
+
+async def test_poe_off_for_a_port_that_has_none_is_refused(db_session: Any, world: Any) -> None:
+    """E1859: the port window offers "Off" where the port's PoE is not known. The answer was
+    200, and nothing was sent. The whole save is refused, with the reason."""
+    world.adapter.answers["poe:3"] = AdapterResult.fail(
+        "Port 3 has no PoE. Nothing was sent.", error_code="CONFLICT"
+    )
+    asked = {"name": "door", "poe_config": {"enabled": False}}
+
+    with pytest.raises(HTTPException) as refused:
+        await _patch(db_session, world, 3, **asked, changed_fields=list(asked))
+    assert (refused.value.status_code, refused.value.detail) == (
+        409,
+        "Port 3 has no PoE. Nothing was sent.",
+    )
+    assert world.adapter.sent == [] and world.ports[2].name != "door"
+
+    # A form that sends every setting along has its "off" for such a port too.
+    await _patch(db_session, world, 3, **asked)
+    assert world.adapter.sent == [("change", 3, {"name": "door"})]
+
+
+async def test_a_limit_nobody_confirmed_or_gave_stops_the_whole_save(
+    db_session: Any, world: Any
+) -> None:
+    """E1859: with a name in the same request, that is not written either."""
+    off = {"broadcast_enabled": False, "multicast_enabled": False, "unknown_unicast_enabled": False}
+    for limit, status in (
+        ({"rate_limit": {"bandwidth_ctrl_type": 0}}, 409),
+        ({"storm_control": off}, 409),
+        ({"rate_limit": {"bandwidth_ctrl_type": 1}}, 400),
+        ({"rate_limit": {"bandwidth_ctrl_type": 2, "ingress_rate": 640}}, 400),
+        ({"storm_control": {**off, "broadcast_enabled": True}}, 501),
+        ({"storm_control": {"broadcast_enabled": False, "confirm_switch_off": True}}, 501),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await _patch(db_session, world, 1, name="desk", **limit)
+        assert refused.value.status_code == status, limit
+        assert "Nothing was sent" in refused.value.detail
+    assert world.adapter.sent == [] and world.ports[0].name != "desk"
 
 
 @pytest.mark.parametrize("body", [{}, {"vlan_config": {}, "poe_config": {}, "stp_config": {}}])
@@ -366,7 +460,7 @@ async def test_the_port_dialogs_whole_save_sends_what_changed(db_session: Any, w
     port = world.ports[2]
     vlans = {"mode": "trunk", "native_vlan": 10, "tagged_vlans": [20]}
     whole = _dialog("ap", vlan_config=vlans)
-    fields = [name for name in whole if name != "mtu"]
+    fields = [name for name in whole if name not in ("mtu", "poe_config")]
     out = await _patch(db_session, world, 3, **whole, changed_fields=fields)
     whole["name"] = "ap 2"
     await _patch(db_session, world, 3, **whole, changed_fields=["name", "vlan_config"])
@@ -1797,6 +1891,33 @@ async def test_a_poe_port_that_is_off_stays_on_the_poe_page(db_session: Any, wor
     assert [(s.power_budget, s.total_poe_ports) for s in listed] == [(240, 2)]
 
 
+async def test_the_port_lists_read_only_what_they_show(db_session: Any, world: Any) -> None:
+    """E1896: with 1,000 devices and 12,000 ports the PoE page took three seconds: both
+    lists read every port and its device whole, with all their JSON. So did the switch list,
+    in two and a half."""
+    args = {"session": db_session, "_user": world.user}
+    ident = str(world.device.id)
+    of_one = await poe.get_poe_device_ports(ident, **args), await poe.get_poe_switch(ident, **args)
+    db_session.expunge_all()
+    whole: list[str] = []
+    sa_event.listen(
+        db_session.sync_session,
+        "loaded_as_persistent",
+        lambda _session, row: whole.append(type(row).__name__),
+    )
+
+    listed = (
+        await poe.list_poe_ports(None, None, None, None, **args),
+        await poe.list_poe_switches(None, **args),
+    )
+    of_poe, whole[:] = set(whole), []
+    switches = await sw.list_switches(None, None, None, 1, 200, **args)
+
+    assert listed == (of_one[0], [of_one[1]])
+    assert [row.total_ports for row in switches.items] == [len(world.ports)]
+    assert (of_poe, "DevicePort" in whole) == (set(), False)
+
+
 # ── E388: access point rename ────────────────────────────────────────────────
 
 
@@ -2393,6 +2514,7 @@ def test_the_pages_that_write_ports_have_a_time_limit() -> None:
     }
     assert timed == {
         ("PATCH", "/{switch_id}/ports/{port_index}"),
+        ("POST", "/{switch_id}/ports/{port_index}/bounce"),
         ("POST", "/{switch_id}/apply-profile"),
         ("PUT", "/{switch_id}/vlans/port-assignments"),
         ("POST", "/{switch_id}/oui-vlan/apply"),

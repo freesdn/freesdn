@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils';
 import { getApiErrorMessage } from '@/lib/api';
 import { useToastHelpers } from '@/components/ui/toast';
 import { camerasApi, type StreamStats } from '@/lib/api/cameras';
+import { FOCUS_PLACE } from '@/lib/focusPlace';
 import { clampPage } from '@/lib/paging';
 import { CameraLiveViewModal } from '../CameraLiveViewModal';
 import {
@@ -38,11 +39,13 @@ import {
   DEFAULT_WALL_STATE,
   LAYOUT_CELL_COUNT,
 } from './types';
+import { hasOwnKeys } from './ownKeys';
 import { getTargetFps } from './useCanvasStream';
 import { useSnapshotEngine } from './useSnapshotEngine';
 import { WallCell } from './WallCell';
 import { WallToolbar } from './WallToolbar';
 import { WallCameraSidebar } from './WallCameraSidebar';
+import type { TileChoice } from './WallTileMenu';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -126,9 +129,9 @@ export function CameraWall({
     streamMode: initialStreamMode || DEFAULT_WALL_STATE.streamMode,
   }));
 
-  // Event-triggered highlights per cell index
-  const [highlightedCells, setHighlightedCells] = useState<Record<number, CellHighlight>>({});
-  const highlightTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  // Event highlights by camera, not by tile: another camera can take the tile while one is shown
+  const [highlightedCameras, setHighlightedCameras] = useState<Record<string, CellHighlight>>({});
+  const highlightTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const alertSoundRef = useRef(state.alertSoundEnabled);
   alertSoundRef.current = state.alertSoundEnabled;
   const alertAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -390,6 +393,49 @@ export function CameraWall({
     });
   }, [changeTile, currentCameraIds]);
 
+  // ── The same from the menu of a tile ──
+  const choices = useMemo<TileChoice[]>(
+    () => cameras
+      .map((c) => ({ id: c.id, name: c.name, onWall: currentCameraIds.includes(c.id) }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })),
+    [cameras, currentCameraIds],
+  );
+  const gridRef = useRef<HTMLDivElement>(null);
+  /** The tile whose menu changed it: it is drawn anew, and the button that had the focus is gone with it. */
+  const [changedTile, setChangedTile] = useState<{ index: number } | null>(null);
+  useEffect(() => {
+    if (!changedTile) return;
+    const timer = setTimeout(() => {
+      const now = document.activeElement;
+      // On nothing, or on the place that the page keeps for it (useFocusInPlace): else it is wanted where it is
+      if (now && now !== document.body && !now.hasAttribute(FOCUS_PLACE)) return;
+      gridRef.current
+        ?.querySelector<HTMLElement>(`[data-tile="${changedTile.index}"] :is([data-tile-menu], button)`)
+        ?.focus({ preventScroll: true });
+    }, 30);
+    return () => clearTimeout(timer);
+  }, [changedTile]);
+  const handleCameraChoose = useCallback((cellIndex: number, cameraId: string) => {
+    handleCameraAssign(cellIndex, cameraId);
+    setChangedTile({ index: cellIndex });
+  }, [handleCameraAssign]);
+
+  // A replay belongs to its camera. With another one in the tile it goes, and the recording of the camera before does
+  // not play under the new name.
+  useEffect(() => {
+    setReplayState((prev) => {
+      const old = Object.keys(prev).map(Number).filter((i) => prev[i].cameraId !== currentCameraIds[i]);
+      if (old.length === 0) return prev;
+      const copy = { ...prev };
+      for (const i of old) {
+        const { videoUrl } = copy[i];
+        if (videoUrl) URL.revokeObjectURL(videoUrl);
+        delete copy[i];
+      }
+      return copy;
+    });
+  }, [currentCameraIds]);
+
   // ── Instant replay ──
   const handleReplay = useCallback(async (cellIndex: number, seconds: number) => {
     const camera = cellCameras[cellIndex];
@@ -398,36 +444,29 @@ export function CameraWall({
     const endTime = new Date().toISOString();
     const startTime = new Date(Date.now() - seconds * 1000).toISOString();
 
+    const asked: CellReplay = { cameraId: camera.id, startTime, endTime, loading: true };
+    // The clip takes seconds. Meanwhile the replay may be closed, another one asked for, or the tile hold another camera.
+    const wanted = () => replayStateRef.current[cellIndex] === asked;
+    const answered = (videoUrl?: string) => setReplayState((prev) => ({ ...prev, [cellIndex]: { ...asked, videoUrl, loading: false } }));
+
     // Revoke existing replay blob URL for this cell (prevents leak on re-replay)
     setReplayState((prev) => {
       const existing = prev[cellIndex];
       if (existing?.videoUrl) URL.revokeObjectURL(existing.videoUrl);
       return {
         ...prev,
-        [cellIndex]: { startTime, endTime, loading: true },
+        [cellIndex]: asked,
       };
     });
 
     try {
       const blob = await camerasApi.exportVideoClip(camera.id, { start_time: startTime, end_time: endTime });
-      const blobData = blob?.data instanceof Blob ? blob.data : blob?.data;
-      if (blobData instanceof Blob && blobData.size > 0) {
-        const url = URL.createObjectURL(blobData);
-        setReplayState((prev) => ({
-          ...prev,
-          [cellIndex]: { startTime, endTime, videoUrl: url, loading: false },
-        }));
-      } else {
-        setReplayState((prev) => ({
-          ...prev,
-          [cellIndex]: { startTime, endTime, loading: false },
-        }));
-      }
+      if (!wanted()) return;
+      const blobData = blob?.data;
+      answered(blobData instanceof Blob && blobData.size > 0 ? URL.createObjectURL(blobData) : undefined);
     } catch (error) {
-      setReplayState((prev) => ({
-        ...prev,
-        [cellIndex]: { startTime, endTime, loading: false },
-      }));
+      if (!wanted()) return;
+      answered();
       // Instant replay (clip export) requires site-admin server-side; a lesser
       // role gets a 403. Previously this catch swallowed it, so the replay just
       // silently never appeared. Surface a clear permission message on 403, and
@@ -453,35 +492,38 @@ export function CameraWall({
     });
   }, []);
 
+  // What was pressed goes away with these three as well.
+  const handleRemoveInTile = useCallback((index: number) => { handleRemoveCell(index); setChangedTile({ index }); }, [handleRemoveCell]);
+  const handleReplayInTile = useCallback((index: number, seconds: number) => { void handleReplay(index, seconds); setChangedTile({ index }); }, [handleReplay]);
+  const handleCancelReplayInTile = useCallback((index: number) => { handleCancelReplay(index); setChangedTile({ index }); }, [handleCancelReplay]);
+
   // ── Event highlight listener ──
   useEffect(() => {
     const timers = highlightTimersRef.current;
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      if (!detail?.camera_id) return;
-      const idx = currentCameraIds.indexOf(detail.camera_id);
-      if (idx === -1) return;
+      if (!detail?.camera_id || !currentCameraIds.includes(detail.camera_id)) return;
+      const cameraId: string = detail.camera_id;
 
-      // Highlight the cell
-      setHighlightedCells((prev) => ({
+      setHighlightedCameras((prev) => ({
         ...prev,
-        [idx]: { type: detail.event_type || 'event', timestamp: Date.now() },
+        [cameraId]: { type: detail.event_type || 'event', timestamp: Date.now() },
       }));
 
-      // Clear any existing timer for this cell
-      const existing = timers.get(idx);
+      // Clear any existing timer for this camera
+      const existing = timers.get(cameraId);
       if (existing) clearTimeout(existing);
 
       // Auto-clear after duration
       const timer = setTimeout(() => {
-        timers.delete(idx);
-        setHighlightedCells((prev) => {
+        timers.delete(cameraId);
+        setHighlightedCameras((prev) => {
           const copy = { ...prev };
-          delete copy[idx];
+          delete copy[cameraId];
           return copy;
         });
       }, HIGHLIGHT_DURATION_MS);
-      timers.set(idx, timer);
+      timers.set(cameraId, timer);
 
       // Play alert sound if enabled (use refs to avoid stale closure)
       if (alertSoundRef.current) {
@@ -494,13 +536,17 @@ export function CameraWall({
       }
     };
     window.addEventListener('freesdn:camera-event', handler);
+    return () => window.removeEventListener('freesdn:camera-event', handler);
+  }, [currentCameraIds]);
+
+  // The timers end only with the wall. Cleared with every change of its cameras, a highlight stayed for good.
+  useEffect(() => {
+    const timers = highlightTimersRef.current;
     return () => {
-      window.removeEventListener('freesdn:camera-event', handler);
-      // Clean up all pending highlight timers
-      timers.forEach((t) => clearTimeout(t));
+      timers.forEach((timer) => clearTimeout(timer));
       timers.clear();
     };
-  }, [currentCameraIds]);
+  }, []);
 
   // ── Cleanup replay blob URLs on unmount ──
   useEffect(() => {
@@ -508,6 +554,7 @@ export function CameraWall({
       Object.values(replayStateRef.current).forEach((entry) => {
         if (entry?.videoUrl) URL.revokeObjectURL(entry.videoUrl);
       });
+      replayStateRef.current = {}; // a clip that is still on its way is not wanted any more
     };
   }, []);
 
@@ -556,7 +603,8 @@ export function CameraWall({
   // ── Keyboard shortcuts ──
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
+      // A menu, a choice list, a row of tabs and a player have their own use for the arrows and for letters
+      if (hasOwnKeys(e.target)) return;
 
       // The live view on top has its own keys
       if (state.focusedCameraId) return;
@@ -657,6 +705,7 @@ export function CameraWall({
 
         {/* Grid */}
         <div
+          ref={gridRef}
           className={cn(
             'grid flex-1',
             compact ? 'gap-0.5' : 'gap-1',
@@ -681,6 +730,7 @@ export function CameraWall({
             return (
               <div
                 key={cameraId ? `${cameraId}-${i}` : `empty-${i}`}
+                data-tile={i}
                 className={cn(
                   isAsymmetric && i === 0 && 'row-span-2 col-span-2',
                 )}
@@ -690,20 +740,24 @@ export function CameraWall({
                   snapshotSrc={isOnline ? snapshotEngine.getSnapshotSrc(cameraId) : ''}
                   snapshotLoading={snapshotEngine.isLoading(cameraId)}
                   snapshotError={snapshotEngine.hasError(cameraId)}
+                  snapshotAt={snapshotEngine.pictureAge(cameraId).at}
+                  snapshotOld={snapshotEngine.pictureAge(cameraId).old}
                   index={i}
                   streamQuality={state.streamQuality}
                   streamMode={state.streamMode}
                   showLabel={state.showLabels}
                   showStatus={state.showStatus}
                   compact={compact}
-                  highlighted={highlightedCells[i] || null}
-                  replay={replayState[i] || null}
+                  highlighted={(cameraId && highlightedCameras[cameraId]) || null}
+                  replay={cameraId && replayState[i]?.cameraId === cameraId ? replayState[i] : null}
                   onFocus={handleFocusCamera}
-                  onRemove={handleRemoveCell}
+                  onRemove={handleRemoveInTile}
                   onOpenDetail={handleOpenDetail}
                   onCameraAssign={handleCameraAssign}
-                  onReplay={handleReplay}
-                  onCancelReplay={handleCancelReplay}
+                  choices={choices}
+                  onCameraChoose={handleCameraChoose}
+                  onReplay={handleReplayInTile}
+                  onCancelReplay={handleCancelReplayInTile}
                   targetFps={targetFps}
                   staggerMs={i * 150}
                   withinLiveBudget={i < liveBudget && i < MAX_LIVE_CELLS}

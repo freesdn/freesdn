@@ -17,6 +17,8 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { formatDateTime } from '@/lib/formatLocale';
+import { tooLong } from '@/lib/intake';
+import { pemProblem } from '@/lib/pemText';
 
 /** The words of the buttons that open this dialog; it showed the server's own, "renew", in every language. */
 const ACTION = {
@@ -57,7 +59,7 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
   const valid = reviewed && /^[a-f0-9]{64}$/.test(reviewed.expected_digest)
     && reviewed.snapshot.node === target.node && reviewed.snapshot.action === target.action;
   // A certificate on a node FreeSDN does not talk to directly: FreeSDN cannot check the result itself, so the change
-  // ends "Outcome unverified" and holds later Proxmox writes until it is marked resolved (main agent, lab run
+  // ends "Result not known" and holds later Proxmox writes until it is marked resolved (lab run
   // 2026-12-08). Proxmox's proxying node may also refuse that node's reads (596) for up to a minute afterwards.
   const offEndpoint = !!valid && reviewed.snapshot.endpoint_node !== target.node;
   const mutation = useMutation({
@@ -76,6 +78,8 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       client.invalidateQueries({ queryKey: ['hypervisor', 'certificates', target.controllerId, target.node] }); onTracked();
     },
   });
+  const certProblem = pemProblem(cert, 'certificate') ?? tooLong(cert, 65536);
+  const keyProblem = pemProblem(key, 'privateKey') ?? tooLong(key, 32768);
   const pending = review.isPending || mutation.isPending;
   const yesNo = (value: unknown) => t(value ? 'common:yes' : 'common:no');
   const close = () => { if (!pending) { draft.current = null; setCert(''); setKey(''); onClose(); } };
@@ -94,14 +98,14 @@ export function CertificateOperationDialog({ controllerId, node, action, onClose
       <p className="text-sm">{t(target.action === 'renew' ? 'CertificateOperationDialog.acmeWarning' : 'CertificateOperationDialog.restartWarning')}</p>
       {!reviewed && <fieldset disabled={frozen || pending || changed} className="space-y-3">
         {target.action === 'upload' && <>
-          <div><Label htmlFor="certificate-pem">{t('CertificatesTab.dialog.certLabel')}</Label><Textarea id="certificate-pem" className="font-mono text-xs" maxLength={65536} value={cert} onChange={(e) => setCert(e.target.value)} autoComplete="off" spellCheck={false} /></div>
-          <div><Label htmlFor="certificate-key">{t('CertificatesTab.dialog.keyLabel')}</Label><Textarea id="certificate-key" className="font-mono text-xs" maxLength={32768} value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} /></div>
+          <div><Label htmlFor="certificate-pem">{t('CertificatesTab.dialog.certLabel')}</Label><Textarea id="certificate-pem" className="font-mono text-xs" value={cert} onChange={(e) => setCert(e.target.value)} autoComplete="off" spellCheck={false} aria-invalid={certProblem ? true : undefined} aria-describedby={certProblem ? 'certificate-pem-problem' : undefined} />{certProblem && <p id="certificate-pem-problem" role="alert" className="mt-1 text-sm text-destructive">{certProblem}</p>}</div>
+          <div><Label htmlFor="certificate-key">{t('CertificatesTab.dialog.keyLabel')}</Label><Textarea id="certificate-key" className="font-mono text-xs" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} aria-invalid={keyProblem ? true : undefined} aria-describedby={keyProblem ? 'certificate-key-problem' : undefined} />{keyProblem && <p id="certificate-key-problem" role="alert" className="mt-1 text-sm text-destructive">{keyProblem}</p>}</div>
           <div className="flex gap-2"><Checkbox id="certificate-overwrite" checked={overwrite} onCheckedChange={(v) => setOverwrite(v === true)} /><Label htmlFor="certificate-overwrite">{t('CertificatesTab.dialog.forceOverwrite')}</Label></div>
         </>}
         {target.action !== 'renew' && <div className="flex gap-2"><Checkbox id="certificate-restart" checked={restart} onCheckedChange={(v) => setRestart(v === true)} /><Label htmlFor="certificate-restart">{t('CertificatesTab.dialog.restartServices')}</Label></div>}
         {target.action === 'renew' && <div className="flex gap-2"><Checkbox id="certificate-acme-force" checked={acmeForce} onCheckedChange={(v) => setAcmeForce(v === true)} /><Label htmlFor="certificate-acme-force">{t('CertificateOperationDialog.acmeForce')}</Label></div>}
       </fieldset>}
-      {!reviewed && <Button onClick={startReview} disabled={pending || changed || (target.action === 'upload' && !cert && !draft.current)}>{t('CertificateOperationDialog.review')}</Button>}
+      {!reviewed && <Button onClick={startReview} disabled={pending || changed || (target.action === 'upload' && !draft.current && (!cert || !!certProblem || !!keyProblem))}>{t('CertificateOperationDialog.review')}</Button>}
       {(review.isError || (review.isSuccess && !valid)) && <p role="alert">{t('CertificateOperationDialog.reviewFailed')}</p>}
       {review.isError && <p className="text-sm">{getApiErrorMessage(review.error)}</p>}
       {valid && reviewed && <div className="space-y-3 text-sm">

@@ -416,7 +416,7 @@ class FreePBXServiceBase(GatewayServiceBase):
 
     @staticmethod
     def _refuse_emergency_settings(payload: Any) -> None:
-        """FreeSDN never touches emergency calling settings (owner rule, E567). Refused
+        """FreeSDN never touches emergency calling settings (project rule, E567). Refused
         when staged, and again at apply for a change staged before this refusal."""
         if names_emergency_setting(payload):
             raise HTTPException(422, detail=EMERGENCY_REFUSED)

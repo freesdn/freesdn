@@ -259,7 +259,7 @@ function ConversationItem({
           : 'hover:bg-muted'
       )}
       onClick={onSelect}
-      {...pressable(onSelect, { role: null })}
+      {...pressable(onSelect, { role: 'group', label: conv.title || t('AIAssistantPage.conversation.untitled') })}
       aria-current={isActive ? 'true' : undefined}
     >
       <MessageSquare className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />

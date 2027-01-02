@@ -20,7 +20,8 @@ import { useTranslation } from 'react-i18next';
 import { NotReportedBadge } from '@/components/cameras/NotReportedBadge';
 import { NOT_REPORTED, shownCameraStatus } from '@/lib/cameraStatus';
 import { statusText } from '@/lib/statusText';
-import { clampOffset, clampPage } from '@/lib/paging';
+import { usePageTurn } from '@/hooks/usePageTurn';
+import { clampOffset, clampPage, keepWhilePaging, WAITING_ROWS } from '@/lib/paging';
 import { useAllCameras } from './useAllCameras';
 import { describeSchedule, leavesDaysAlone, NEW_TEMPLATE_SCHEDULE, templateToRecordingSchedule } from './recordingTemplates';
 import { useLocation, useNavigate, useSearchParams, Link } from 'react-router-dom';
@@ -132,7 +133,8 @@ import { formatMeasure } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { useRememberedState } from '@/hooks/useRememberedState';
 
-import { pollUntilFinal } from '@/lib/api/liveRead';
+import { isAccessGone, pollUntilFinal } from '@/lib/api/liveRead';
+import type { PtzControlsReport } from '@/components/cameras/ptzOffers';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -150,6 +152,7 @@ interface CameraDevice {
   status: 'online' | 'offline' | 'recording' | 'error' | 'unknown';
   is_recording?: boolean;
   has_ptz?: boolean;
+  ptz_controls?: PtzControlsReport;
   has_audio?: boolean;
   resolution_width?: number;
   resolution_height?: number;
@@ -359,9 +362,9 @@ function CameraCard({
       {...(selectionMode
         ? {
             onClick: () => onSelect?.(String(camera.id), !selected),
-            ...pressable(() => onSelect?.(String(camera.id), !selected), { role: null }),
+            ...pressable(() => onSelect?.(String(camera.id), !selected), { role: 'group', label: camera.name }),
           }
-        : opensPage(`/cameras/${camera.id}`, () => onOpenDetail(camera), { role: null }))}
+        : opensPage(`/cameras/${camera.id}`, () => onOpenDetail(camera), { role: 'group', label: camera.name }))}
     >
       <div className="relative aspect-video bg-muted">
         <SnapshotThumbnail cameraId={String(camera.id)} status={camera.status} paused={snapshotPaused} />
@@ -1291,17 +1294,19 @@ export default function CamerasPage() {
   }, [debouncedSearch, filters.status, selectedSiteId]);
 
   // Data queries
-  const { data: camerasData, isLoading, isError, error: camerasError, refetch } = useQuery({
-    queryKey: [
-      'cameras',
-      {
-        siteId: selectedSiteId,
-        search: debouncedSearch || undefined,
-        status: filters.status !== 'all' ? filters.status : undefined,
-        limit: PAGE_SIZE,
-        offset: listOffset,
-      },
-    ],
+  const camerasKey = [
+    'cameras',
+    {
+      siteId: selectedSiteId,
+      search: debouncedSearch || undefined,
+      status: filters.status !== 'all' ? filters.status : undefined,
+      limit: PAGE_SIZE,
+      offset: listOffset,
+    },
+  ];
+  const { data: lastRead, isLoading, isError, error: camerasError, refetch, isPlaceholderData: camerasWait } = useQuery({
+    queryKey: camerasKey,
+    placeholderData: keepWhilePaging(camerasKey, 'offset'),
     queryFn: async () =>
       (
         await camerasApi.getAll({
@@ -1315,6 +1320,7 @@ export default function CamerasPage() {
     refetchInterval: pollUntilFinal(30_000),   // auto-refresh status every 30s
     staleTime: 10_000,          // avoid unnecessary refetches within 10s
   });
+  const camerasData = isAccessGone(camerasError) ? undefined : lastRead;
 
   const { data: groupsData, isError: groupsError, error: groupsLoadError, refetch: refetchGroups } = useQuery({
     queryKey: ['camera-groups', { siteId: selectedSiteId }],
@@ -1371,8 +1377,9 @@ export default function CamerasPage() {
     event_type: string; acknowledged: string; limit: number; offset: number;
   }>({ event_type: 'all', acknowledged: 'all', limit: 50, offset: 0 });
 
-  const { data: eventsData, refetch: refetchEvents, isLoading: eventsLoading, isError: eventsError } = useQuery({
+  const { data: eventsData, refetch: refetchEvents, isLoading: eventsLoading, isError: eventsError, isPlaceholderData: eventsWait } = useQuery({
     queryKey: ['camera-events', eventFilters],
+    placeholderData: keepWhilePaging(['camera-events', eventFilters], 'offset'),
     queryFn: async () => {
       const params: Record<string, unknown> = { limit: eventFilters.limit, offset: eventFilters.offset };
       if (eventFilters.event_type !== 'all') params.event_type = eventFilters.event_type;
@@ -1383,6 +1390,8 @@ export default function CamerasPage() {
     enabled: viewMode === 'events',
     refetchInterval: viewMode === 'events' ? 15_000 : false,
   });
+
+  const [eventsOffset, eventsList] = usePageTurn(eventFilters.offset, eventsWait);
 
   // The events are those of all sites, whatever this page is filtered on.
   const eventCameras = useAllCameras(viewMode === 'events');
@@ -1695,6 +1704,8 @@ export default function CamerasPage() {
   // Reset the grid sub-page whenever the loaded server page or client refinements
   // change (new offset, new filter result, etc.).
   // Not on mount: a grid page remembered for Back or reload must hold.
+  // The next slice of the fleet starts at its first cards, and "Previous" ends at the last ones of the slice before
+  // (see below, where the slice that is shown is known).
   const firstGridRun = useRef(true);
   useEffect(() => {
     if (firstGridRun.current) {
@@ -1702,7 +1713,7 @@ export default function CamerasPage() {
       return;
     }
     setGridPage(0);
-  }, [filters, listOffset, setGridPage]);
+  }, [filters, setGridPage]);
 
   const paginatedCameras = useMemo(() => {
     const start = gridPage * CAMERAS_PER_PAGE;
@@ -1719,9 +1730,18 @@ export default function CamerasPage() {
   // Server-page navigation (shared by grid + list). `total` is the server count
   // under the active search/status/site filters; client-only refinements (vendor,
   // ptz, audio, floor, group) narrow the current page but don't change it.
-  const hasPrevServerPage = listOffset > 0;
-  const hasNextServerPage = listOffset + cameras.length < totalCameras;
-  const serverPageNum = Math.floor(listOffset / PAGE_SIZE) + 1;
+  const [shownOffset, camerasList] = usePageTurn(listOffset, camerasWait);
+  const [gridOffset, setGridOffset] = useState(shownOffset);
+  const [turnedBack, setTurnedBack] = useState(false);
+  if (gridOffset !== shownOffset) {
+    // Before the new cards are drawn: "Next" would go off for a moment, and the keyboard focus with it.
+    setGridOffset(shownOffset);
+    setGridPage(turnedBack ? Math.max(0, gridPageCount - 1) : 0);
+    setTurnedBack(false);
+  }
+  const hasPrevServerPage = shownOffset > 0;
+  const hasNextServerPage = shownOffset + cameras.length < totalCameras;
+  const serverPageNum = Math.floor(shownOffset / PAGE_SIZE) + 1;
   const serverPageCount = Math.max(1, Math.ceil(totalCameras / PAGE_SIZE));
   const goPrevServerPage = useCallback(
     () => setListOffset((o) => Math.max(0, o - PAGE_SIZE)),
@@ -1998,8 +2018,9 @@ export default function CamerasPage() {
             </span>
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="dashboard" />
-        <TabsContent value="list" />
+        {/* Both tabs show the page below, so their panels are empty: no stop for the Tab key. */}
+        <TabsContent value="dashboard" tabIndex={-1} />
+        <TabsContent value="list" tabIndex={-1} />
       </Tabs>
 
       {/* Toolbar */}
@@ -2140,7 +2161,7 @@ export default function CamerasPage() {
         </Sheet>
 
         {/* Content */}
-        <div className="flex-1 min-w-0">
+        <div ref={camerasList} className={cn('flex-1 min-w-0', camerasWait && WAITING_ROWS)} aria-busy={camerasWait || undefined}>
           {/* Loading skeleton */}
           {isLoading && viewMode === 'grid' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -2216,13 +2237,14 @@ export default function CamerasPage() {
                   fleet is reachable (no longer capped at the first 50/100). */}
               {(gridPageCount > 1 || hasPrevServerPage || hasNextServerPage) && (
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-4">
-                  <Button
+                  <Button turnsPage
                     variant="outline"
                     size="sm"
                     disabled={gridPage === 0 && !hasPrevServerPage}
+                    busy={camerasWait}
                     onClick={() => {
                       if (gridPage > 0) setGridPage((p) => p - 1);
-                      else goPrevServerPage(); // roll back to previous server page
+                      else { setTurnedBack(true); goPrevServerPage(); } // roll back to previous server page
                     }}
                   >
                     <ChevronLeft className="h-4 w-4 mr-1" />
@@ -2245,10 +2267,11 @@ export default function CamerasPage() {
                         : t('CamerasPage.pagination.cameraTotal', { count: totalCameras, defaultValue: `${totalCameras} cameras` })}
                     </span>
                   </span>
-                  <Button
+                  <Button turnsPage
                     variant="outline"
                     size="sm"
                     disabled={gridPage >= gridPageCount - 1 && !hasNextServerPage}
+                    busy={camerasWait}
                     onClick={() => {
                       if (gridPage < gridPageCount - 1) setGridPage((p) => p + 1);
                       else goNextServerPage(); // advance to next server page (offset += PAGE_SIZE)
@@ -2282,6 +2305,7 @@ export default function CamerasPage() {
                 paginated
                 defaultPageSize={25}
                 itemName={t('CamerasPage.itemNameCameras')}
+                partKey={shownOffset}
                 emptyState={filtersHideAll && !filters.search.trim() ? filtersEmptyState : undefined}
                 getRowId={(row) => String(row.id)}
                 getRowLabel={(row) => row.name}
@@ -2290,7 +2314,7 @@ export default function CamerasPage() {
               {/* Server-page navigation, reachability across the full fleet */}
               {(hasPrevServerPage || hasNextServerPage) && (
                 <div className="flex items-center justify-center gap-2 pt-4">
-                  <Button variant="outline" size="sm" disabled={!hasPrevServerPage} onClick={goPrevServerPage}>
+                  <Button turnsPage variant="outline" size="sm" disabled={!hasPrevServerPage} busy={camerasWait} onClick={goPrevServerPage}>
                     <ChevronLeft className="h-4 w-4 mr-1" />
                     {t('CamerasPage.pagination.previous')}
                   </Button>
@@ -2304,7 +2328,7 @@ export default function CamerasPage() {
                       {t('CamerasPage.pagination.cameraTotal', { count: totalCameras, defaultValue: `${totalCameras} cameras` })}
                     </span>
                   </span>
-                  <Button variant="outline" size="sm" disabled={!hasNextServerPage} onClick={goNextServerPage}>
+                  <Button turnsPage variant="outline" size="sm" disabled={!hasNextServerPage} busy={camerasWait} onClick={goNextServerPage}>
                     {t('CamerasPage.pagination.next')}
                     <ChevronRight className="h-4 w-4 ml-1" />
                   </Button>
@@ -2379,8 +2403,8 @@ export default function CamerasPage() {
               {selectedSiteId && <p className="text-xs text-muted-foreground">{t('CamerasPage.events.allSites')}</p>}
 
               {/* Event list */}
-              <Card>
-                <div className="divide-y">
+              <Card ref={eventsList}>
+                <div className={cn('divide-y', eventsWait && WAITING_ROWS)} aria-busy={eventsWait || undefined}>
                   {eventsLoading && (
                     <div className="space-y-2 p-4">
                       {Array.from({ length: 6 }).map((_, i) => (
@@ -2471,21 +2495,23 @@ export default function CamerasPage() {
                 {/* Pagination */}
                 {(eventsData?.total ?? 0) > eventFilters.limit && (
                   <div className="flex items-center justify-center gap-2 p-3 border-t">
-                    <Button
+                    <Button turnsPage
                       variant="outline"
                       size="sm"
-                      disabled={eventFilters.offset === 0}
+                      disabled={eventsOffset === 0}
+                      busy={eventsWait}
                       onClick={() => setEventFilters((f) => ({ ...f, offset: Math.max(0, f.offset - f.limit) }))}
                     >
                       <ChevronLeft className="h-4 w-4" /> {t('CamerasPage.pagination.previous')}
                     </Button>
                     <span className="text-xs text-muted-foreground">
-                      {t('CamerasPage.pagination.range', { from: eventFilters.offset + 1, to: Math.min(eventFilters.offset + eventFilters.limit, eventsData?.total ?? 0), total: eventsData?.total ?? 0 })}
+                      {t('CamerasPage.pagination.range', { from: eventsOffset + 1, to: Math.min(eventsOffset + eventFilters.limit, eventsData?.total ?? 0), total: eventsData?.total ?? 0 })}
                     </span>
-                    <Button
+                    <Button turnsPage
                       variant="outline"
                       size="sm"
-                      disabled={eventFilters.offset + eventFilters.limit >= (eventsData?.total ?? 0)}
+                      disabled={eventsOffset + eventFilters.limit >= (eventsData?.total ?? 0)}
+                      busy={eventsWait}
                       onClick={() => setEventFilters((f) => ({ ...f, offset: f.offset + f.limit }))}
                     >
                       {t('CamerasPage.pagination.next')} <ChevronRight className="h-4 w-4" />
@@ -2766,6 +2792,7 @@ export default function CamerasPage() {
             status: selectedCamera.status,
             is_recording: selectedCamera.is_recording,
             has_ptz: selectedCamera.has_ptz || false,
+            ptz_controls: selectedCamera.ptz_controls,
             has_audio: selectedCamera.has_audio || false,
           }}
         />

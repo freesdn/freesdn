@@ -240,7 +240,7 @@ def _assert_may_change_account(current_user: CurrentUser, target: User) -> None:
     organization administrator could change a peer's or a super administrator's email
     (and then have a reset link sent to it), disable them or delete them. Every change
     to another account (any field, a delete) now needs a caller of a higher role. An
-    unscoped super administrator may change anyone's, as for an MFA reset (owner
+    unscoped super administrator may change anyone's, as for an MFA reset (project
     decision D1); the last-super-administrator guard still keeps one. A caller's own
     account is left to the guards against self-lockout.
     """

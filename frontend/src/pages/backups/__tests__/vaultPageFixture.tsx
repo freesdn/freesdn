@@ -77,6 +77,8 @@ export function installPageFixture() {
       _isAuthInitialized: true, isLoading: false, mfaPending: false, mfaToken: null, error: null });
     document.cookie = 'freesdn_csrf=synthetic-page-csrf; path=/';
     api.defaults.adapter = async config => {
+      // Before the first request the page asks whose cookies these are.
+      if (config.url === '/auth/me') return reply(config, useAuthStore.getState().user);
       state.requests.push(config); await state.adapterWait?.(config); return answer(config);
     };
   });

@@ -29,7 +29,7 @@ import { Badge } from '@/components/ui/badge';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatCount, formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
 
 type SiteRow = NonNullable<Awaited<ReturnType<typeof analyticsApi.getSitesComparison>>['data']>['sites'][number];
@@ -55,7 +55,7 @@ function StatCell({
           isEmpty && 'text-muted-foreground',
           worstHere && 'text-destructive',
         )}>
-          {value ?? '-'}
+          {typeof value === 'number' ? formatCount(value) : value ?? '-'}
         </span>
         {subtext && (
           <span className="text-[10px] text-muted-foreground">{subtext}</span>
@@ -163,7 +163,7 @@ export function CrossSiteComparisonPage() {
               <Server className="h-8 w-8 text-primary" />
               <div>
                 <div className="text-2xl font-semibold tabular-nums">
-                  {summary.total_online_devices}/{summary.total_devices}
+                  {formatCount(summary.total_online_devices)}/{formatCount(summary.total_devices)}
                 </div>
                 <div className="text-xs text-muted-foreground">{t('CrossSiteComparisonPage.summary.devicesOnline')}</div>
                 {unknownDevices > 0 && (
@@ -176,7 +176,7 @@ export function CrossSiteComparisonPage() {
             <CardContent noOffset className="p-4 flex items-center gap-3">
               <Phone className="h-8 w-8 text-primary" />
               <div>
-                <div className="text-2xl font-semibold tabular-nums">{summary.total_phones}</div>
+                <div className="text-2xl font-semibold tabular-nums">{formatCount(summary.total_phones)}</div>
                 <div className="text-xs text-muted-foreground">{t('CrossSiteComparisonPage.summary.phones')}</div>
               </div>
             </CardContent>
@@ -188,9 +188,9 @@ export function CrossSiteComparisonPage() {
                 summary.total_critical_open > 0 ? 'text-destructive' : 'text-muted-foreground',
               )} />
               <div>
-                <div className="text-2xl font-semibold tabular-nums">{summary.total_alerts_open}</div>
+                <div className="text-2xl font-semibold tabular-nums">{formatCount(summary.total_alerts_open)}</div>
                 <div className="text-xs text-muted-foreground">
-                  {t('CrossSiteComparisonPage.summary.openAlerts', { critical: summary.total_critical_open })}
+                  {t('CrossSiteComparisonPage.summary.openAlerts', { critical: formatCount(summary.total_critical_open) })}
                 </div>
               </div>
             </CardContent>
@@ -211,14 +211,14 @@ export function CrossSiteComparisonPage() {
             {worstAlerts && worstAlerts.alerts.open > 0 && (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-muted-foreground">{t('CrossSiteComparisonPage.outliers.mostOpenAlerts')}</span>
-                <Badge variant="destructive" className="font-mono">{worstAlerts.alerts.open}</Badge>
+                <Badge variant="destructive" className="font-mono">{formatCount(worstAlerts.alerts.open)}</Badge>
                 <Link to={`/sites/${worstAlerts.site_id}`}
 
                   className="min-w-0 font-medium wrap-anywhere hover:underline">
                   {worstAlerts.name}
                 </Link>
                 <span className="text-xs text-muted-foreground">
-                  {t('CrossSiteComparisonPage.outliers.criticalCount', { critical: worstAlerts.alerts.critical_open })}
+                  {t('CrossSiteComparisonPage.outliers.criticalCount', { critical: formatCount(worstAlerts.alerts.critical_open) })}
                 </span>
               </div>
             )}

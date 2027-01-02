@@ -46,6 +46,7 @@ import {
 import { ROLE_LEVELS, assignableRolesFor } from '@/pages/users/roleLevels';
 import { cn } from '@/lib/utils';
 import { TableScroller } from '@/components/ui/table';
+import { pemProblem } from '@/lib/pemText';
 import { SsoMappingFields } from './SsoMappingFields';
 import { DEFAULT_ATTRIBUTES, addressesOk, changedExtra, changedMap, groupFilterOk, type MappedAttribute } from './ssoMapping';
 
@@ -469,7 +470,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                         {statusBadge(p.status, t)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-sm">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center justify-end gap-1">
                           <Button
                             variant="ghost"
                             size="icon"
@@ -520,6 +521,9 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
   // ------------------------------------------------------------------
   const extraKnown = !editId || providers.find((p) => p.id === editId)?.extra_settings !== undefined;
   const addressesValid = addressesOk(form.allowed_addresses);
+  // A private key in one of these two boxes was stored as a certificate.
+  const samlProblem = form.protocol === 'saml' ? pemProblem(form.certificate, 'certificateOrBase64') : undefined;
+  const caProblem = form.protocol === 'ldap' && form.ldap_use_ssl ? pemProblem(form.ldap_ca_cert, 'certificate') : undefined;
   return (
     <div className="space-y-6">
       <Button
@@ -680,7 +684,10 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                 rows={5}
                 className="font-mono text-xs"
                 placeholder="-----BEGIN CERTIFICATE-----"
+                aria-invalid={samlProblem ? true : undefined}
+                aria-describedby={samlProblem ? 'saml-certificate-problem' : undefined}
               />
+              {samlProblem && <p id="saml-certificate-problem" role="alert" className="text-xs text-destructive">{samlProblem}</p>}
             </div>
           </fieldset>
         )}
@@ -727,13 +734,15 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <div className="space-y-2">
                 <Label>{t('SSOSettingsPage.ldap.caCert')}</Label>
                 <Textarea spellCheck={false} aria-label={t('SSOSettingsPage.ldap.caCert')}
-                  aria-describedby="ldap-ca-cert-hint"
+                  aria-describedby={caProblem ? 'ldap-ca-cert-problem' : 'ldap-ca-cert-hint'}
+                  aria-invalid={caProblem ? true : undefined}
                   value={form.ldap_ca_cert}
                   onChange={(e) => setField('ldap_ca_cert', e.target.value)}
                   rows={5}
                   className="font-mono text-xs"
                   placeholder="-----BEGIN CERTIFICATE-----"
                 />
+                {caProblem && <p id="ldap-ca-cert-problem" role="alert" className="text-xs text-destructive">{caProblem}</p>}
                 <p id="ldap-ca-cert-hint" className="text-xs text-muted-foreground">
                   {t('SSOSettingsPage.ldap.caCertHint')}{editId ? ` ${t('SSOSettingsPage.ldap.caCertKept')}` : ''}
                 </p>
@@ -801,7 +810,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
           </Button>
           <Button
             onClick={handleSave}
-            disabled={saving || !form.name.trim() || !form.slug || (form.protocol === 'ldap' && !(ldapFilterOk(form.ldap_user_filter) && groupFilterOk(form.ldap_group_filter)))
+            disabled={saving || !!samlProblem || !!caProblem || !form.name.trim() || !form.slug || (form.protocol === 'ldap' && !(ldapFilterOk(form.ldap_user_filter) && groupFilterOk(form.ldap_group_filter)))
               || (form.protocol === 'oidc' && !addressesValid)}
           >
             {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}

@@ -37,6 +37,7 @@
   "api": {
     "generic": "Se produjo un error",
     "unreachable": "No se pudo contactar con el servidor de FreeSDN. Comprueba tu conexión e inténtalo de nuevo.",
+    "unanswered": "El servidor de FreeSDN no respondió. Puede que el cambio ya esté hecho: compruébalo antes de volver a intentarlo.",
     "timeout": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "cancelled": "La solicitud se canceló.",
     "payloadTooLarge": "La solicitud es demasiado grande para que el servidor la acepte.",

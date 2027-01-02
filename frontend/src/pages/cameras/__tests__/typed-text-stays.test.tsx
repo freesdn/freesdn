@@ -7,10 +7,10 @@
  */
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
-import { renderWithProviders } from '@/test-utils';
+import { renderWithProviders, turns } from '@/test-utils';
 import { EvidenceExportPanel } from '@/components/cameras/EvidenceExportPanel';
 import NVRDetailPage from '../NVRDetailPage';
-import { settle, signIn, stubApi } from './camerasApiStub';
+import { signIn, stubApi } from './camerasApiStub';
 
 const NVR = '3c4d5e6f-1111-4222-8333-444455556666';
 beforeEach(() => signIn());
@@ -26,7 +26,7 @@ it('the NVR settings keep what is typed when the NVR is read again, and start fr
 
   stub.answers[`/cameras/nvrs/${NVR}`] = { ...nvr, name: 'Renamed elsewhere', last_seen_at: '2026-12-22T08:00:30Z' };
   await act(async () => { await queryClient.refetchQueries({ queryKey: ['nvr-detail', NVR] }); });
-  await settle(50);
+  await turns();
   expect(name).toHaveValue('Main NVR, hall B');
 
   // Cancel, and open again: now the form shows what the server has.

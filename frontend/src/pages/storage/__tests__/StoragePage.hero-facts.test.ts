@@ -15,7 +15,7 @@ it('the summary facts can shrink, and a cut value says so', () => {
   expect(page).not.toContain('lg:shrink-0');
   expect(page).toContain('grid min-w-0 grid-cols-2');
   expect(page).toContain('sm:grid-cols-[repeat(4,minmax(0,auto))]');
-  expect(page).toContain('min-[1400px]:flex-row');
+  expect(page).toContain('min-[87.5rem]:flex-row');
   const fact = page.slice(page.indexOf('function Fact('), page.indexOf('function Section('));
   expect(fact).toContain('<div className="flex min-w-0 items-start gap-2.5">');
   expect(fact).toContain('<div className="text-sm font-medium truncate max-sm:whitespace-normal max-sm:break-words" title={value}>');

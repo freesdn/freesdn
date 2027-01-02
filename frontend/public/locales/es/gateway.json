@@ -521,7 +521,7 @@
       "brain": "cerebro",
       "descriptionMiddle": " (puerta de enlace L3 autoritativa) y el resto como",
       "limbs": "extremidades",
-      "descriptionAfter": " (switches L2 o dispositivos secundarios). La configuración del cerebro es canónica y se distribuirá a las extremidades.",
+      "descriptionAfter": " (switches L2 o dispositivos secundarios). La configuración del cerebro es canónica y se distribuirá a las extremidades. En una extremidad OpenWrt esto crea la interfaz de la VLAN y su zona de firewall; en OPNsense y pfSense, la interfaz VLAN. Allí FreeSDN no establece qué puertos de switch ni qué redes Wi-Fi llevan la VLAN.",
       "online": "En línea",
       "offline": "Sin conexión",
       "roleBrain": "Cerebro",

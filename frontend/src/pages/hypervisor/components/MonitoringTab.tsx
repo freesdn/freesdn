@@ -25,6 +25,7 @@ import type { HypervisorRRDPoint, HypervisorVM } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatDecimal } from '@/lib/number';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useKeptChoice } from '@/hooks/useKeptChoice';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
@@ -136,7 +137,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
   // Persist alert config on change
 
   // The node picked is remembered; after a switch to another cluster it may not exist there.
-  const activeNode = nodes.some((n) => n.node === selectedNode) ? selectedNode : nodes[0]?.node || '';
+  const activeNode = useKeptChoice(nodes.map((n) => n.node), selectedNode);
 
   // Node RRD data
   const { data: nodeRrdResp, isLoading: nodeRrdLoading, isError: nodeRrdError, error: nodeRrdFailure, refetch: refetchNodeRrd } = useQuery({

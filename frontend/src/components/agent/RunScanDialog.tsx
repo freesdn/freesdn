@@ -52,6 +52,7 @@ import type { AgentTask } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { FailedRead } from '@/components/ui/empty-state';
+import { splitList } from '@/lib/listText';
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
@@ -121,10 +122,7 @@ export function RunScanDialog({
 
   const launchMutation = useMutation({
     mutationFn: async () => {
-      const targets = targetsText
-        .split(/[,\s]+/)
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const targets = splitList(targetsText);
       const resp = await agentsApi.runScan(agentId, {
         scan_type: scanType,
         targets: targets.length > 0 ? targets : undefined,

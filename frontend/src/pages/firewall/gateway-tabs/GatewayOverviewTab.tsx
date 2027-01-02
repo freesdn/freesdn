@@ -232,7 +232,7 @@ export function GatewayOverviewTab({
             {gwHealth.length === 0 && <p className="text-sm text-muted-foreground">{t('GatewayOverviewTab.wanHealth.empty')}</p>}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {gwHealth.map((g: any, i: number) => {
-                const variant = g.status === 'online' ? 'default' : g.status === 'offline' ? 'destructive' : g.status === 'loss' || g.status === 'delay' ? 'warning' : 'muted';
+                const variant = g.status === 'online' ? 'success' : g.status === 'offline' ? 'destructive' : g.status === 'loss' || g.status === 'delay' ? 'warning' : 'muted';
                 return (
                   <div key={i} className="p-3 rounded-lg border space-y-1.5">
                     <div className="flex items-center justify-between">

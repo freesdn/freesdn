@@ -5,8 +5,9 @@
  * heading): a screen reader could not jump to the page (keyboard and screen-reader pass of 2026-12-19,
  * /cameras/display).
  */
-import { screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { act, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
@@ -48,6 +49,37 @@ it('the loaded display wall is a <main> element', async () => {
   renderWithProviders(<CameraDisplayWall />, { initialPath: '/cameras/display' });
   await screen.findByRole('heading', { level: 1 });
   expect(screen.getByRole('main').tagName).toBe('MAIN');
+});
+
+it("the display wall's bar stays while the keyboard is in it, and comes back with it", async () => {
+  // Keyboard walk of 2026-12-30: the bar hides after three seconds and only the mouse brought it back; its buttons
+  // stayed stops of the Tab key that nobody saw.
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    renderWithProviders(<CameraDisplayWall />, { initialPath: '/cameras/display' });
+    const exit = (await screen.findAllByRole('button'))[0];
+    const bar = exit.closest('.absolute.top-0') as HTMLElement;
+    act(() => { vi.advanceTimersByTime(3500); });
+    expect(bar).toHaveClass('opacity-0');
+    act(() => exit.focus());
+    expect(bar).toHaveClass('opacity-100');
+    act(() => { vi.advanceTimersByTime(10_000); });
+    expect(bar).toHaveClass('opacity-100');
+    act(() => exit.blur());
+    act(() => { vi.advanceTimersByTime(3500); });
+    expect(bar).toHaveClass('opacity-0');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('the wall takes the focus when "Auto-fill" is gone', async () => {
+  localStorage.clear();
+  renderWithProviders(<CameraDisplayWall />, { initialPath: '/cameras/display' });
+  const fill = await screen.findByRole('button', { name: /^Auto-fill/ });
+  await userEvent.click(fill);
+  expect(fill).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('main')).toHaveFocus());
 });
 
 it('the wall pop-out is a main landmark with a heading', async () => {

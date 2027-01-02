@@ -123,12 +123,15 @@ def _unwrap(result: Any, fallback: Any = None) -> Any:
 
 
 async def _mac_index(session: AsyncSession, controller: Controller) -> dict[str, Device]:
-    """mac -> Device for this controller (normalised and raw uppercase keys)."""
+    """mac -> Device for this controller (normalised and raw uppercase keys). Read anew: the
+    ones loaded before the controller was asked may have been changed since."""
     result = await session.execute(
-        select(Device).where(
+        select(Device)
+        .where(
             Device.controller_id == controller.id,
             Device.deleted_at.is_(None),
         )
+        .execution_options(populate_existing=True)
     )
     devices = result.scalars().all()
     mac_to_device: dict[str, Device] = {}
@@ -537,6 +540,18 @@ async def _write_deep_sync(
         "site_id": str(site_id),
     }
 
+    # Its row, then those of its devices in the order of their IDs, as a discovery and a
+    # restore take them: the last section writes the controller, and a job that held it
+    # waited for a device written here (E1797). The lock of its VLANs comes before both, as
+    # in the step "manage this VLAN".
+    await vlan_records.lock_controller(session, controller.id)
+    own_row = select(Controller.id).where(Controller.id == controller.id)
+    await session.execute(own_row.with_for_update(key_share=True))  # freesdn:include-deleted
+    its_devices = select(Device.id).where(
+        Device.controller_id == controller.id, Device.deleted_at.is_(None)
+    )
+    await session.execute(its_devices.order_by(Device.id).with_for_update(key_share=True))
+
     # Build device lookup  mac → Device  for this controller
     mac_to_device = await _mac_index(session, controller)
     one_site = only is not None
@@ -562,7 +577,6 @@ async def _write_deep_sync(
         try:
             async with session.begin_nested():
                 if one_site:
-                    await vlan_records.lock_controller(session, controller.id)
                     await _move_to_site(session, controller, site_id, Network, adapter.get_vlans)
                 summary["networks"] = await _sync_networks(
                     session,

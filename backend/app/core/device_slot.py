@@ -61,7 +61,7 @@ import socket
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -757,14 +757,21 @@ class WriteTurn:
     """A write's hold on its device; release it once the device has answered."""
 
     lease: SlotLease | None = None
+    device: str | None = None
 
     async def release(self) -> None:
         lease, self.lease = self.lease, None
-        if lease is not None:
-            from app.core.transaction_keepalive import untrack_turn
+        device, self.device = self.device, None
+        try:
+            if device is not None:
+                # Before the turn is given back: no page reads the device in between.
+                await note_change(device)
+        finally:
+            if lease is not None:
+                from app.core.transaction_keepalive import untrack_turn
 
-            untrack_turn(lease)
-            await device_slots.arelease(lease)
+                untrack_turn(lease)
+                await device_slots.arelease(lease)
 
 
 async def acquire_write_turn(
@@ -783,7 +790,7 @@ async def acquire_write_turn(
     open, as for every poller.
     """
     if not device or holds_here(device):
-        return WriteTurn()
+        return WriteTurn(device=device or None)
     lease = await device_slots.acquire(device, holder, wait=_write_wait() if wait is None else wait)
     if lease is None:
         raise DeviceWriteBusyError(await device_slots.abusy_reason(device))
@@ -791,7 +798,40 @@ async def acquire_write_turn(
 
     # Prolonged while a long transfer of this write runs (``keep_alive``).
     track_turn(lease)
-    return WriteTurn(lease)
+    return WriteTurn(lease, device)
+
+
+async def note_change(device: str) -> None:
+    """Something was sent to ``device`` just now: an answer that a page read from it before
+    is not its state any more (``services/device_live_read.py``)."""
+
+    def note() -> None:
+        from app.core.config import settings
+
+        # As long as an answer is remembered.
+        seconds = int(settings.DEVICE_UI_READ_CACHE_SECONDS)
+        _default_redis().set(f"{_PREFIX}changed:{device}", repr(time.time()), ex=seconds)
+
+    try:
+        await asyncio.to_thread(note)
+    except Exception:  # noqa: BLE001 - without Valkey no answer is remembered either
+        logger.warning("the change of %s could not be noted for its pages", device)
+
+
+def changed_at(devices: Iterable[str]) -> float:
+    """When something was last sent to one of ``devices`` (Unix time), 0 when not known."""
+    keys = [f"{_PREFIX}changed:{device}" for device in devices]
+    return max((float(at) for at in _default_redis().mget(keys) if at), default=0.0)
+
+
+async def changed_since(ctrl: Any, read_at: float) -> bool:
+    """Something was sent to the device behind ``ctrl`` after ``read_at`` (Unix time): what a
+    process still keeps of an answer from then is not its state any more (E1923)."""
+    try:
+        return await asyncio.to_thread(changed_at, [controller_slot_key(ctrl)]) >= read_at
+    except Exception:  # noqa: BLE001 - what is kept is seconds old
+        logger.debug("the last change of a device could not be read", exc_info=True)
+        return False
 
 
 def release_task_leases(task_id: str | None) -> int:

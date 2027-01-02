@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from app.adapters import appliance_tls
 from app.adapters.appliance_tls import appliance_tls_context
 from app.adapters.exceptions import AdapterAuthenticationError, AdapterConnectionError
 from app.adapters.truenas.adapter import TrueNASAdapter
@@ -344,6 +345,15 @@ def test_explicit_insecure_opt_out_warns(certificates, caplog):
     ctx = appliance_tls_context(False, adapter_id="truenas")
     assert not ctx.check_hostname and ctx.verify_mode == ssl.CERT_NONE
     assert "explicitly disabled" in caplog.text
+
+
+def test_the_warning_comes_once_for_each_address(caplog, monkeypatch):
+    """82 times in 17 minutes for one TrueNAS of the lab (E1887)."""
+    monkeypatch.setattr(appliance_tls, "_warned", set())
+    for host in ("192.0.2.1", "192.0.2.1", "192.0.2.2", "192.0.2.1"):
+        appliance_tls_context(False, adapter_id="truenas", host=host)
+    said = [r.getMessage() for r in caplog.records if "explicitly disabled" in r.getMessage()]
+    assert [("192.0.2.1" in s, "192.0.2.2" in s) for s in said] == [(True, False), (False, True)]
 
 
 def test_controller_defaults_and_explicit_legacy_choice():

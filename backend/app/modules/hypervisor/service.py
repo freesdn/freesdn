@@ -38,6 +38,7 @@ from app.adapters.proxmox.models import (
     ProxmoxVM,
 )
 from app.core.device_address import reached_address
+from app.core.device_slot import changed_since
 from app.core.url_secrets import reply_text
 from app.modules.hypervisor import dashboard_metrics
 from app.modules.hypervisor.models import ProxmoxNode
@@ -499,7 +500,12 @@ class HypervisorService:
         fingerprint = dashboard_metrics.controller_fingerprint(controller)
         now = time.monotonic()
         cached = _dashboard_cache.get(ctrl_id)
-        if cached and cached[2] == fingerprint and 0 <= now - cached[1] < _DASHBOARD_TTL:
+        if (
+            cached
+            and cached[2] == fingerprint
+            and 0 <= now - cached[1] < _DASHBOARD_TTL
+            and not await changed_since(controller, time.time() - (now - cached[1]))
+        ):
             result = cached[0].model_copy(deep=True)
             result.observation_age_seconds = round(now - cached[1], 3)
             result.served_at = datetime.now(UTC)

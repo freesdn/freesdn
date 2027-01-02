@@ -221,6 +221,7 @@ class AccessControlService:
             select(Site.id).where(
                 Site.id == site_id,
                 Site.organization_id == self.organization_id,
+                Site.deleted_at.is_(None),
             )
         )
         if result.scalar_one_or_none() is None:

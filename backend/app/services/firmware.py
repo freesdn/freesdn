@@ -13,11 +13,13 @@ DB-backed service for firmware lifecycle management:
 - Rollback support
 """
 
+import asyncio
 import hashlib
 import logging
 import os
 import re
 import tempfile
+from calendar import monthrange
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.owned_async import complete_before_cancellation
 from app.core.security_utils import escape_like
 
 logger = logging.getLogger(__name__)
@@ -218,9 +221,23 @@ class PersistentFirmwareService:
         return True
 
     @staticmethod
+    async def receiving_folder() -> Path:
+        """Where the file of an upload is written as it arrives, on the volume it stays on."""
+        from app.services.hypervisor_upload_blobs import sweep_abandoned
+
+        def ready() -> Path:
+            FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
+            # A process that was stopped during an upload leaves its file.
+            sweep_abandoned(FIRMWARE_DIR)
+            return FIRMWARE_DIR
+
+        return await asyncio.to_thread(ready)
+
+    @staticmethod
+    @complete_before_cancellation  # else the file stays without its entry, or the reverse
     async def upload_firmware(
         session: AsyncSession,
-        file_content: bytes,
+        received: Path,
         filename: str,
         vendor: str,
         model: str,
@@ -228,21 +245,9 @@ class PersistentFirmwareService:
         release_type: str = "stable",
         organization_id: UUID | None = None,
     ) -> Any:
-        """Upload a firmware binary and create a catalog entry."""
-        from app.core.security_utils import (
-            MAX_FIRMWARE_UPLOAD_BYTES,
-            sanitize_filename,
-        )
+        """Keep ``received``, a file in ``receiving_folder``, and create its catalog entry."""
+        from app.core.security_utils import sanitize_filename
         from app.models.firmware import FirmwareImage
-
-        # SECURITY: Enforce file size limit
-        if len(file_content) > MAX_FIRMWARE_UPLOAD_BYTES:
-            raise ValueError(
-                f"Firmware file exceeds maximum size of "
-                f"{MAX_FIRMWARE_UPLOAD_BYTES // (1024 * 1024)} MB"
-            )
-
-        FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
 
         # SECURITY: Sanitize all filename components to prevent path traversal
         safe_vendor = sanitize_filename(vendor)
@@ -256,9 +261,14 @@ class PersistentFirmwareService:
         if not dest.resolve().is_relative_to(FIRMWARE_DIR.resolve()):
             raise ValueError("Path traversal detected in firmware filename")
 
-        dest.write_bytes(file_content)
+        def keep() -> tuple[int, str]:
+            with received.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+                os.fsync(source.fileno())
+            received.replace(dest)
+            return dest.stat().st_size, digest
 
-        sha256 = hashlib.sha256(file_content).hexdigest()
+        size, sha256 = await asyncio.to_thread(keep)
 
         fw = FirmwareImage(
             vendor=vendor,
@@ -267,15 +277,29 @@ class PersistentFirmwareService:
             release_type=release_type,
             display_name=f"{vendor} {model} v{version}",
             file_path=str(dest),
-            file_size_bytes=len(file_content),
+            file_size_bytes=size,
             checksum_sha256=sha256,
             is_cached=True,
             cached_at=datetime.now(UTC),
             organization_id=organization_id,
         )
-        session.add(fw)
-        await session.flush()
-        await session.refresh(fw)
+        named = False
+        try:
+            session.add(fw)
+            await session.flush()
+            await session.refresh(fw)
+            named = True
+            await session.commit()
+        except Exception:
+            if named:
+                # The entry can be there: only the answer to the commit was lost.
+                await session.rollback()
+                entry = select(FirmwareImage.id).where(FirmwareImage.file_path == str(dest))
+                named = await session.scalar(entry) is not None
+            if not named:
+                # Nothing else names this file: it would stay for good.
+                await asyncio.to_thread(dest.unlink, missing_ok=True)
+            raise
         return fw
 
     @staticmethod
@@ -286,8 +310,6 @@ class PersistentFirmwareService:
         bytes against the supplied digest; it is not a vendor signature check.
         The shared downloader pins DNS and verifies TLS, and rejects redirects.
         """
-        import asyncio
-
         from app.core.security_utils import MAX_FIRMWARE_UPLOAD_BYTES, safe_http_request
 
         fw = await PersistentFirmwareService.get_firmware(session, fw_id)
@@ -1001,13 +1023,15 @@ class PersistentFirmwareService:
         candidate = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
         if frequency == ScheduleFrequency.MONTHLY:
-            day = getattr(schedule, "day_of_month", None) or 1
-            day = max(1, min(28, int(day)))  # 28 keeps every month valid
-            candidate = candidate.replace(day=day)
-            while candidate <= local:
-                month = candidate.month + 1
-                year = candidate.year + (month > 12)
-                candidate = candidate.replace(year=year, month=(month - 1) % 12 + 1, day=day)
+            wanted = max(1, min(31, int(getattr(schedule, "day_of_month", None) or 1)))
+            year, month = candidate.year, candidate.month
+            while True:
+                # The last day of a month that has no such day: 31 is "at the end" (E1894).
+                day = min(wanted, monthrange(year, month)[1])
+                candidate = candidate.replace(year=year, month=month, day=day)
+                if candidate > local:
+                    break
+                year, month = year + month // 12, month % 12 + 1
         else:
             # WEEKLY (the default) and anything unrecognised.
             target = getattr(schedule, "day_of_week", None)

@@ -29,7 +29,7 @@
       "cameraReboot": "重启摄像头",
       "fabricOperation": "Fabric 操作",
       "deviceReboot": "重启设备",
-      "devicePoeCycle": "PoE 重启",
+      "devicePoeCycle": "PoE 重新上电",
       "deviceLocate": "定位设备",
       "deviceConfig": "应用配置",
       "networkBlockClient": "阻止客户端",

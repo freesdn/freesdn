@@ -289,6 +289,53 @@ def scheduler(tmp_path, monkeypatch):
     asyncio.run(cleanup())
 
 
+def test_schedules_a_run_has_no_time_left_for_stay_due(scheduler, monkeypatch):
+    """A run has 300 seconds. The schedule it was cut off in counted as done for its time,
+    and nothing showed that its backup was missing (E1877)."""
+    f = scheduler
+    monkeypatch.setattr(tasks, "_START_SCHEDULES_FOR_SECONDS", -1.0)
+    result = tasks.run_scheduled_backups.run()
+    records, next_run = f.records()
+    assert (result["due"], result["triggered"], result["errors"]) == (1, 0, 0)
+    assert records == [] and next_run <= datetime.now(UTC)
+    monkeypatch.undo()
+
+
+def test_the_schedules_that_wait_longest_come_first(scheduler, monkeypatch):
+    f = scheduler
+    later = uuid4()
+
+    async def add():
+        async with AsyncSession(f.engine) as db:
+            first = await db.get(BackupSchedule, f.schedule_id)
+            db.add(
+                BackupSchedule(
+                    id=later,
+                    name="Later",
+                    organization_id=f.organization_id,
+                    cron_expression=first.cron_expression,
+                    is_enabled=True,
+                    next_run_at=first.next_run_at - timedelta(days=1),
+                )
+            )
+            await db.commit()
+
+    async def due():
+        async with AsyncSession(f.engine) as db:
+            rows = await db.execute(select(BackupSchedule.id, BackupSchedule.next_run_at))
+            now = datetime.now(UTC)
+            return [row.id for row in rows if row.next_run_at <= now]
+
+    asyncio.run(add())
+    clock = iter([0.0, 0.0, 1000.0])
+    monkeypatch.setattr(
+        tasks, "time", SimpleNamespace(monotonic=lambda: next(clock)), raising=True
+    )
+    result = tasks.run_scheduled_backups.run()
+    assert (result["due"], result["triggered"]) == (2, 1)
+    assert asyncio.run(due()) == [f.schedule_id]
+
+
 @pytest.mark.parametrize("change", ["disable", "defer", "unset", "soft-delete", "delete"])
 def test_schedule_is_rechecked_after_selection(scheduler, change):
     f = scheduler

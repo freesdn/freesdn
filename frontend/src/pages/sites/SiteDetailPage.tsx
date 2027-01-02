@@ -2196,9 +2196,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnRead, toast }: {
                 <FormControl>
                   <textarea spellCheck={false}
                     aria-label={t('SiteDetailPage.vpn.ovpnDialog.contentLabel')}
-                    maxLength={102400}
                     placeholder="client&#10;dev tun&#10;proto udp&#10;remote vpn.example.com 1194&#10;..."
-                    className="w-full h-64 font-mono text-xs p-3 rounded-lg border bg-muted resize-none"
+                    className="w-full h-64 font-mono text-xs p-3 rounded-lg border bg-background resize-none"
                     {...field}
                   />
                 </FormControl>

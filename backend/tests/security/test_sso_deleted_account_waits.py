@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
 """Whoever had an SSO account that was deleted gets no new one by signing in again: it waits
-until an administrator activates it (owner decision 2026-12-25)."""
+until an administrator activates it (project decision 2026-12-25)."""
 
 from __future__ import annotations
 

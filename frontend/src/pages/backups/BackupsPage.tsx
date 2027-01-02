@@ -90,6 +90,8 @@ import { isDemoMode } from '@/demo/mode';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { beginVaultExport } from '@/lib/api/vaultExportTransport';
+import { CONFIG_UNPACKED_MAX, fileProblem, packed, packedText, textOf, UPLOAD_MAX, uploadFailure } from '@/lib/intake';
+import { jsonProblem } from '@/lib/jsonText';
 import { VaultExportDialog, type OwnedVaultScope } from './VaultExportDialog';
 import { BulkDeleteResultDialog, type RefusedDelete } from './BulkDeleteResultDialog';
 import { DatabaseBackupStatusCard } from './DatabaseBackupStatusCard';
@@ -99,7 +101,8 @@ import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cronText } from './cronText';
-import { timezoneChoices } from '@/lib/timezones';
+import { TimeZoneSelect } from '@/components/ui/time-zone-select';
+import { browserZone } from '@/lib/timezones';
 import { defaultStorageChoice, resolveStorageChoice, StorageChoiceItems, type StorageChoice } from './StorageChoices';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -346,11 +349,11 @@ const buildBackupFormSchema = (t: (key: string) => string) =>
   });
 type BackupFormSchemaValues = z.infer<ReturnType<typeof buildBackupFormSchema>>;
 
-const defaultScheduleFormData: ScheduleFormData = {
+const newScheduleFormData = (): ScheduleFormData => ({
   name: '',
   description: '',
   cron_expression: '0 2 * * *',
-  timezone: 'UTC',
+  timezone: browserZone(),
   backup_type: 'full',
   site_id: '',
   device_ids: [],
@@ -366,7 +369,7 @@ const defaultScheduleFormData: ScheduleFormData = {
   max_backups: 7,
   retention_type: 'count',
   max_size_mb: 1024,
-};
+});
 
 const defaultRestoreOptions: RestoreOptions = {
   restore_devices: true,
@@ -574,7 +577,7 @@ export default function BackupsPage() {
   
   // New state for enhanced features
   const [isScheduleDialogOpen, setIsScheduleDialogOpen] = useState(false);
-  const [scheduleFormData, setScheduleFormData] = useState<ScheduleFormData>(defaultScheduleFormData);
+  const [scheduleFormData, setScheduleFormData] = useState<ScheduleFormData>(newScheduleFormData);
   const [editingSchedule, setEditingSchedule] = useState<BackupSchedule | null>(null);
   const [restoreOptions, setRestoreOptions] = useState<RestoreOptions>(defaultRestoreOptions);
   // typed-confirmation required before destructive (non-dry-run)
@@ -873,6 +876,7 @@ export default function BackupsPage() {
     data: restoreManifest,
     isLoading: manifestLoading,
     isError: manifestError,
+    error: manifestFailure,
   } = useQuery<BackupManifestPreview>({
     queryKey: ['backup-manifest', restoreDialogBackup?.id],
     queryFn: async () => {
@@ -939,7 +943,7 @@ export default function BackupsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['backup-schedules'] });
       setIsScheduleDialogOpen(false);
-      setScheduleFormData(defaultScheduleFormData);
+      setScheduleFormData(newScheduleFormData());
       toast({
         title: t('BackupsPage.toasts.scheduleCreated.title'),
         description: t('BackupsPage.toasts.scheduleCreated.message'),
@@ -964,7 +968,7 @@ export default function BackupsPage() {
       queryClient.invalidateQueries({ queryKey: ['backup-schedules'] });
       setIsScheduleDialogOpen(false);
       setEditingSchedule(null);
-      setScheduleFormData(defaultScheduleFormData);
+      setScheduleFormData(newScheduleFormData());
       // The server can leave a cleared site or location as it was (E333): its answer says what is stored.
       const kept = [
         !data.site_id && stored?.site_id ? siteName(stored.site_id) : null,
@@ -1075,7 +1079,7 @@ export default function BackupsPage() {
   const resetScheduleForm = () => {
     // A new schedule starts on the site picked in the header (All Sites leaves it to the user).
     setScheduleFormData({
-      ...defaultScheduleFormData, site_id: selectedSiteId ?? '', storage_type: defaultStorageChoice(storageLocations),
+      ...newScheduleFormData(), site_id: selectedSiteId ?? '', storage_type: defaultStorageChoice(storageLocations),
     });
     setEditingSchedule(null);
   };
@@ -1191,6 +1195,30 @@ export default function BackupsPage() {
     }
   };
 
+  /** The file as the server reads it, or why it cannot. Notepad saves an export as UTF-16 or with a mark in front. */
+  const importable = async (file: File): Promise<File | string> => {
+    // A full backup goes on to the server, which says where that is restored.
+    const json = file.name.toLowerCase().endsWith('.json');
+    const problem = fileProblem(file, { max: json ? CONFIG_UNPACKED_MAX : UPLOAD_MAX, ends: ['.fsdn', '.json', '.gz', '.fsdnvault'], takes: t('common:intake.file.config') });
+    if (problem) return problem;
+    if (!json) return file;
+    // Export has no limit, and the web server stops at 50 MB: a large one goes out packed, as the server reads it too.
+    // The server says what is wrong with it then.
+    const large = file.size > UPLOAD_MAX ? await packedText(file) : null;
+    if (large) return fileProblem(large) ?? large;
+    const text = await textOf(file);
+    if (text === null) return t('common:intake.file.encoding', { name: file.name });
+    try {
+      JSON.parse(text);
+    } catch {
+      return jsonProblem(text) ?? file;
+    }
+    const utf8 = new File([text], file.name, { type: file.type });
+    if (utf8.size <= UPLOAD_MAX) return utf8;
+    const small = await packed(utf8);
+    return fileProblem(small) ?? small;
+  };
+
   // Handle import file selection
   const handleImportClick = () => {
     const input = document.createElement('input');
@@ -1198,11 +1226,16 @@ export default function BackupsPage() {
     // The export too: a server that cannot read it says so.
     input.accept = '.fsdn,.json,.gz';
     input.onchange = async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (file) {
-        setImportFile(file);
+      const chosen = (e.target as HTMLInputElement).files?.[0];
+      if (chosen) {
         setIsImporting(true);
         try {
+          const file = await importable(chosen);
+          if (typeof file === 'string') {
+            toast({ title: t('BackupsPage.toasts.importFailed.title'), description: file, variant: 'destructive' });
+            return;
+          }
+          setImportFile(file);
           // Do a dry run first to preview
           const formData = new FormData();
           formData.append('file', file);
@@ -1228,10 +1261,20 @@ export default function BackupsPage() {
     input.click();
   };
 
+  const importing = useRef<AbortController | null>(null);
+  /** The server goes on with an import that has begun. With one that does not answer the window could not be closed. */
+  const closeImport = () => {
+    importing.current?.abort();
+    setShowImportDialog(false);
+    setImportFile(null);
+    setImportPreview(null);
+  };
+
   // Execute actual import
   const handleConfirmImport = async () => {
     if (!importFile) return;
-    
+
+    const { signal } = (importing.current = new AbortController());
     setIsImporting(true);
     try {
       const formData = new FormData();
@@ -1239,6 +1282,7 @@ export default function BackupsPage() {
       const response = await api.post('/backups/import', formData, {
         params: { dry_run: false },
         headers: { 'Content-Type': 'multipart/form-data' },
+        signal,
       });
       
       const totals = importTotals(response.data.imported);
@@ -1258,20 +1302,25 @@ export default function BackupsPage() {
         ...(named ? { duration: 20_000 } : {}),
       });
 
-      setShowImportDialog(false);
-      setImportFile(null);
-      setImportPreview(null);
-      
+      importing.current = null;
+      closeImport();
+
       // Refresh all data
       queryClient.invalidateQueries();
     } catch (error: unknown) {
+      if (signal.aborted) {
+        toast({ title: t('common:intake.stopped'), description: t('BackupsPage.toasts.importLost') });
+        queryClient.invalidateQueries();
+        return;
+      }
       console.error('Import failed:', error);
       toast({
         title: t('BackupsPage.toasts.importFailed.title'),
-        description: getApiErrorMessage(error, t('BackupsPage.toasts.importConfigFailed')),
+        description: (await uploadFailure(error, importFile, t('BackupsPage.toasts.importLost'), t('BackupsPage.toasts.importConfigFailed'))).text,
         variant: 'destructive',
       });
     } finally {
+      importing.current = null;
       setIsImporting(false);
     }
   };
@@ -2463,7 +2512,8 @@ export default function BackupsPage() {
 
                 {manifestError && (
                   <div className="bg-muted/30 rounded-lg p-3 text-sm text-muted-foreground">
-                    {t('BackupsPage.restoreDialog.manifestError')}
+                    <p>{t('BackupsPage.restoreDialog.manifestError')}</p>
+                    <p className="mt-1">{getApiErrorMessage(manifestFailure)}</p>
                   </div>
                 )}
 
@@ -2968,19 +3018,11 @@ export default function BackupsPage() {
 
                 <div className="space-y-2">
                   <Label>{t('BackupsPage.scheduleDialog.timezone')}</Label>
-                  <Select
+                  <TimeZoneSelect
+                    label={t('BackupsPage.scheduleDialog.timezone')}
                     value={scheduleFormData.timezone}
-                    onValueChange={(value) => setScheduleFormData({ ...scheduleFormData, timezone: value })}
-                  >
-                    <SelectTrigger aria-label={t('BackupsPage.scheduleDialog.timezone')}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {timezoneChoices(scheduleFormData.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone).map((zone) => (
-                        <SelectItem key={zone} value={zone}>{zone}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    onChange={(timezone) => setScheduleFormData({ ...scheduleFormData, timezone })}
+                  />
                 </div>
               </div>
 
@@ -3294,15 +3336,14 @@ export default function BackupsPage() {
         {/* Import Preview Dialog */}
         <Dialog
           open={showImportDialog}
-          onOpenChange={(open) => {
-            if (!open) {
-              setShowImportDialog(false);
-              setImportFile(null);
-              setImportPreview(null);
-            }
-          }}
+          onOpenChange={(open) => { if (!open) closeImport(); }}
         >
-          <DialogContent className="max-w-lg">
+          {/* A key pressed by mistake, or a click beside the window, does not stop an import. The buttons do. */}
+          <DialogContent
+            className="max-w-lg"
+            onEscapeKeyDown={(e) => { if (isImporting) e.preventDefault(); }}
+            onInteractOutside={(e) => { if (isImporting) e.preventDefault(); }}
+          >
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Upload className="h-5 w-5" />
@@ -3383,11 +3424,7 @@ export default function BackupsPage() {
             <DialogFooter>
               <Button
                 variant="outline"
-                onClick={() => {
-                  setShowImportDialog(false);
-                  setImportFile(null);
-                  setImportPreview(null);
-                }}
+                onClick={closeImport}
               >
                 {t('BackupsPage.actions.cancel')}
               </Button>

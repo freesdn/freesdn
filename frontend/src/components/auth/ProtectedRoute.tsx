@@ -48,7 +48,7 @@ export function ProtectedRoute({
   requireOrgAdmin = false,
 }: ProtectedRouteProps) {
   const location = useLocation();
-  const { user, isAuthenticated, isLoading, _isHydrated, _isAuthInitialized, hasAnyPermission, hasAllPermissions } = useAuthStore();
+  const { user, isAuthenticated, endedNotice, isLoading, _isHydrated, _isAuthInitialized, hasAnyPermission, hasAllPermissions } = useAuthStore();
 
   // Wait for zustand hydration AND initAuth verification before making auth decisions.
   // This prevents the flash of dashboard → /login redirect when tokens are stale.
@@ -58,7 +58,7 @@ export function ProtectedRoute({
   
   // Redirect to login if not authenticated
   if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    return <Navigate to="/login" state={{ from: location, notice: endedNotice }} replace />;
   }
   
   if (requireOrgAdmin && !(user?.is_superuser || user?.is_org_admin)) {

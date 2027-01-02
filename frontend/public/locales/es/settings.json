@@ -249,7 +249,7 @@
         "descError": "El servidor no informó el modo actual, por lo que no se muestra aquí. El interruptor permanece desactivado hasta que se pueda leer.",
         "descLoading": "Leyendo el modo actual desde el servidor.",
         "retry": "Reintentar",
-        "descEnvEnforced": "El modo de solo lectura está definido por ADAPTER_READ_ONLY=true en el entorno del servidor, así que no se puede desactivar aquí. Define ADAPTER_READ_ONLY=false en el archivo .env del servidor y reinicia FreeSDN para permitir escrituras en los dispositivos.",
+        "descEnvEnforced": "El modo de solo lectura está definido por ADAPTER_READ_ONLY=true en el entorno del servidor, así que no se puede desactivar aquí. Para permitir escrituras en los dispositivos, define ADAPTER_READ_ONLY=false en el archivo env del servidor y vuelve a crear los contenedores. Reiniciar no basta: así no se vuelve a leer el archivo.",
         "descUnverified": "No se pudo leer el interruptor guardado, así que las escrituras en los dispositivos se rechazan hasta poder leerlo. Vuelve a intentarlo en un momento."
       },
       "status": {
@@ -685,7 +685,8 @@
       },
       "startTime": "Inicio (UTC)",
       "endTime": "Fin (UTC)",
-      "sameHour": "El inicio y el fin son la misma hora, así que no hay horas de silencio."
+      "sameHour": "El inicio y el fin son la misma hora, así que no hay horas de silencio.",
+      "yours": "En tu zona horaria, {{zone}}, hoy son de {{start}} a {{end}}."
     },
     "providers": {
       "title": "Proveedores de entrega",
@@ -702,7 +703,7 @@
       },
       "manage": {
         "title": "Gestionar proveedores",
-        "description": "Configuración completa de proveedores, consola de pruebas, diagnósticos de estado y herramientas de depuración."
+        "description": "Configuración completa de proveedores, consola de pruebas, diagnósticos de salud y herramientas de depuración."
       },
       "ownerCheck": {
         "title_one": "{{count}} proveedor necesita una revisión del propietario",
